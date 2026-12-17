@@ -21,32 +21,54 @@
 
 ## 快速开始
 
-需要 **Node.js >= 20**：
+### 方式一：零安装 · 一条命令即跑即走（推荐，无需 Node.js）
+
+单文件原生脚本直接完成全部五维检测、0–100 评分与终端报告卡渲染，不留缓存、不改系统设置（点击链接即可逐行审计源码）：
+
+**macOS / Linux：**
 
 ```bash
-# 一键运行（默认简体中文彩色报告卡）
-npx github:rongyishuaige7/claude-env-check
+# 一键体检（默认简体中文彩色报告卡）
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
 
-# 遮罩 IP 便于截图分享到群/论坛
-npx github:rongyishuaige7/claude-env-check --mask-ip
+# 遮罩公网 IP（适合截图发群 / V2EX / X）
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --mask-ip
 
-# 切换英文 / JSON 输出 / 无色模式
-npx github:rongyishuaige7/claude-env-check --en
-npx github:rongyishuaige7/claude-env-check --json
-npx github:rongyishuaige7/claude-env-check --no-color
+# 切换英文报告卡
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --mask-ip
 ```
+
+**Windows PowerShell：**
+
+```powershell
+# 一键体检
+irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+
+# 遮罩公网 IP / 英文输出
+$env:CLAUDE_ENV_CHECK_ARGS="--mask-ip"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+```
+
+### 方式二：Node.js 20+ 开发者模式（支持完整 `--json` 集成）
+
+```bash
+# 直接通过 GitHub 运行（免提前安装，-y 自动确认）
+npx -y github:rongyishuaige7/claude-env-check --mask-ip
+
+# 英文 / JSON 输出 / 无色模式
+npx -y github:rongyishuaige7/claude-env-check --en --mask-ip
+npx -y github:rongyishuaige7/claude-env-check --json
+npx -y github:rongyishuaige7/claude-env-check --no-color
+```
+
+> 发布到 npm 后，亦可用 `npx -y claude-env-check` 运行。
 
 本地源码运行：
 
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git
 cd claude-env-check
-node bin/claude-env-check.mjs --mask-ip
+bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 ```
-
-无 Node 20 环境时，可使用仓库内只读精简脚本快速摸底：
-- macOS / Linux：`bash scripts/quick-check.sh`
-- Windows PowerShell：`powershell -ExecutionPolicy Bypass -File scripts/quick-check.ps1`
 
 ---
 

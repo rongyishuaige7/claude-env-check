@@ -21,19 +21,40 @@ A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude
 
 ## Quick Start
 
-Requires **Node.js >= 20**:
+### Option 1: Zero-Install One-Liner (Recommended, No Node.js Required)
+
+Run the standalone, auditable native script directly with zero installation or leftover cache:
+
+**macOS / Linux:**
 
 ```bash
-# Run with English report card
-npx github:rongyishuaige7/claude-env-check --en
+# Default Simplified Chinese report card
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
 
-# Mask public IPs before sharing screenshots
-npx github:rongyishuaige7/claude-env-check --en --mask-ip
+# English output with masked public IPs (safe for screenshots)
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --mask-ip
+```
+
+**Windows PowerShell:**
+
+```powershell
+# Default run
+irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+
+# English + masked IPs
+$env:CLAUDE_ENV_CHECK_ARGS="--en --mask-ip"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+```
+
+### Option 2: Node.js 20+ CLI
+
+```bash
+# Run directly from GitHub
+npx -y github:rongyishuaige7/claude-env-check --en --mask-ip
 
 # JSON output / disable ANSI color / offline mode
-npx github:rongyishuaige7/claude-env-check --en --json
-npx github:rongyishuaige7/claude-env-check --en --no-color
-npx github:rongyishuaige7/claude-env-check --en --offline
+npx -y github:rongyishuaige7/claude-env-check --en --json
+npx -y github:rongyishuaige7/claude-env-check --en --no-color
+npx -y github:rongyishuaige7/claude-env-check --en --offline
 ```
 
 Or run from a local clone:
@@ -41,12 +62,8 @@ Or run from a local clone:
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git
 cd claude-env-check
-node bin/claude-env-check.mjs --en --mask-ip
+bash check.sh --en --mask-ip   # or: node bin/claude-env-check.mjs --en --mask-ip
 ```
-
-Fallback read-only scripts when Node 20+ is not installed:
-- macOS / Linux: `bash scripts/quick-check.sh`
-- Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts/quick-check.ps1`
 
 ---
 
