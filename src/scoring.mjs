@@ -59,7 +59,7 @@ export function computeScoreAndFindings({
           org: active.org,
         });
       } else if (asnType === 'unknown') {
-        deduct('egress_unknown_asn', 'info', 'egress', 0, {
+        deduct('egress_unknown_asn', 'info', 'egress', 5, {
           asn: active.asn,
           org: active.org,
         });

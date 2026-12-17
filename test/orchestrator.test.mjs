@@ -299,3 +299,89 @@ test('full offline mocked pipeline: detects route TUN interface and masks DNS le
   assert.equal(report.checks.dns.dnsEgress.resolverIp, '112.25.*.*');
   assert.ok(!JSON.stringify(report).includes('112.25.12.139'));
 });
+
+test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk fallback and caps unresolved unknown at 95', async () => {
+  const mkDeps = (riskHandler) => ({
+    platform: 'linux',
+    homeDir: '/nonexistent',
+    env: {},
+    intlResolved: { timeZone: 'Asia/Tokyo', locale: 'ja-JP' },
+    execFile: async () => ({ stdout: '' }),
+    networkInterfaces: () => ({}),
+    dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+    dnsResolveTxt: async () => {
+      throw new Error('offline');
+    },
+    readFile: async () => {
+      const err = new Error('ENOENT');
+      err.code = 'ENOENT';
+      throw err;
+    },
+    httpClient: async (url) => {
+      if (url.includes('cdn-cgi/trace')) {
+        return { statusCode: 200, timingMs: 60, body: 'ip=94.177.118.5\nloc=JP\ncolo=NRT\nwarp=off\n' };
+      }
+      if (url.includes('ipwho.is/94.177.118.5')) {
+        return {
+          statusCode: 200,
+          timingMs: 50,
+          body: JSON.stringify({
+            success: true,
+            ip: '94.177.118.5',
+            country_code: 'JP',
+            connection: { asn: 64512, org: 'Example Unlisted ISP' },
+          }),
+        };
+      }
+      if (url.includes('api.ipquery.io') || url.includes('ip-api.com')) {
+        return riskHandler(url);
+      }
+      return { statusCode: 200, timingMs: 120, tlsAuthorized: true, body: '' };
+    },
+  });
+
+  const dcReport = await runEnvCheck(
+    { maskIp: true },
+    mkDeps((url) => {
+      if (url.includes('api.ipquery.io')) {
+        return {
+          statusCode: 200,
+          timingMs: 40,
+          body: JSON.stringify({ risk: { is_datacenter: true, is_vpn: false, is_proxy: false, is_mobile: false } }),
+        };
+      }
+      return { statusCode: 500, body: '' };
+    })
+  );
+  assert.equal(dcReport.checks.egress.active.asnProfile.type, 'datacenter');
+  assert.equal(dcReport.checks.egress.status, 'warn');
+  assert.equal(dcReport.score, 80);
+
+  const fallbackReport = await runEnvCheck(
+    { maskIp: true },
+    mkDeps((url) => {
+      if (url.includes('api.ipquery.io')) {
+        return {
+          statusCode: 200,
+          timingMs: 40,
+          body: JSON.stringify({ risk: { is_datacenter: false, is_vpn: false, is_proxy: false, is_mobile: false } }),
+        };
+      }
+      return {
+        statusCode: 200,
+        timingMs: 45,
+        body: JSON.stringify({ status: 'success', hosting: true, proxy: false, mobile: false }),
+      };
+    })
+  );
+  assert.equal(fallbackReport.checks.egress.active.asnProfile.type, 'datacenter');
+  assert.equal(fallbackReport.score, 80);
+
+  const unknownReport = await runEnvCheck(
+    { maskIp: true },
+    mkDeps(() => ({ statusCode: 500, body: '' }))
+  );
+  assert.equal(unknownReport.checks.egress.active.asnProfile.type, 'unknown');
+  assert.equal(unknownReport.checks.egress.status, 'info');
+  assert.equal(unknownReport.score, 95);
+});

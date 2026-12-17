@@ -95,8 +95,8 @@ export const zh = {
       title: '出口 ASN 暂未收录于内置规则库',
       detail: (m) =>
         m.asn || m.org
-          ? `探测归属为 ${[m.asn, m.org].filter(Boolean).join(' ')}，暂无法自动判定住宅或机房性质，请结合线路来源自行确认。`
-          : '当前查询源未返回 ASN 与组织信息，请结合实际线路自行确认。',
+          ? `探测归属为 ${[m.asn, m.org].filter(Boolean).join(' ')}，暂无法自动确认是否属于住宅宽带，保守扣 5 分，请结合线路来源自查。`
+          : '当前查询源未返回 ASN 与组织信息，无法确认是否属于住宅宽带（保守扣 5 分），请结合实际线路自查。',
       fix: null,
     },
     ipv6_unsupported_leak: {

@@ -92,11 +92,11 @@ export const en = {
       fix: null,
     },
     egress_unknown_asn: {
-      title: 'Egress ASN not yet in built-in list',
+      title: 'Egress ASN not yet verified as residential',
       detail: (m) =>
         m.asn || m.org
-          ? `Reported owner: ${[m.asn, m.org].filter(Boolean).join(' ')}. Not matched as residential or datacenter; verify your line type manually.`
-          : 'IP provider did not return ASN or org metadata.',
+          ? `Reported owner: ${[m.asn, m.org].filter(Boolean).join(' ')}. Unverified ASN ownership (conservative -5); verify whether this is a residential ISP or VPS.`
+          : 'IP provider did not return ASN or org metadata (conservative -5); verify your line type manually.',
       fix: null,
     },
     ipv6_unsupported_leak: {

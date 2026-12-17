@@ -29,6 +29,7 @@ test('classifies cloud and VPS ASNs as datacenter and flags relay VPS subType', 
   assert.equal(it7.subType, 'relay_vps');
   assert.equal(classifyAsn({ asn: 'AS54600', org: 'PEG TECH INC' }).subType, 'relay_vps');
   assert.equal(classifyAsn({ asn: 'AS21859', org: 'Zenlayer Inc' }).type, 'datacenter');
+  assert.equal(classifyAsn({ asn: 'AS199524', org: 'G-Core Labs S.A.' }).type, 'datacenter');
   assert.equal(classifyAsn({ asn: 'AS999999', org: 'Example VPS Hosting Ltd' }).type, 'datacenter');
 });
 

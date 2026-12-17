@@ -422,7 +422,7 @@ classify_asn() {
       printf 'residential'; return ;;
     3257|174|6939|1299|2914|6453|3356)
       printf 'transit'; return ;;
-    16509|14618|15169|396982|8075|14061|20473|63949|24940|16276|31898|45102|132203|136907|9009|212238|60068|25820|906|54574|60781|28753|51167|12876|36352|13335|209242|46562|53667|398101|3223|49505|49981|62240|54600|21859|40676|46844|35916|63473|917|3214|138997|397373|398493|141039)
+    16509|14618|15169|396982|8075|14061|20473|63949|24940|16276|31898|45102|132203|136907|9009|212238|60068|25820|906|54574|60781|28753|51167|12876|36352|13335|209242|46562|53667|398101|3223|49505|49981|62240|54600|21859|40676|46844|35916|63473|917|3214|138997|397373|398493|141039|199524|202425|49544|396356|47583|210644|50673|202053|8560|19318|36007|46606|139341|140061|209588|204957|62563|213230|398324)
       printf 'datacenter'; return ;;
   esac
 
@@ -431,7 +431,7 @@ classify_asn() {
     return
   fi
 
-  if printf '%s' "$label_lc" | grep -Eq '(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|g-core|gcore|aeza|hostinger|kamatera|upcloud|ionos|interserver|serverius|i3d|clawcloud|greencloud|spartanhost|gthost|datapacket|v\.ps|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)'; then
     printf 'datacenter'
     return
   fi
@@ -1406,6 +1406,69 @@ enrich_ip_meta() {
   return 1
 }
 
+probe_ip_risk() {
+  local target_ip="$1"
+  local proxy_arg="$2"
+  local r_body=""
+  if [ -n "$proxy_arg" ]; then
+    r_body="$(curl -fsS --max-time 2 -x "$proxy_arg" "https://api.ipquery.io/${target_ip}" 2>/dev/null || true)"
+  else
+    r_body="$(curl -4 --noproxy '*' -fsS --max-time 2 "https://api.ipquery.io/${target_ip}" 2>/dev/null || true)"
+  fi
+  if [ -n "$r_body" ]; then
+    local q_asn q_org q_isp
+    q_asn="$(json_get_path "$r_body" "isp.asn")"
+    q_org="$(json_get_path "$r_body" "isp.org")"
+    q_isp="$(json_get_path "$r_body" "isp.isp")"
+    [ -z "$RES_ASN" ] && [ -n "$q_asn" ] && RES_ASN="$(to_upper "$q_asn")"
+    [ -z "$RES_ORG" ] && [ -n "$q_org" ] && RES_ORG="$q_org"
+    [ -z "$RES_ISP" ] && [ -n "$q_isp" ] && RES_ISP="$q_isp"
+    local re_type
+    re_type="$(classify_asn "$RES_ASN" "$RES_ORG" "$RES_ISP")"
+    if [ "$re_type" != "unknown" ]; then
+      RES_ASN_TYPE="$re_type"
+      return 0
+    fi
+    if printf '%s' "$r_body" | grep -Eq '"is_vpn"[[:space:]]*:[[:space:]]*true|"is_tor"[[:space:]]*:[[:space:]]*true'; then
+      RES_ASN_TYPE="vpn"; return 0
+    elif printf '%s' "$r_body" | grep -Eq '"is_datacenter"[[:space:]]*:[[:space:]]*true|"is_proxy"[[:space:]]*:[[:space:]]*true'; then
+      RES_ASN_TYPE="datacenter"; return 0
+    elif printf '%s' "$r_body" | grep -Eq '"is_mobile"[[:space:]]*:[[:space:]]*true'; then
+      RES_ASN_TYPE="residential"; return 0
+    fi
+  fi
+
+  if [ -n "$proxy_arg" ]; then
+    r_body="$(curl -fsS --max-time 2 -x "$proxy_arg" "http://ip-api.com/json/${target_ip}?fields=status,countryCode,isp,org,as,hosting,proxy,mobile" 2>/dev/null || true)"
+  else
+    r_body="$(curl -4 --noproxy '*' -fsS --max-time 2 "http://ip-api.com/json/${target_ip}?fields=status,countryCode,isp,org,as,hosting,proxy,mobile" 2>/dev/null || true)"
+  fi
+  if [ -n "$r_body" ] && [ "$(json_get_path "$r_body" "status")" = "success" ]; then
+    local a_full a_asn a_org a_isp
+    a_full="$(json_get_path "$r_body" "as")"
+    a_asn="$(printf '%s' "$a_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
+    a_org="$(json_get_path "$r_body" "org")"
+    a_isp="$(json_get_path "$r_body" "isp")"
+    [ -z "$RES_ASN" ] && [ -n "$a_asn" ] && RES_ASN="$a_asn"
+    [ -z "$RES_ORG" ] && [ -n "$a_org" ] && RES_ORG="$a_org"
+    [ -z "$RES_ISP" ] && [ -n "$a_isp" ] && RES_ISP="$a_isp"
+    local re_type2
+    re_type2="$(classify_asn "$RES_ASN" "$RES_ORG" "$RES_ISP")"
+    if [ "$re_type2" != "unknown" ]; then
+      RES_ASN_TYPE="$re_type2"
+      return 0
+    fi
+    if printf '%s' "$r_body" | grep -Eq '"hosting"[[:space:]]*:[[:space:]]*true'; then
+      RES_ASN_TYPE="datacenter"; return 0
+    elif printf '%s' "$r_body" | grep -Eq '"proxy"[[:space:]]*:[[:space:]]*true'; then
+      RES_ASN_TYPE="vpn"; return 0
+    elif printf '%s' "$r_body" | grep -Eq '"mobile"[[:space:]]*:[[:space:]]*true'; then
+      RES_ASN_TYPE="residential"; return 0
+    fi
+  fi
+  return 1
+}
+
 probe_egress_v4() {
   local proxy_arg="$1"
   RES_OK=0
@@ -1524,6 +1587,9 @@ probe_egress_v4() {
       RES_ASN_TYPE="vpn"
     else
       RES_ASN_TYPE="$(classify_asn "$RES_ASN" "$RES_ORG" "$RES_ISP")"
+      if [ "$RES_ASN_TYPE" = "unknown" ] && [ -n "$RES_IP" ]; then
+        probe_ip_risk "$RES_IP" "$proxy_arg" || true
+      fi
     fi
   fi
 }
@@ -1607,6 +1673,8 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
     EGRESS_STATUS="fail"
   elif [ "$ACTIVE_REGION_STATUS" = "unknown" ] || [ "$ACTIVE_ASN_TYPE" = "datacenter" ] || [ "$ACTIVE_ASN_TYPE" = "transit" ] || [ "$ACTIVE_ASN_TYPE" = "vpn" ] || [ "$WEB_API_SPLIT_STATUS" = "warn" ]; then
     EGRESS_STATUS="warn"
+  elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
+    EGRESS_STATUS="info"
   else
     EGRESS_STATUS="pass"
   fi
@@ -2340,23 +2408,23 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
     elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
       if [ "$LANG_MODE" = "en" ]; then
         if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
-          add_finding "egress_unknown_asn" "info" 0 \
-            "Egress ASN not yet in built-in list" \
-            "Reported owner: ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}. Not matched as residential or datacenter; verify your line type manually." ""
+          add_finding "egress_unknown_asn" "info" 5 \
+            "Egress ASN not yet verified as residential" \
+            "Reported owner: ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}. Unverified ASN ownership (conservative -5); verify whether this is a residential ISP or VPS." ""
         else
-          add_finding "egress_unknown_asn" "info" 0 \
-            "Egress ASN not yet in built-in list" \
-            "IP provider did not return ASN or org metadata." ""
+          add_finding "egress_unknown_asn" "info" 5 \
+            "Egress ASN not yet verified as residential" \
+            "IP provider did not return ASN or org metadata (conservative -5); verify your line type manually." ""
         fi
       else
         if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
-          add_finding "egress_unknown_asn" "info" 0 \
+          add_finding "egress_unknown_asn" "info" 5 \
             "出口 ASN 暂未收录于内置规则库" \
-            "探测归属为 ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}，暂无法自动判定住宅或机房性质，请结合线路来源自行确认。" ""
+            "探测归属为 ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}，暂无法自动确认是否属于住宅宽带，保守扣 5 分，请结合线路来源自查。" ""
         else
-          add_finding "egress_unknown_asn" "info" 0 \
+          add_finding "egress_unknown_asn" "info" 5 \
             "出口 ASN 暂未收录于内置规则库" \
-            "当前查询源未返回 ASN 与组织信息，请结合实际线路自行确认。" ""
+            "当前查询源未返回 ASN 与组织信息，无法确认是否属于住宅宽带（保守扣 5 分），请结合实际线路自查。" ""
         fi
       fi
     fi

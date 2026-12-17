@@ -195,7 +195,7 @@ function Invoke-ClaudeEnvCheck {
 
   $VpnAsns = @(136787,209103,39351,206092,40021)
   $ResAsns = @(7922,7018,701,20115,22773,4713,2516,17676,7473,4657,2856,5089,3320,3215,1221,812,577,852,3462,4766,9318,4134,4837,9808,133357,33659,21928,20057,22394,6167,21949)
-  $DcAsns  = @(16509,14618,15169,396982,8075,14061,20473,63949,24940,16276,31898,45102,132203,136907,9009,212238,60068,25820,906,54574,60781,28753,51167,12876,36352,13335,209242,46562,53667,398101,3223,49505,49981,62240,54600,21859,40676,46844,35916,63473,917,3214,138997,397373,398493,141039)
+  $DcAsns  = @(16509,14618,15169,396982,8075,14061,20473,63949,24940,16276,31898,45102,132203,136907,9009,212238,60068,25820,906,54574,60781,28753,51167,12876,36352,13335,209242,46562,53667,398101,3223,49505,49981,62240,54600,21859,40676,46844,35916,63473,917,3214,138997,397373,398493,141039,199524,202425,49544,396356,47583,210644,50673,202053,8560,19318,36007,46606,139341,140061,209588,204957,62563,213230,398324)
   $TransitAsns = @(3257,174,6939,1299,2914,6453,3356)
   $RelayVpsAsns = @(25820,906,54574,54600,20473,14061,16509)
 
@@ -214,7 +214,7 @@ function Invoke-ClaudeEnvCheck {
     if ($ResAsns -contains $num) { return 'residential' }
     if ($TransitAsns -contains $num) { return 'transit' }
     if ($DcAsns -contains $num)  { return 'datacenter' }
-    if ($label -match '\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)\b') { return 'datacenter' }
+    if ($label -match '\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|g-core|gcore|aeza|hostinger|kamatera|upcloud|ionos|interserver|serverius|i3d|clawcloud|greencloud|spartanhost|gthost|datapacket|v\.ps|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)\b') { return 'datacenter' }
     if ($label -match '\b(gtt communications|cogent|hurricane electric|arelion|telia carrier|ntt communications|tata communications|lumen|level 3|tier 1|transit)\b') { return 'transit' }
     if ($label -match '\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|cellular|t-mobile|verizon wireless|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)\b') { return 'residential' }
     return 'unknown'
@@ -470,6 +470,59 @@ function Invoke-ClaudeEnvCheck {
     }
   }
 
+  function Probe-IpRisk([string]$Ip, [string]$ProxyUrl) {
+    if ([string]::IsNullOrWhiteSpace($Ip)) { return $null }
+    $mAsn = ''; $mOrg = ''; $mIsp = ''
+    $res = Invoke-HttpProbe "https://api.ipquery.io/$Ip" $ProxyUrl 'GET' ([math]::Min($TimeoutMs, 2000))
+    if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
+      try {
+        $d = $res.body | ConvertFrom-Json
+        if ($d.isp) {
+          if ($d.isp.asn) { $mAsn = ([string]$d.isp.asn).ToUpperInvariant() }
+          if ($d.isp.org) { $mOrg = [string]$d.isp.org }
+          if ($d.isp.isp) { $mIsp = [string]$d.isp.isp }
+        }
+        if ($d.risk) {
+          if ($d.risk.is_vpn -or $d.risk.is_tor) { return @{ type = 'vpn'; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+          if ($d.risk.is_datacenter -or $d.risk.is_proxy) { return @{ type = 'datacenter'; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+          if ($d.risk.is_mobile) { return @{ type = 'residential'; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+        }
+      } catch {}
+    }
+    $res2 = Invoke-HttpProbe "http://ip-api.com/json/${Ip}?fields=status,countryCode,isp,org,as,hosting,proxy,mobile" $ProxyUrl 'GET' ([math]::Min($TimeoutMs, 1500))
+    if ($res2.ok -and $res2.statusCode -ge 200 -and $res2.statusCode -lt 300) {
+      try {
+        $d2 = $res2.body | ConvertFrom-Json
+        if ($d2.status -eq 'success') {
+          if (-not $mAsn -and $d2.as -match '^(AS\d+)\s*(.*)$') { $mAsn = $Matches[1].ToUpperInvariant() }
+          if (-not $mOrg -and $d2.org) { $mOrg = [string]$d2.org }
+          if (-not $mIsp -and $d2.isp) { $mIsp = [string]$d2.isp }
+          if ($d2.hosting) { return @{ type = 'datacenter'; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+          if ($d2.proxy) { return @{ type = 'vpn'; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+          if ($d2.mobile) { return @{ type = 'residential'; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+        }
+      } catch {}
+    }
+    if ($mAsn -or $mOrg -or $mIsp) { return @{ type = $null; asn = $mAsn; org = $mOrg; isp = $mIsp } }
+    return $null
+  }
+
+  function Resolve-AsnProfile([string]$Ip, [string]$ProxyUrl, [string]$Warp, [string]$Asn, [string]$Org, [string]$Isp) {
+    if ($Warp -in @('on','plus')) { return @{ asnType = 'vpn'; asn = $Asn; org = $Org; isp = $Isp } }
+    $at = Classify-Asn $Asn $Org $Isp
+    if ($at -eq 'unknown' -and $Ip) {
+      $rk = Probe-IpRisk $Ip $ProxyUrl
+      if ($rk) {
+        if (-not $Asn -and $rk.asn) { $Asn = $rk.asn }
+        if (-not $Org -and $rk.org) { $Org = $rk.org }
+        if (-not $Isp -and $rk.isp) { $Isp = $rk.isp }
+        $at = Classify-Asn $Asn $Org $Isp
+        if ($at -eq 'unknown' -and $rk.type) { $at = $rk.type }
+      }
+    }
+    return @{ asnType = $at; asn = $Asn; org = $Org; isp = $Isp }
+  }
+
   function Probe-EgressV4([string]$ProxyUrl) {
     $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $ProxyUrl 'GET' $TimeoutMs
     if ($tRes.ok -and $tRes.statusCode -ge 200 -and $tRes.statusCode -lt 300) {
@@ -483,9 +536,9 @@ function Invoke-ClaudeEnvCheck {
         $asn = if ($meta) { $meta.asn } else { '' }
         $org = if ($meta) { $meta.org } else { '' }
         $isp = if ($meta) { $meta.isp } else { '' }
-        $asnType = if ($tWarp -in @('on','plus')) { 'vpn' } else { Classify-Asn $asn $org $isp }
-        $isRelay = ($asnType -eq 'datacenter') -and (Is-RelayVpsAsn $asn)
-        return @{ ok = $true; ip = $tIp; cc = $cc; colo = $tColo; warp = $tWarp; asn = $asn; org = $org; isp = $isp; regionStatus = (Classify-Region $cc); asnType = $asnType; isRelayVps = $isRelay }
+        $prof = Resolve-AsnProfile $tIp $ProxyUrl $tWarp $asn $org $isp
+        $isRelay = ($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)
+        return @{ ok = $true; ip = $tIp; cc = $cc; colo = $tColo; warp = $tWarp; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = $isRelay }
       }
     }
     $res = Invoke-HttpProbe 'https://ipwho.is/' $ProxyUrl 'GET' $TimeoutMs
@@ -495,8 +548,8 @@ function Invoke-ClaudeEnvCheck {
         if ($d.success -ne $false -and $d.ip) {
           $asnStr = if ($d.connection.asn) { "AS$($d.connection.asn)" } else { '' }
           $cc = ([string]$d.country_code).ToUpperInvariant()
-          $aType = Classify-Asn $asnStr $d.connection.org $d.connection.isp
-          return @{ ok = $true; ip = $d.ip; cc = $cc; asn = $asnStr; org = $d.connection.org; isp = $d.connection.isp; regionStatus = (Classify-Region $cc); asnType = $aType; isRelayVps = (($aType -eq 'datacenter') -and (Is-RelayVpsAsn $asnStr)) }
+          $prof = Resolve-AsnProfile $d.ip $ProxyUrl '' $asnStr ([string]$d.connection.org) ([string]$d.connection.isp)
+          return @{ ok = $true; ip = $d.ip; cc = $cc; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)) }
         }
       } catch {}
     }
@@ -508,8 +561,8 @@ function Invoke-ClaudeEnvCheck {
           $asnStr = ''; $orgStr = [string]$d.org
           if ($orgStr -match '^(AS\d+)\s*(.*)$') { $asnStr = $Matches[1].ToUpperInvariant(); $orgStr = $Matches[2] }
           $cc = ([string]$d.country).ToUpperInvariant()
-          $aType = Classify-Asn $asnStr $orgStr ''
-          return @{ ok = $true; ip = $d.ip; cc = $cc; asn = $asnStr; org = $orgStr; isp = ''; regionStatus = (Classify-Region $cc); asnType = $aType; isRelayVps = (($aType -eq 'datacenter') -and (Is-RelayVpsAsn $asnStr)) }
+          $prof = Resolve-AsnProfile $d.ip $ProxyUrl '' $asnStr $orgStr ''
+          return @{ ok = $true; ip = $d.ip; cc = $cc; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)) }
         }
       } catch {}
     }
@@ -519,7 +572,8 @@ function Invoke-ClaudeEnvCheck {
       $locLine = ($res.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
       if ($ipLine) {
         $cc = $locLine.Trim().ToUpperInvariant()
-        return @{ ok = $true; ip = $ipLine.Trim(); cc = $cc; asn = ''; org = ''; isp = ''; regionStatus = (Classify-Region $cc); asnType = 'unknown'; isRelayVps = $false }
+        $prof = Resolve-AsnProfile $ipLine.Trim() $ProxyUrl '' '' '' ''
+        return @{ ok = $true; ip = $ipLine.Trim(); cc = $cc; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)) }
       }
     }
     return @{ ok = $false; ip = ''; cc = ''; asn = ''; org = ''; isp = ''; regionStatus = 'unknown'; asnType = 'unknown'; isRelayVps = $false }
@@ -612,6 +666,7 @@ function Invoke-ClaudeEnvCheck {
     if (-not $activeEgress.ok) { $egressStatus = 'warn' }
     elseif ($activeEgress.regionStatus -eq 'unsupported' -or $webApiSplit.status -eq 'fail') { $egressStatus = 'fail' }
     elseif ($activeEgress.regionStatus -eq 'unknown' -or $activeEgress.asnType -in @('datacenter', 'transit', 'vpn') -or $webApiSplit.status -eq 'warn') { $egressStatus = 'warn' }
+    elseif ($activeEgress.asnType -eq 'unknown') { $egressStatus = 'info' }
     else { $egressStatus = 'pass' }
   }
 
@@ -870,6 +925,16 @@ function Invoke-ClaudeEnvCheck {
         Add-Finding 'egress_transit_asn' 'warn' 10 $(if($isEn){'Exit IP belongs to a backbone / transit ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u9aa8\u5e72\u8f6c\u63a5/\u6258\u7ba1\u5546 ASN')}) "$($activeEgress.asn) $($activeEgress.org)" $null
       } elseif ($activeEgress.asnType -eq 'vpn') {
         Add-Finding 'egress_vpn_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a commercial VPN ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')}) "$($activeEgress.asn) $($activeEgress.org)" $null
+      } elseif ($activeEgress.asnType -eq 'unknown') {
+        $ownerTxt = (@($activeEgress.asn, $activeEgress.org) | Where-Object { $_ }) -join ' '
+        $uDetail = if ($ownerTxt) {
+          if ($isEn) { "Reported owner: $ownerTxt. Unverified ASN ownership (conservative -5); verify whether this is a residential ISP or VPS." }
+          else { (_U "\u63a2\u6d4b\u5f52\u5c5e\u4e3a $ownerTxt\uff0c\u6682\u65e0\u6cd5\u81ea\u52a8\u786e\u8ba4\u662f\u5426\u5c5e\u4e8e\u4f4f\u5b85\u5bbd\u5e26\uff0c\u4fdd\u5b88\u6263 5 \u5206\uff0c\u8bf7\u7ed3\u5408\u7ebf\u8def\u6765\u6e90\u81ea\u67e5\u3002") }
+        } else {
+          if ($isEn) { 'IP provider did not return ASN or org metadata (conservative -5); verify your line type manually.' }
+          else { (_U '\u5f53\u524d\u67e5\u8be2\u6e90\u672a\u8fd4\u56de ASN \u4e0e\u7ec4\u7ec7\u4fe1\u606f\uff0c\u65e0\u6cd5\u786e\u8ba4\u662f\u5426\u5c5e\u4e8e\u4f4f\u5b85\u5bbd\u5e26\uff08\u4fdd\u5b88\u6263 5 \u5206\uff09\uff0c\u8bf7\u7ed3\u5408\u5b9e\u9645\u7ebf\u8def\u81ea\u67e5\u3002') }
+        }
+        Add-Finding 'egress_unknown_asn' 'info' 5 $(if($isEn){'Egress ASN not yet verified as residential'}else{(_U '\u51fa\u53e3 ASN \u6682\u672a\u6536\u5f55\u4e8e\u5185\u7f6e\u89c4\u5219\u5e93')}) $uDetail $null
       }
     }
     if ($webApiSplit.code -eq 'region_split') {
@@ -934,7 +999,7 @@ function Invoke-ClaudeEnvCheck {
       Add-Finding 'claude_local_gateway' 'info' 0 $(if($isEn){'Local loopback gateway configured (ANTHROPIC_BASE_URL)'}else{(_U '\u68c0\u6d4b\u5230\u672c\u5730\u4ee3\u7406/\u5207\u6362\u7f51\u5173 (ANTHROPIC_BASE_URL)')}) $(if($isEn){"Points to $activeBase (from $baseUrlSource, common with cc-switch/local routers)$gwNote; upstream may still use official API depending on that service's proxy."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea${baseUrlSource}\uff0c\u5e38\u89c1\u4e8e cc-switch \u7b49\u5de5\u5177\uff09$gwNote\uff0c\u4e0a\u6e38\u4ecd\u53ef\u80fd\u8d70\u5b98\u65b9\u63a5\u53e3\uff0c\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u8be5\u670d\u52a1\u81ea\u8eab\u4ee3\u7406\u914d\u7f6e\u3002")}) $null
     }
   }
-  elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{(_U '\u68c0\u6d4b\u5230\u8fdc\u7a0b\u81ea\u5b9a\u4e49 API \u7f51\u5173 (ANTHROPIC_BASE_URL)')}) "$activeBase (from $baseUrlSource)" $null }
+  elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{(_U '\u68c0\u6d4b\u5230\u8fdc\u7a0b\u81ea\u5b9a\u4e49 API \u7f51\u5173 (ANTHROPIC_BASE_URL)')}) $(if($isEn){"Points to $activeBase (from $baseUrlSource). Claude Code routes via that remote endpoint rather than your local egress."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea ${baseUrlSource}\uff09\uff0cClaude Code \u8bf7\u6c42\u5c06\u7ecf\u7531\u8be5\u8fdc\u7aef\u4e2d\u8f6c\uff0c\u672c\u673a\u51fa\u53e3\u68c0\u6d4b\u5bf9\u8fdc\u7aef\u4e0a\u6e38\u4e0d\u76f4\u63a5\u751f\u6548\u3002")}) $null }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' 'info' 0 $(if($isEn){'Local timezone differs (Harmless)'}else{(_U '\u672c\u5730\u65f6\u533a\u4e0e\u51fa\u53e3\u4e0d\u540c\uff08\u65e0\u9700\u5904\u7406\uff09')}) $(if($isEn){'No need to change OS time or warm up account.'}else{(_U '\u65e0\u9700\u4fee\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u6240\u8c13\u201c\u517b\u53f7\u201d\u3002')}) $null }
 
   $finalScore = [math]::Max(0, [math]::Min(100, $script:score))
@@ -968,10 +1033,26 @@ function Invoke-ClaudeEnvCheck {
   $bar = (([string][char]0x2588) * $filled) + (([string][char]0x2591) * (16 - $filled))
   $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk (Clean)'}else{(_U '\u4f4e\u98ce\u9669\uff08\u73af\u5883\u5065\u5eb7\uff09')} }; 'medium_risk' { if($isEn){'Medium Risk'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')} }; default { if($isEn){'High Risk'}else{(_U '\u9ad8\u98ce\u9669\uff08\u5b58\u5728\u5c01\u53f7\u96f7\u533a\uff09')} } }
   Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $($finalScore.ToString().PadLeft(3)) / 100  $bar  $gText")
-  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $($activeEgress.asnType) \u00b7 $activeSource") } else { $activeSource }
+  function Fmt-AsnType([string]$t) {
+    if ($isEn) {
+      switch ($t) { 'residential'{'Residential ISP'}; 'datacenter'{'Datacenter / VPS'}; 'transit'{'Backbone / Transit'}; 'vpn'{'Commercial VPN / Proxy'}; default{'Unknown ASN'} }
+    } else {
+      switch ($t) { 'residential'{(_U '\u4f4f\u5b85/\u6d88\u8d39\u7ea7\u5bbd\u5e26')}; 'datacenter'{(_U '\u673a\u623f/VPS \u8282\u70b9')}; 'transit'{(_U '\u9aa8\u5e72\u8f6c\u63a5\u7f51\u7edc')}; 'vpn'{(_U '\u5546\u4e1a VPN / \u4ee3\u7406')}; default{(_U '\u672a\u77e5\u7f51\u7edc\u5f52\u5c5e')} }
+    }
+  }
+  function Fmt-Source([string]$src) {
+    if ($isEn) {
+      switch ($src) { 'env_proxy'{'Env Proxy'}; 'system_proxy'{'System Proxy'}; 'tun_proxy'{'TUN Transparent Proxy'}; 'direct'{'Direct Exit'}; default{'Offline'} }
+    } else {
+      switch ($src) { 'env_proxy'{(_U '\u73af\u5883\u53d8\u91cf\u4ee3\u7406')}; 'system_proxy'{(_U '\u7cfb\u7edf\u4ee3\u7406')}; 'tun_proxy'{(_U 'TUN \u900f\u660e\u4ee3\u7406')}; 'direct'{(_U '\u76f4\u8fde\u51fa\u53e3')}; default{(_U '\u79bb\u7ebf\u6a21\u5f0f')} }
+    }
+  }
+  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
   Box-Line ("$(if($isEn){'Active Exit'}else{(_U '\u5f53\u524d\u4e3b\u51fa\u53e3')}): $exitTxt")
   $tunTxt = if ($tunActive -or $activeSource -eq 'tun_proxy') { if($isEn){' (TUN Proxy)'}else{(_U ' (TUN \u900f\u660e\u4ee3\u7406)')} } else { '' }
-  Box-Line ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$(if($sysEnabled){"ON ($sysUrlSafe)"}else{'OFF'}) | ENV=$(if($envEnabled){"ON ($envPrimarySafe)"}else{'OFF'})$tunTxt")
+  $osDisp = if ($isEn) { if($sysEnabled){"ON ($sysUrlSafe)"}else{'OFF'} } else { if($sysEnabled){(_U "\u5df2\u5f00\u542f ($sysUrlSafe)")}else{(_U '\u672a\u8bbe\u7f6e')} }
+  $envDisp = if ($isEn) { if($envEnabled){"ON ($envPrimarySafe)"}else{'OFF'} } else { if($envEnabled){(_U "\u5df2\u5f00\u542f ($envPrimarySafe)")}else{(_U '\u672a\u8bbe\u7f6e')} }
+  Box-Line ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$osDisp | ENV=$envDisp$tunTxt")
   Write-Host $mid
   Box-Line $(if($isEn){'Check Breakdown'}else{(_U '\u5206\u9879\u4f53\u68c0\u7ed3\u679c')})
   function Row-Fmt($st, $lbl, $val) {
@@ -980,14 +1061,15 @@ function Invoke-ClaudeEnvCheck {
     $prefix = "$gl $(Pad-R $bd 4)  $(Pad-R $lbl 20)  "
     return ($prefix + (Trunc-W $val ($INNER - (Get-DispW $prefix))))
   }
-  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){'Offline'}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $($activeEgress.asnType)")}else{'Lookup failed'}))
-  $v6Text = if($Offline){'Offline'}elseif($ipv6Reachable){"$(Mask-Ip $ipv6Ip) ($ipv6Cc)"}elseif($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Unreachable (local global IPv6 active)'}else{(_U '\u63a2\u6d4b\u8d85\u65f6\uff08\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff09')}}else{if($isEn){'Unreachable (Safe)'}else{(_U '\u4e0d\u53ef\u8fbe\uff08\u65e0\u6cc4\u9732\uff09')}}
+  $offlineLbl = if($isEn){'Offline'}else{(_U '\u79bb\u7ebf')}
+  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $(Fmt-AsnType $activeEgress.asnType)")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
+  $v6Text = if($Offline){$offlineLbl}elseif($ipv6Reachable){"$(Mask-Ip $ipv6Ip) ($ipv6Cc)"}elseif($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Unreachable (local global IPv6 active)'}else{(_U '\u63a2\u6d4b\u8d85\u65f6\uff08\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff09')}}else{if($isEn){'Unreachable (Safe)'}else{(_U '\u4e0d\u53ef\u8fbe\uff08\u65e0\u6cc4\u9732\uff09')}}
   Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{(_U 'IPv6 \u88f8\u8fde\u6cc4\u9732')}) $v6Text)
   $effProxyStatus = if ($webApiSplit -and $webApiSplit.status -eq 'fail') { 'fail' } elseif ($proxyStatus -eq 'fail') { 'fail' } elseif (($webApiSplit -and $webApiSplit.status -eq 'warn') -or $proxyStatus -eq 'warn' -or $missingTunWarn -or $loopbackMissing -or $envConflicts.Count -gt 0) { 'warn' } else { 'pass' }
   $proxyValText = if ($effProxyStatus -eq 'pass') { if($tunActive -or $activeSource -eq 'tun_proxy'){if($isEn){'TUN transparent proxy'}else{(_U 'TUN \u900f\u660e\u4ee3\u7406\u63a5\u7ba1')}}else{'Proxy State OK'} } elseif ($webApiSplit -and $webApiSplit.code -ne 'aligned') { $webApiSplit.code } elseif ($proxyStatus -eq 'pass' -and $loopbackMissing) { if($isEn){'Bypass omits localhost'}else{(_U '\u7ed5\u8fc7\u5217\u8868\u7f3a\u5c11 localhost')} } elseif ($proxyStatus -eq 'pass' -and $envConflicts.Count -gt 0) { if($isEn){'Conflicting proxy env vars'}else{(_U '\u4ee3\u7406\u73af\u5883\u53d8\u91cf\u7aef\u53e3\u51b2\u7a81')} } elseif ($proxyStatus -eq 'pass' -and $missingTunWarn) { if($isEn){'Proxy active without TUN'}else{(_U '\u672a\u68c0\u6d4b\u5230 TUN \u63a5\u7ba1')} } else { $proxyCode }
   Box-Line (Row-Fmt $effProxyStatus $(if($isEn){'Proxy Split Check'}else{(_U '\u4ee3\u7406\u5206\u6d41\u4e00\u81f4\u6027')}) $proxyValText)
   $dnsLeakTag = if ($dnsLeakStatus -eq 'leak_unsupported') { if($isEn){' (DNS Leak)'}else{(_U ' (DNS\u6cc4\u9732)')} } elseif ($dnsLeakStatus -in @('domestic_resolver','leak_mismatch')) { if($isEn){' (Domestic DNS)'}else{(_U ' (\u56fd\u5185DNS)')} } elseif ($dnsFakeIp) { ' (Fake-IP)' } else { '' }
-  Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{(_U 'DNS \u4e0e\u94fe\u8def\u53ef\u8fbe')}) $(if($Offline){'Offline'}else{(_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsLeakTag")}))
+  Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{(_U 'DNS \u4e0e\u94fe\u8def\u53ef\u8fbe')}) $(if($Offline){$offlineLbl}else{(_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsLeakTag")}))
   Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{(_U '\u672c\u5730\u73af\u5883\u4e00\u81f4\u6027')}) "$localTz ($localLocale)")
   if ($script:findings.Count -gt 0) {
     Write-Host $mid

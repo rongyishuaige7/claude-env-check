@@ -66,7 +66,7 @@ test('clamps score at 0 for severe multi-risk environment', () => {
   assert.equal(res.grade, 'high_risk');
 });
 
-test('unknown ASN, local gateway, timezone mismatch, and Clash Fake-IP deduct 0 points', () => {
+test('unknown ASN deducts 5 points (cap 95) while local gateway, timezone mismatch, and Clash Fake-IP deduct 0 points', () => {
   const res = computeScoreAndFindings({
     egress: {
       activeSource: 'tun_proxy',
@@ -100,9 +100,9 @@ test('unknown ASN, local gateway, timezone mismatch, and Clash Fake-IP deduct 0 
     },
   });
 
-  assert.equal(res.score, 100);
+  assert.equal(res.score, 95);
   assert.equal(res.grade, 'low_risk');
-  assert.ok(res.findings.some((f) => f.id === 'egress_unknown_asn' && f.deduction === 0));
+  assert.ok(res.findings.some((f) => f.id === 'egress_unknown_asn' && f.deduction === 5));
   assert.ok(res.findings.some((f) => f.id === 'claude_local_gateway' && f.deduction === 0));
   assert.ok(res.findings.some((f) => f.id === 'timezone_mismatch_harmless' && f.deduction === 0));
 });

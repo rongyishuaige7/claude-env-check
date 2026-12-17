@@ -122,28 +122,127 @@ async function enrichIpMetadata(ip, { proxyUrl = null, family = 4, timeoutMs = 5
   return null;
 }
 
-function finalizeEgressResult(parsed, providerName, timingMs) {
+async function probeIpRisk(ip, { proxyUrl = null, family = 4, timeoutMs = 5000 } = {}, deps = {}) {
+  const httpClient = deps.httpClient || requestUrl;
+  let meta = { asn: null, org: null, isp: null };
+
+  try {
+    const res = await httpClient(`https://api.ipquery.io/${encodeURIComponent(ip)}`, {
+      method: 'GET',
+      proxyUrl,
+      family: proxyUrl ? undefined : family,
+      timeoutMs: Math.min(timeoutMs, 2000),
+    });
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      const data = JSON.parse(res.body);
+      if (data?.isp) {
+        meta = {
+          asn: data.isp.asn || null,
+          org: data.isp.org || null,
+          isp: data.isp.isp || null,
+        };
+      }
+      const risk = data?.risk || {};
+      if (risk.is_vpn || risk.is_tor) {
+        return { ...meta, type: 'vpn', subType: null, matchedRule: 'ipquery_risk_vpn' };
+      }
+      if (risk.is_datacenter || risk.is_proxy) {
+        return { ...meta, type: 'datacenter', subType: null, matchedRule: 'ipquery_risk_datacenter' };
+      }
+      if (risk.is_mobile) {
+        return { ...meta, type: 'residential', subType: 'cellular', matchedRule: 'ipquery_risk_mobile' };
+      }
+    }
+  } catch {
+    // Ignore primary risk probe failures; continue to secondary fallback
+  }
+
+  try {
+    const res = await httpClient(
+      `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,countryCode,isp,org,as,hosting,proxy,mobile`,
+      {
+        method: 'GET',
+        proxyUrl,
+        family: proxyUrl ? undefined : family,
+        timeoutMs: Math.min(timeoutMs, 1500),
+      }
+    );
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      const data = JSON.parse(res.body);
+      if (data?.status === 'success') {
+        const asMatch = String(data.as || '').match(/^(AS\d+)\s*(.*)$/i);
+        const asn = meta.asn || (asMatch ? asMatch[1].toUpperCase() : null);
+        const org = meta.org || data.org || (asMatch ? asMatch[2].trim() : null) || null;
+        const isp = meta.isp || data.isp || null;
+        meta = { asn, org, isp };
+        if (data.hosting) {
+          return { ...meta, type: 'datacenter', subType: null, matchedRule: 'ipapi_hosting' };
+        }
+        if (data.proxy) {
+          return { ...meta, type: 'vpn', subType: null, matchedRule: 'ipapi_proxy' };
+        }
+        if (data.mobile) {
+          return { ...meta, type: 'residential', subType: 'cellular', matchedRule: 'ipapi_mobile' };
+        }
+      }
+    }
+  } catch {
+    // Silent fallback
+  }
+
+  return meta.asn || meta.org || meta.isp
+    ? { ...meta, type: null, subType: null, matchedRule: null }
+    : null;
+}
+
+async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, deps = {}) {
   const regionStatus = classifyRegion(parsed.countryCode);
+  let merged = { ...parsed };
   let asnProfile = classifyAsn({
-    asn: parsed.asn,
-    org: parsed.org,
-    isp: parsed.isp,
+    asn: merged.asn,
+    org: merged.org,
+    isp: merged.isp,
   });
 
-  if (parsed.warp === 'on' || parsed.warp === 'plus') {
+  if (merged.warp === 'on' || merged.warp === 'plus') {
     asnProfile = {
       type: 'vpn',
+      subType: null,
       confidence: 'high',
       asnNumber: asnProfile.asnNumber,
       matchedRule: 'cloudflare_warp_trace',
     };
+  } else if (asnProfile.type === 'unknown' && merged.ip) {
+    const risk = await probeIpRisk(merged.ip, opts, deps);
+    if (risk) {
+      merged = {
+        ...merged,
+        asn: merged.asn || risk.asn || null,
+        org: merged.org || risk.org || null,
+        isp: merged.isp || risk.isp || null,
+      };
+      asnProfile = classifyAsn({
+        asn: merged.asn,
+        org: merged.org,
+        isp: merged.isp,
+      });
+      if (asnProfile.type === 'unknown' && risk.type) {
+        asnProfile = {
+          type: risk.type,
+          subType: risk.subType || null,
+          confidence: 'medium',
+          asnNumber: asnProfile.asnNumber,
+          matchedRule: risk.matchedRule,
+        };
+      }
+    }
   }
 
   return {
     ok: true,
     provider: providerName,
     timingMs,
-    ...parsed,
+    ...merged,
     regionStatus,
     asnProfile,
   };
@@ -182,7 +281,13 @@ export async function probeEgressIp(opts = {}, deps = {}) {
           isp: meta?.isp || null,
           timezone: meta?.timezone || null,
         };
-        return finalizeEgressResult(merged, 'claude.ai-trace', traceRes.timingMs);
+        return await finalizeEgressResult(
+          merged,
+          'claude.ai-trace',
+          traceRes.timingMs,
+          { proxyUrl, family, timeoutMs },
+          deps
+        );
       }
     }
     errors.push(`claude.ai-trace: HTTP ${traceRes.statusCode}`);
@@ -201,7 +306,13 @@ export async function probeEgressIp(opts = {}, deps = {}) {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const parsed = provider.parse(res.body);
         if (parsed && parsed.ip) {
-          return finalizeEgressResult(parsed, provider.name, res.timingMs);
+          return await finalizeEgressResult(
+            parsed,
+            provider.name,
+            res.timingMs,
+            { proxyUrl, family, timeoutMs },
+            deps
+          );
         }
       }
       errors.push(`${provider.name}: HTTP ${res.statusCode}`);
@@ -362,6 +473,8 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     webApiSplit.status === 'warn'
   ) {
     status = 'warn';
+  } else if (active.asnProfile?.type === 'unknown') {
+    status = 'info';
   }
 
   return {

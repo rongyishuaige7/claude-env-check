@@ -46,6 +46,25 @@ export const DATACENTER_ASNS = new Set([
   397373, // RackNerd
   398493, // HostDare
   141039, // CloudSilk
+  199524, // G-Core Labs
+  202425, // IP Volume
+  49544,  // i3D.net
+  396356, // Maxihost / Latitude.sh
+  47583,  // Hostinger
+  210644, // Aeza
+  50673,  // Serverius
+  202053, // UpCloud
+  8560,   // IONOS
+  19318,  // InterServer
+  36007,  // Cloud / Hosting
+  46606,  // Kamatera / Unified Layer
+  139341, // Alibaba SG
+  140061, // ClawCloud
+  209588, // Fly.io
+  204957, // GreenCloud
+  62563,  // GTHost
+  213230, // Hetzner FI
+  398324, // Censys
 ]);
 
 export const TRANSIT_ASNS = new Set([
@@ -122,7 +141,7 @@ const VPN_KEYWORDS = /\b(nordvpn|mullvad|expressvpn|surfshark|protonvpn|cybergho
 
 const TRANSIT_KEYWORDS = /\b(gtt communications|cogent|hurricane electric|arelion|level ?3)\b/i;
 
-const DATACENTER_KEYWORDS = /\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)\b/i;
+const DATACENTER_KEYWORDS = /\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|g-core|gcore|aeza|hostinger|kamatera|upcloud|ionos|interserver|serverius|i3d|clawcloud|greencloud|spartanhost|gthost|datapacket|v\.ps|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)\b/i;
 
 const RESIDENTIAL_KEYWORDS = /\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)\b/i;
 
