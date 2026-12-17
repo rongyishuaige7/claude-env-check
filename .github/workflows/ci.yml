@@ -30,11 +30,11 @@ jobs:
         run: bash -n check.sh
 
   powershell-syntax:
-    name: PowerShell Syntax (windows-latest)
+    name: PowerShell 5.1 & 7 (windows-latest)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Parse check.ps1 syntax
+      - name: Parse check.ps1 syntax (PowerShell 7)
         shell: pwsh
         run: |
           $errors = $null
@@ -47,4 +47,44 @@ jobs:
             $errors | Format-List
             exit 1
           }
-          Write-Host "check.ps1 syntax OK"
+          Write-Host "check.ps1 syntax OK (PS 7)"
+      - name: Test Windows PowerShell 5.1 (irm | iex simulation & -File)
+        shell: powershell
+        run: |
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path 'check.ps1'),
+            [ref]$null,
+            [ref]$errors
+          )
+          if ($errors.Count -gt 0) {
+            $errors | Format-List
+            exit 1
+          }
+
+          $rawBytes = [System.IO.File]::ReadAllBytes((Resolve-Path 'check.ps1'))
+          $isoCode = [System.Text.Encoding]::GetEncoding('ISO-8859-1').GetString($rawBytes)
+          $utf8Code = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+
+          $env:CLAUDE_ENV_CHECK_ARGS = '--offline --json'
+          $jsonStr1 = (Invoke-Expression $isoCode) -join "`n"
+          $p1 = $jsonStr1 | ConvertFrom-Json
+          if ($p1.runtime -ne 'powershell' -or -not $p1.offline) { throw "ISO iex check failed" }
+
+          $jsonStr2 = (Invoke-Expression $utf8Code) -join "`n"
+          $p2 = $jsonStr2 | ConvertFrom-Json
+          if ($p2.runtime -ne 'powershell' -or -not $p2.offline) { throw "UTF8 iex check failed" }
+
+          $env:CLAUDE_ENV_CHECK_ARGS = '--cleanup-check --json'
+          $cleanupStr = (Invoke-Expression $utf8Code) -join "`n"
+          $pc = $cleanupStr | ConvertFrom-Json
+          if (-not $pc.cleanup -or ($pc.envVarNames -contains 'CLAUDE_ENV_CHECK_ARGS')) { throw "cleanup self-match check failed" }
+
+          $env:CLAUDE_ENV_CHECK_ARGS = '--offline'
+          Invoke-Expression $utf8Code
+          Remove-Item Env:CLAUDE_ENV_CHECK_ARGS -ErrorAction SilentlyContinue
+
+          $fileJson = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Resolve-Path 'check.ps1') --offline --json) -join "`n"
+          $pf = $fileJson | ConvertFrom-Json
+          if ($pf.runtime -ne 'powershell' -or -not $pf.offline) { throw "-File execution check failed" }
+          Write-Host "Windows PowerShell 5.1 iex & -File checks OK"

@@ -185,3 +185,22 @@ test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSO
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('check.ps1 is BOM-free pure 7-bit ASCII and avoids PS 5.1 iex traps', async () => {
+  const ps1Path = path.resolve(import.meta.dirname, '..', 'check.ps1');
+  const buf = await fs.readFile(ps1Path);
+  assert.ok(
+    !(buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf),
+    'check.ps1 must NOT contain a UTF-8 BOM (breaks irm | iex block comment in PS 5.1)'
+  );
+  for (let i = 0; i < buf.length; i++) {
+    assert.ok(
+      buf[i] < 128,
+      `check.ps1 byte at offset ${i} is non-ASCII (0x${buf[i].toString(16)}), which breaks PS 5.1 codepages`
+    );
+  }
+  const text = buf.toString('ascii');
+  assert.ok(!text.includes("$ErrorActionPreference = 'Stop'"));
+  assert.ok(text.includes("CLAUDE_ENV_CHECK_ARGS"));
+  assert.ok(text.includes("function _U([string]$s)"));
+});

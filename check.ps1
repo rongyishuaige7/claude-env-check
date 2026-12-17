@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   claude-env-check v0.3.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   100% read-only: never modifies system settings and never reads credentials, cookies, tokens, or API keys.
@@ -8,10 +8,17 @@
   $env:CLAUDE_ENV_CHECK_ARGS="--en --cleanup-check"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 #>
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 
 function Invoke-ClaudeEnvCheck {
   param([string[]]$RawArgs)
+
+  try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+  try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+  function _U([string]$s) {
+    if (-not $s -or $s.IndexOf('\u') -lt 0) { return $s }
+    return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
+  }
 
   $Version = '0.3.1'
   $Lang = 'zh'
@@ -80,7 +87,7 @@ function Invoke-ClaudeEnvCheck {
         if ($Lang -eq 'en') {
           Write-Host "claude-env-check v$Version`nUsage: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`nFlags: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --offline, --strict, --timeout <ms>, --watch, --interval <s>, --count <n>, --cleanup-check"
         } else {
-          Write-Host "claude-env-check v$Version`n用法: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`n参数: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --offline, --strict, --timeout <ms>, --watch, --interval <秒>, --count <次>, --cleanup-check"
+          Write-Host (_U "claude-env-check v$Version`n\u7528\u6cd5: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`n\u53c2\u6570: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --offline, --strict, --timeout <ms>, --watch, --interval <\u79d2>, --count <\u6b21>, --cleanup-check")
         }
         return
       }
@@ -145,7 +152,7 @@ function Invoke-ClaudeEnvCheck {
     $acc = ''; $w = 0
     foreach ($ch in $s.ToCharArray()) {
       $cw = Get-DispW ([string]$ch)
-      if ($w + $cw -gt ($maxW - 1)) { return "$acc…" }
+      if ($w + $cw -gt ($maxW - 1)) { return ($acc + [char]0x2026) }
       $acc += $ch; $w += $cw
     }
     return $acc
@@ -167,8 +174,12 @@ function Invoke-ClaudeEnvCheck {
     }
     if ($cur) { Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur) }
   }
-  $INNER = 70; $top = "╭" + ("─" * 72) + "╮"; $mid = "├" + ("─" * 72) + "┤"; $bot = "╰" + ("─" * 72) + "╯"
-  function Box-Line([string]$c) { Write-Host ("│ " + (Pad-R (Trunc-W $c $INNER) $INNER) + " │") }
+  $INNER = 70
+  $chH = [string][char]0x2500; $chV = [string][char]0x2502
+  $top = ([string][char]0x256D) + ($chH * 72) + ([string][char]0x256E)
+  $mid = ([string][char]0x251C) + ($chH * 72) + ([string][char]0x2524)
+  $bot = ([string][char]0x2570) + ($chH * 72) + ([string][char]0x256F)
+  function Box-Line([string]$c) { Write-Host ($chV + " " + (Pad-R (Trunc-W $c $INNER) $INNER) + " " + $chV) }
 
   $UnsupportedRegions = @('CN','HK','MO','RU','BY','KP','IR','SY','CU','VE','AF','SD','SS','MM','LY','YE','SO','CF','CD','ER','IQ','LB','NI','ZW')
   $SupportedRegions = @('US','CA','GB','JP','SG','KR','TW','AU','NZ','DE','FR','NL','SE','CH','IE','ES','IT','PL','FI','NO','DK','BE','AT','PT','CZ','GR','HU','RO','BG','HR','SK','SI','EE','LV','LT','LU','MT','CY','IS','IL','IN','ID','MY','PH','TH','VN','BD','LK','NP','PK','BR','MX','AR','CL','CO','PE','CR','PA','UY','EC','DO','GT','ZA','NG','KE','EG','MA','GH','AE','SA','QA','KW','OM','BH','JO','TR','UA')
@@ -210,6 +221,35 @@ function Invoke-ClaudeEnvCheck {
   }
 
   function Invoke-HttpProbe([string]$Url, [string]$ProxyUrl, [string]$Method = 'GET', [int]$ReqTimeoutMs = 5000) {
+    if ($ProxyUrl -and $ProxyUrl -match '^socks' -and $PSVersionTable.PSVersion.Major -lt 6) {
+      $curlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+      if ($curlCmd) {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+          $sec = [math]::Max(1, [int][math]::Ceiling($ReqTimeoutMs / 1000.0))
+          $cArgs = @('-s', '-L', '--max-time', "$sec", '-x', $ProxyUrl, '-A', "claude-env-check/$Version")
+          if ($Method -eq 'HEAD') { $cArgs += @('-I', '-o', 'NUL', '-w', '%{http_code}', $Url) }
+          else { $cArgs += @('-w', "`n__CEC_CODE__:%{http_code}", $Url) }
+          $rawOut = (& curl.exe @cArgs 2>$null) -join "`n"
+          $sw.Stop()
+          if ($Method -eq 'HEAD') {
+            $sc = 0
+            [void][int]::TryParse($rawOut.Trim(), [ref]$sc)
+            return @{ ok = ($sc -gt 0); statusCode = $sc; body = ''; timingMs = [int]$sw.ElapsedMilliseconds; error = $(if($sc -eq 0){'curl failed'}else{$null}) }
+          }
+          $idx = $rawOut.LastIndexOf('__CEC_CODE__:')
+          if ($idx -ge 0) {
+            $sc = 0
+            [void][int]::TryParse($rawOut.Substring($idx + 13).Trim(), [ref]$sc)
+            $bText = $rawOut.Substring(0, $idx).TrimEnd("`r", "`n")
+            return @{ ok = ($sc -gt 0); statusCode = $sc; body = $bText; timingMs = [int]$sw.ElapsedMilliseconds; error = $(if($sc -eq 0){'curl failed'}else{$null}) }
+          }
+        } catch {
+          $sw.Stop()
+          return @{ ok = $false; statusCode = 0; body = ''; timingMs = [int]$sw.ElapsedMilliseconds; error = $_.Exception.Message }
+        }
+      }
+    }
     $handler = New-Object System.Net.Http.HttpClientHandler
     if ([string]::IsNullOrWhiteSpace($ProxyUrl)) {
       $handler.UseProxy = $false
@@ -299,7 +339,7 @@ function Invoke-ClaudeEnvCheck {
     # Key-name-only scan: never read .Value
     $envKeys = @()
     try {
-      $envKeys = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ANTHROPIC_|CLAUDE_)' } | Select-Object -ExpandProperty Name | Sort-Object -Unique)
+      $envKeys = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ANTHROPIC_|CLAUDE_)' -and $_.Name -ne 'CLAUDE_ENV_CHECK_ARGS' } | Select-Object -ExpandProperty Name | Sort-Object -Unique)
     } catch {}
 
     $foundCount = $procs.Count + $existingCount + $envKeys.Count
@@ -309,47 +349,47 @@ function Invoke-ClaudeEnvCheck {
     }
 
     Write-Host $top
-    $ttl = if($isEn){'Claude Account Switch Local Residue Audit'}else{'Claude 换号前本地残留只读审计'}
+    $ttl = if($isEn){'Claude Account Switch Local Residue Audit'}else{(_U 'Claude \u6362\u53f7\u524d\u672c\u5730\u6b8b\u7559\u53ea\u8bfb\u5ba1\u8ba1')}
     $ver = "v$Version"
     Box-Line ($ttl + (' ' * [math]::Max(1, $INNER - (Get-DispW $ttl) - (Get-DispW $ver))) + $ver)
-    Box-Line $(if($isEn){'100% Read-only · Checks presence only, never reads secrets or deletes'}else{'100% 只读·仅检测路径与变量名是否存在，绝不读取凭证或删文件'})
+    Box-Line $(if($isEn){(_U '100% Read-only \u00b7 Checks presence only, never reads secrets or deletes')}else{(_U '100% \u53ea\u8bfb\u00b7\u4ec5\u68c0\u6d4b\u8def\u5f84\u4e0e\u53d8\u91cf\u540d\u662f\u5426\u5b58\u5728\uff0c\u7edd\u4e0d\u8bfb\u53d6\u51ed\u8bc1\u6216\u5220\u6587\u4ef6')})
     Write-Host $mid
-    if ($foundCount -eq 0) { Box-Line $(if($isEn){'● Clean: No Claude processes or residue found'}else{'● 本地非常干净：未发现 Claude 进程或残留目录'}) }
-    else { Box-Line $(if($isEn){"▲ Found $foundCount local residue item(s) / running processes"}else{"▲ 发现 $foundCount 项本地残留或运行中进程（换新号前建议先清场）"}) }
+    if ($foundCount -eq 0) { Box-Line $(if($isEn){(_U '\u25cf Clean: No Claude processes or residue found')}else{(_U '\u25cf \u672c\u5730\u975e\u5e38\u5e72\u51c0\uff1a\u672a\u53d1\u73b0 Claude \u8fdb\u7a0b\u6216\u6b8b\u7559\u76ee\u5f55')}) }
+    else { Box-Line $(if($isEn){(_U "\u25b2 Found $foundCount local residue item(s) / running processes")}else{(_U "\u25b2 \u53d1\u73b0 $foundCount \u9879\u672c\u5730\u6b8b\u7559\u6216\u8fd0\u884c\u4e2d\u8fdb\u7a0b\uff08\u6362\u65b0\u53f7\u524d\u5efa\u8bae\u5148\u6e05\u573a\uff09")}) }
     Write-Host $mid
-    Box-Line $(if($isEn){'Running Claude Processes'}else{'运行中 Claude 进程'})
-    if ($procs.Count -gt 0) { Box-Line $(if($isEn){"▲ Active ($($procs.Count)): $($procs -join ', ')"}else{"▲ 发现 $($procs.Count) 个相关进程，请先完全退出: $($procs -join ', ')"}) }
-    else { Box-Line $(if($isEn){'● No running Claude Desktop / Claude Code processes detected'}else{'● 未检测到运行中的 Claude Desktop / Claude Code 进程'}) }
+    Box-Line $(if($isEn){'Running Claude Processes'}else{(_U '\u8fd0\u884c\u4e2d Claude \u8fdb\u7a0b')})
+    if ($procs.Count -gt 0) { Box-Line $(if($isEn){(_U "\u25b2 Active ($($procs.Count)): $($procs -join ', ')")}else{(_U "\u25b2 \u53d1\u73b0 $($procs.Count) \u4e2a\u76f8\u5173\u8fdb\u7a0b\uff0c\u8bf7\u5148\u5b8c\u5168\u9000\u51fa: $($procs -join ', ')")}) }
+    else { Box-Line $(if($isEn){(_U '\u25cf No running Claude Desktop / Claude Code processes detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u8fd0\u884c\u4e2d\u7684 Claude Desktop / Claude Code \u8fdb\u7a0b')}) }
     Write-Host $mid
-    Box-Line $(if($isEn){'Local Config & Cache Paths'}else{'本地配置文件与缓存路径'})
+    Box-Line $(if($isEn){'Local Config & Cache Paths'}else{(_U '\u672c\u5730\u914d\u7f6e\u6587\u4ef6\u4e0e\u7f13\u5b58\u8def\u5f84')})
     foreach ($pr in $pathResults) {
-      $tag = if ($pr.exists) { if($isEn){'[EXISTS]'}else{'[存在]'} } else { if($isEn){'[CLEAN] '}else{'[已清]'} }
+      $tag = if ($pr.exists) { if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')} } else { if($isEn){'[CLEAN] '}else{(_U '[\u5df2\u6e05]')} }
       Box-Line "$tag $($pr.path)"
     }
     if ($backups.Count -gt 0) {
       Write-Host $mid
-      Box-Line $(if($isEn){'Back Up Personal Configs First'}else{'清理前建议先备份以下个人配置'})
-      foreach ($bk in $backups) { Box-Line "○ $bk" }
+      Box-Line $(if($isEn){'Back Up Personal Configs First'}else{(_U '\u6e05\u7406\u524d\u5efa\u8bae\u5148\u5907\u4efd\u4ee5\u4e0b\u4e2a\u4eba\u914d\u7f6e')})
+      foreach ($bk in $backups) { Box-Line ((_U '\u25cb ') + $bk) }
     }
     Write-Host $mid
-    Box-Line $(if($isEn){'Residual Env Var Names (Values Never Read)'}else{'Shell 残留环境变量名（不读取值）'})
-    if ($envKeys.Count -gt 0) { Box-Line "▲ $($envKeys -join ', ')" }
-    else { Box-Line $(if($isEn){'● No ANTHROPIC_* / CLAUDE_* shell variables detected'}else{'● 未检测到残留 ANTHROPIC_* / CLAUDE_* 变量'}) }
+    Box-Line $(if($isEn){'Residual Env Var Names (Values Never Read)'}else{(_U 'Shell \u6b8b\u7559\u73af\u5883\u53d8\u91cf\u540d\uff08\u4e0d\u8bfb\u53d6\u503c\uff09')})
+    if ($envKeys.Count -gt 0) { Box-Line (_U "\u25b2 $($envKeys -join ', ')") }
+    else { Box-Line $(if($isEn){(_U '\u25cf No ANTHROPIC_* / CLAUDE_* shell variables detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u6b8b\u7559 ANTHROPIC_* / CLAUDE_* \u53d8\u91cf')}) }
     Write-Host $mid
-    Box-Line $(if($isEn){'Manual High-Risk Traces (Untouched by Tool)'}else{'必须手动核对的高风险痕迹（本工具不触碰）'})
+    Box-Line $(if($isEn){'Manual High-Risk Traces (Untouched by Tool)'}else{(_U '\u5fc5\u987b\u624b\u52a8\u6838\u5bf9\u7684\u9ad8\u98ce\u9669\u75d5\u8ff9\uff08\u672c\u5de5\u5177\u4e0d\u89e6\u78b0\uff09')})
     if ($isEn) {
-      Wrap-Emit 'OS Credentials: Search "claude" / "anthropic" in Windows Credential Manager and delete stale entries.' ($INNER - 2) '• ' '  '
-      Wrap-Emit 'Browser Isolation: Create a fresh Profile (do NOT just log out); avoid anti-detect browsers.' ($INNER - 2) '• ' '  '
-      Wrap-Emit 'Site Data: Clear cookies & storage for claude.ai, anthropic.com, stripe.com (incl. Stripe Link).' ($INNER - 2) '• ' '  '
-      Wrap-Emit 'IP Rotation: Switch to a clean residential IP before re-registering if banned on this IP.' ($INNER - 2) '• ' '  '
+      Wrap-Emit 'OS Credentials: Search "claude" / "anthropic" in Windows Credential Manager and delete stale entries.' ($INNER - 2) (_U '\u2022 ') '  '
+      Wrap-Emit 'Browser Isolation: Create a fresh Profile (do NOT just log out); avoid anti-detect browsers.' ($INNER - 2) (_U '\u2022 ') '  '
+      Wrap-Emit 'Site Data: Clear cookies & storage for claude.ai, anthropic.com, stripe.com (incl. Stripe Link).' ($INNER - 2) (_U '\u2022 ') '  '
+      Wrap-Emit 'IP Rotation: Switch to a clean residential IP before re-registering if banned on this IP.' ($INNER - 2) (_U '\u2022 ') '  '
     } else {
-      Wrap-Emit '系统凭据：Windows「凭据管理器」或 macOS「钥匙串访问」搜 claude / anthropic 删除旧条目。' ($INNER - 2) '• ' '  '
-      Wrap-Emit '浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。' ($INNER - 2) '• ' '  '
-      Wrap-Emit '彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。' ($INNER - 2) '• ' '  '
-      Wrap-Emit '出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。' ($INNER - 2) '• ' '  '
+      Wrap-Emit (_U '\u7cfb\u7edf\u51ed\u636e\uff1aWindows\u300c\u51ed\u636e\u7ba1\u7406\u5668\u300d\u6216 macOS\u300c\u94a5\u5319\u4e32\u8bbf\u95ee\u300d\u641c claude / anthropic \u5220\u9664\u65e7\u6761\u76ee\u3002') ($INNER - 2) (_U '\u2022 ') '  '
+      Wrap-Emit (_U '\u6d4f\u89c8\u5668\u9694\u79bb\uff1a\u65b0\u5efa\u72ec\u7acb Profile\uff08\u4e0d\u8981\u53ea\u70b9\u9000\u51fa\u767b\u5f55\uff09\uff0c\u5e76\u907f\u514d\u4f7f\u7528\u6307\u7eb9\u6d4f\u89c8\u5668\u3002') ($INNER - 2) (_U '\u2022 ') '  '
+      Wrap-Emit (_U '\u5f7b\u5e95\u6e05\u7ad9\uff1a\u82e5\u6cbf\u7528\u539f\u6d4f\u89c8\u5668\uff0c\u6e05\u9664 claude.ai\u3001anthropic.com\u3001stripe.com\uff08\u542b Stripe Link\uff09\u7ad9\u70b9\u6570\u636e\u3002') ($INNER - 2) (_U '\u2022 ') '  '
+      Wrap-Emit (_U '\u51fa\u53e3\u66f4\u6362\uff1a\u82e5\u65e7\u53f7\u5728\u8be5 IP \u88ab\u5c01\uff08\u5c24\u5176\u673a\u623f IP\uff09\uff0c\u52a1\u5fc5\u540c\u65f6\u66f4\u6362\u5e72\u51c0\u4f4f\u5b85\u51fa\u53e3\uff0c\u5426\u5219\u6e05\u673a\u65e0\u6548\u3002') ($INNER - 2) (_U '\u2022 ') '  '
     }
     Write-Host $mid
-    Box-Line $(if($isEn){'100% read-only · --zh for Chinese | --json for JSON'}else{'100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json'})
+    Box-Line $(if($isEn){(_U '100% read-only \u00b7 --zh for Chinese | --json for JSON')}else{(_U '100% \u53ea\u8bfb\u68c0\u67e5 \u00b7 \u5982\u9700\u82f1\u6587\u8bf7\u52a0 --en \u00b7 \u8f93\u51fa JSON \u8bf7\u52a0 --json')})
     Write-Host $bot
   }
 
@@ -503,7 +543,7 @@ function Invoke-ClaudeEnvCheck {
       if ($JsonMode) {
         @{ tick = $ticks; timestamp = (Get-Date).ToUniversalTime().ToString('o'); status = $status; alert = $alert; ip = (Mask-Ip $eg.ip); countryCode = $eg.cc; apiOk = $ep.ok } | ConvertTo-Json -Compress
       } else {
-        $badge = switch ($status) { 'ok' {'● OK'}; 'blocked' {'● BLOCKED'}; 'leak' {'✖ LEAK!'}; default {'▲ DRIFT'} }
+        $badge = switch ($status) { 'ok' {(_U '\u25cf OK')}; 'blocked' {(_U '\u25cf BLOCKED')}; 'leak' {(_U '\u2716 LEAK!')}; default {(_U '\u25b2 DRIFT')} }
         Write-Host ("[$ts] #$ticks $badge  ip=$(Mask-Ip $eg.ip) ($($eg.cc))  $alert")
       }
       if ($WatchCount -gt 0 -and $ticks -ge $WatchCount) { break }
@@ -601,14 +641,14 @@ function Invoke-ClaudeEnvCheck {
     $curlExe = Get-Command curl.exe -ErrorAction SilentlyContinue
     if ($curlExe) {
       $v6Sec = [math]::Min([double]$TimeoutMs / 1000.0, 3.5).ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
-      $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n"
+      $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
       if ($v6Out) {
         $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
         $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
         if ($ip6 -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
       }
       if (-not $ipv6Reachable) {
-        $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://api6.ip.sb/geoip' 2>$null) -join "`n"
+        $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://api6.ip.sb/geoip' 2>$null) -join "`n" } catch { '' }
         if ($v6Out) {
           try {
             $d6 = $v6Out | ConvertFrom-Json
@@ -617,7 +657,7 @@ function Invoke-ClaudeEnvCheck {
         }
       }
       if (-not $ipv6Reachable) {
-        $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://cloudflare.com/cdn-cgi/trace' 2>$null) -join "`n"
+        $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://cloudflare.com/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
         if ($v6Out) {
           $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
           $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
@@ -818,78 +858,84 @@ function Invoke-ClaudeEnvCheck {
 
   if (-not $Offline) {
     if (-not $activeEgress.ok) {
-      Add-Finding 'egress_probe_failed' 'warn' 25 $(if($isEn){'Could not determine public egress IP'}else{'无法探测当前出口 IP'}) $(if($isEn){'All lookup providers timed out.'}else{'所有公网 IP 查询源均超时或失败。'}) '--timeout 8000'
+      Add-Finding 'egress_probe_failed' 'warn' 25 $(if($isEn){'Could not determine public egress IP'}else{(_U '\u65e0\u6cd5\u63a2\u6d4b\u5f53\u524d\u51fa\u53e3 IP')}) $(if($isEn){'All lookup providers timed out.'}else{(_U '\u6240\u6709\u516c\u7f51 IP \u67e5\u8be2\u6e90\u5747\u8d85\u65f6\u6216\u5931\u8d25\u3002')}) '--timeout 8000'
     } else {
       if ($activeEgress.regionStatus -eq 'unsupported') {
-        Add-Finding 'egress_unsupported_region' 'fail' 45 $(if($isEn){'Egress country is unsupported by Anthropic'}else{'出口地区不在 Anthropic 支持列表内'}) $(if($isEn){"Active egress is $($activeEgress.cc)."}else{"当前主出口地区为 $($activeEgress.cc)，直接访问会触发风控。"}) $(if($isEn){'Switch proxy to US/JP/SG/GB.'}else{'请将代理切换至 US / JP / SG / GB 等受支持地区节点。'})
+        Add-Finding 'egress_unsupported_region' 'fail' 45 $(if($isEn){'Egress country is unsupported by Anthropic'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0d\u5728 Anthropic \u652f\u6301\u5217\u8868\u5185')}) $(if($isEn){"Active egress is $($activeEgress.cc)."}else{(_U "\u5f53\u524d\u4e3b\u51fa\u53e3\u5730\u533a\u4e3a $($activeEgress.cc)\uff0c\u76f4\u63a5\u8bbf\u95ee\u4f1a\u89e6\u53d1\u98ce\u63a7\u3002")}) $(if($isEn){'Switch proxy to US/JP/SG/GB.'}else{(_U '\u8bf7\u5c06\u4ee3\u7406\u5207\u6362\u81f3 US / JP / SG / GB \u7b49\u53d7\u652f\u6301\u5730\u533a\u8282\u70b9\u3002')})
       }
       if ($activeEgress.asnType -eq 'datacenter') {
-        $relayMsg = if ($activeEgress.isRelayVps) { if($isEn){' (shared/relay VPS ASN, medium-high risk)'}else{'（常见中转/机房 ASN，中高风险）'} } else { '' }
-        Add-Finding 'egress_datacenter_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a Datacenter / VPS ASN'}else{'当前出口为常见机房 / VPS ASN'}) "$($activeEgress.asn) $($activeEgress.org)$relayMsg" $null
+        $relayMsg = if ($activeEgress.isRelayVps) { if($isEn){' (shared/relay VPS ASN, medium-high risk)'}else{(_U '\uff08\u5e38\u89c1\u4e2d\u8f6c/\u673a\u623f ASN\uff0c\u4e2d\u9ad8\u98ce\u9669\uff09')} } else { '' }
+        Add-Finding 'egress_datacenter_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a Datacenter / VPS ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5e38\u89c1\u673a\u623f / VPS ASN')}) "$($activeEgress.asn) $($activeEgress.org)$relayMsg" $null
       } elseif ($activeEgress.asnType -eq 'transit') {
-        Add-Finding 'egress_transit_asn' 'warn' 10 $(if($isEn){'Exit IP belongs to a backbone / transit ASN'}else{'当前出口为骨干转接/托管商 ASN'}) "$($activeEgress.asn) $($activeEgress.org)" $null
+        Add-Finding 'egress_transit_asn' 'warn' 10 $(if($isEn){'Exit IP belongs to a backbone / transit ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u9aa8\u5e72\u8f6c\u63a5/\u6258\u7ba1\u5546 ASN')}) "$($activeEgress.asn) $($activeEgress.org)" $null
       } elseif ($activeEgress.asnType -eq 'vpn') {
-        Add-Finding 'egress_vpn_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a commercial VPN ASN'}else{'当前出口为商业 VPN 公共出口'}) "$($activeEgress.asn) $($activeEgress.org)" $null
+        Add-Finding 'egress_vpn_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a commercial VPN ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')}) "$($activeEgress.asn) $($activeEgress.org)" $null
       }
     }
     if ($webApiSplit.code -eq 'region_split') {
-      Add-Finding 'anthropic_web_api_region_split' 'fail' 25 $(if($isEn){'claude.ai and api.anthropic.com exit in different countries'}else{'claude.ai 与 api.anthropic.com 出口地区分裂'}) $(if($isEn){"Web=$($webApiSplit.webCountry) API=$($webApiSplit.apiCountry)"}else{"网页端=$($webApiSplit.webCountry) API=$($webApiSplit.apiCountry)"}) $(if($isEn){'Route both domains to one region.'}else{'请将 anthropic.com 与 claude.ai 指向同一策略组。'})
+      Add-Finding 'anthropic_web_api_region_split' 'fail' 25 $(if($isEn){'claude.ai and api.anthropic.com exit in different countries'}else{(_U 'claude.ai \u4e0e api.anthropic.com \u51fa\u53e3\u5730\u533a\u5206\u88c2')}) $(if($isEn){"Web=$($webApiSplit.webCountry) API=$($webApiSplit.apiCountry)"}else{(_U "\u7f51\u9875\u7aef=$($webApiSplit.webCountry) API=$($webApiSplit.apiCountry)")}) $(if($isEn){'Route both domains to one region.'}else{(_U '\u8bf7\u5c06 anthropic.com \u4e0e claude.ai \u6307\u5411\u540c\u4e00\u7b56\u7565\u7ec4\u3002')})
     } elseif ($webApiSplit.code -eq 'ip_split') {
-      Add-Finding 'anthropic_web_api_ip_split' 'warn' 10 $(if($isEn){'claude.ai and api.anthropic.com use different exit IPs'}else{'claude.ai 与 api.anthropic.com 出口 IP 不一致'}) '' $null
+      Add-Finding 'anthropic_web_api_ip_split' 'warn' 10 $(if($isEn){'claude.ai and api.anthropic.com use different exit IPs'}else{(_U 'claude.ai \u4e0e api.anthropic.com \u51fa\u53e3 IP \u4e0d\u4e00\u81f4')}) '' $null
     }
     if ($ipv6Code -eq 'ipv6_unsupported_leak') {
-      Add-Finding 'ipv6_unsupported_leak' 'fail' 30 $(if($isEn){'Direct IPv6 leak into unsupported region'}else{'检测到 IPv6 裸连泄露（高危）'}) $(if($isEn){"Direct IPv6 exits in $ipv6Cc."}else{"直连 IPv6 出口落在 $ipv6Cc，而代理仅接管 IPv4。"}) $(if($isEn){'Disable interface IPv6 or proxy IPv6.'}else{'建议关闭网卡 IPv6 或在代理中开启 IPv6 接管。'})
+      Add-Finding 'ipv6_unsupported_leak' 'fail' 30 $(if($isEn){'Direct IPv6 leak into unsupported region'}else{(_U '\u68c0\u6d4b\u5230 IPv6 \u88f8\u8fde\u6cc4\u9732\uff08\u9ad8\u5371\uff09')}) $(if($isEn){"Direct IPv6 exits in $ipv6Cc."}else{(_U "\u76f4\u8fde IPv6 \u51fa\u53e3\u843d\u5728 $ipv6Cc\uff0c\u800c\u4ee3\u7406\u4ec5\u63a5\u7ba1 IPv4\u3002")}) $(if($isEn){'Disable interface IPv6 or proxy IPv6.'}else{(_U '\u5efa\u8bae\u5173\u95ed\u7f51\u5361 IPv6 \u6216\u5728\u4ee3\u7406\u4e2d\u5f00\u542f IPv6 \u63a5\u7ba1\u3002')})
     } elseif ($ipv6Code -eq 'ipv6_region_split') {
-      Add-Finding 'ipv6_region_split' 'warn' 15 $(if($isEn){'IPv4 and IPv6 egress countries differ'}else{'IPv4 与 IPv6 出口地区不一致'}) "IPv4=$($activeEgress.cc) IPv6=$ipv6Cc" $null
+      Add-Finding 'ipv6_region_split' 'warn' 15 $(if($isEn){'IPv4 and IPv6 egress countries differ'}else{(_U 'IPv4 \u4e0e IPv6 \u51fa\u53e3\u5730\u533a\u4e0d\u4e00\u81f4')}) "IPv4=$($activeEgress.cc) IPv6=$ipv6Cc" $null
     } elseif ($ipv6Code -eq 'ipv6_local_enabled') {
-      Add-Finding 'ipv6_local_enabled' 'warn' 5 $(if($isEn){'Local interface still has global IPv6 enabled'}else{'本地网卡仍启用全局 IPv6（存在回退泄露隐患）'}) $(if($hasCnGlobalV6){if($isEn){'Global IPv6 (domestic ISP prefix) bound locally.'}else{'本机网卡仍绑定全局 IPv6（含国内运营商前缀）。'}}else{if($isEn){'Global IPv6 bound locally; dropping TUN may leak.'}else{'本机网卡仍绑定全局 IPv6，断开 TUN 存在回退泄露隐患。'}}) $(if($isEn){'Disable IPv6 on active adapter or route IPv6 via TUN.'}else{'建议在网卡设置中禁用 IPv6 或确认代理已接管 IPv6。'})
+      Add-Finding 'ipv6_local_enabled' 'warn' 5 $(if($isEn){'Local interface still has global IPv6 enabled'}else{(_U '\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff08\u5b58\u5728\u56de\u9000\u6cc4\u9732\u9690\u60a3\uff09')}) $(if($hasCnGlobalV6){if($isEn){'Global IPv6 (domestic ISP prefix) bound locally.'}else{(_U '\u672c\u673a\u7f51\u5361\u4ecd\u7ed1\u5b9a\u5168\u5c40 IPv6\uff08\u542b\u56fd\u5185\u8fd0\u8425\u5546\u524d\u7f00\uff09\u3002')}}else{if($isEn){'Global IPv6 bound locally; dropping TUN may leak.'}else{(_U '\u672c\u673a\u7f51\u5361\u4ecd\u7ed1\u5b9a\u5168\u5c40 IPv6\uff0c\u65ad\u5f00 TUN \u5b58\u5728\u56de\u9000\u6cc4\u9732\u9690\u60a3\u3002')}}) $(if($isEn){'Disable IPv6 on active adapter or route IPv6 via TUN.'}else{(_U '\u5efa\u8bae\u5728\u7f51\u5361\u8bbe\u7f6e\u4e2d\u7981\u7528 IPv6 \u6216\u786e\u8ba4\u4ee3\u7406\u5df2\u63a5\u7ba1 IPv6\u3002')})
     }
   }
   switch ($proxyCode) {
-    'no_proxy_bypass' { Add-Finding 'no_proxy_bypass' 'fail' 25 $(if($isEn){'NO_PROXY bypasses Anthropic'}else{'NO_PROXY 规则绕过了 Anthropic 域名'}) ($noProxyRisk.matched -join ', ') $(if($isEn){'Remove * and anthropic.com from NO_PROXY.'}else{'请从 NO_PROXY 中移除 * 或 anthropic.com / claude.ai。'}) }
-    'system_on_env_empty_split' { Add-Finding 'proxy_split_system_vs_terminal' 'fail' 25 $(if($isEn){'Proxy split: Browser proxied, terminal direct'}else{'浏览器走了代理，但终端直连（分流分裂）'}) $(if($isEn){"OS proxy $($sysEgress.cc) vs direct $($directEgress.cc)."}else{"系统代理已开启，但终端未设置 HTTP(S)_PROXY。"}) '$env:HTTPS_PROXY="http://127.0.0.1:<PORT>"' }
-    { $_ -in @('system_on_env_empty_tun_masked','system_on_env_empty_unverified') } { Add-Finding 'proxy_env_missing_tun_masked' 'warn' 10 $(if($isEn){'System proxy ON, terminal env vars unset'}else{'系统代理已开但终端环境变量为空'}) $(if($isEn){'Likely masked by TUN mode.'}else{'若关闭 TUN，Claude Code 将直接裸连。'}) $null }
-    'system_env_region_mismatch' { Add-Finding 'proxy_system_env_mismatch' 'warn' 10 $(if($isEn){'System and terminal proxies exit in different countries'}else{'系统代理与终端代理出口地区不一致'}) "OS=$($sysEgress.cc) ENV=$($envEgress.cc)" $null }
-    'env_on_system_off_direct_unsupported' { Add-Finding 'proxy_env_only_browser_risk' 'warn' 10 $(if($isEn){'Terminal proxy ON, OS system proxy OFF'}else{'仅终端设置了代理，系统代理未开启'}) $(if($isEn){'Browser/Desktop may leak unless TUN is active.'}else{'若未开启 TUN，网页与桌面端可能裸连。'}) $null }
+    'no_proxy_bypass' { Add-Finding 'no_proxy_bypass' 'fail' 25 $(if($isEn){'NO_PROXY bypasses Anthropic'}else{(_U 'NO_PROXY \u89c4\u5219\u7ed5\u8fc7\u4e86 Anthropic \u57df\u540d')}) ($noProxyRisk.matched -join ', ') $(if($isEn){'Remove * and anthropic.com from NO_PROXY.'}else{(_U '\u8bf7\u4ece NO_PROXY \u4e2d\u79fb\u9664 * \u6216 anthropic.com / claude.ai\u3002')}) }
+    'system_on_env_empty_split' { Add-Finding 'proxy_split_system_vs_terminal' 'fail' 25 $(if($isEn){'Proxy split: Browser proxied, terminal direct'}else{(_U '\u6d4f\u89c8\u5668\u8d70\u4e86\u4ee3\u7406\uff0c\u4f46\u7ec8\u7aef\u76f4\u8fde\uff08\u5206\u6d41\u5206\u88c2\uff09')}) $(if($isEn){"OS proxy $($sysEgress.cc) vs direct $($directEgress.cc)."}else{(_U "\u7cfb\u7edf\u4ee3\u7406\u5df2\u5f00\u542f\uff0c\u4f46\u7ec8\u7aef\u672a\u8bbe\u7f6e HTTP(S)_PROXY\u3002")}) '$env:HTTPS_PROXY="http://127.0.0.1:<PORT>"' }
+    { $_ -in @('system_on_env_empty_tun_masked','system_on_env_empty_unverified') } { Add-Finding 'proxy_env_missing_tun_masked' 'warn' 10 $(if($isEn){'System proxy ON, terminal env vars unset'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u5df2\u5f00\u4f46\u7ec8\u7aef\u73af\u5883\u53d8\u91cf\u4e3a\u7a7a')}) $(if($isEn){'Likely masked by TUN mode.'}else{(_U '\u82e5\u5173\u95ed TUN\uff0cClaude Code \u5c06\u76f4\u63a5\u88f8\u8fde\u3002')}) $null }
+    'system_env_region_mismatch' { Add-Finding 'proxy_system_env_mismatch' 'warn' 10 $(if($isEn){'System and terminal proxies exit in different countries'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u4e0e\u7ec8\u7aef\u4ee3\u7406\u51fa\u53e3\u5730\u533a\u4e0d\u4e00\u81f4')}) "OS=$($sysEgress.cc) ENV=$($envEgress.cc)" $null }
+    'env_on_system_off_direct_unsupported' { Add-Finding 'proxy_env_only_browser_risk' 'warn' 10 $(if($isEn){'Terminal proxy ON, OS system proxy OFF'}else{(_U '\u4ec5\u7ec8\u7aef\u8bbe\u7f6e\u4e86\u4ee3\u7406\uff0c\u7cfb\u7edf\u4ee3\u7406\u672a\u5f00\u542f')}) $(if($isEn){'Browser/Desktop may leak unless TUN is active.'}else{(_U '\u82e5\u672a\u5f00\u542f TUN\uff0c\u7f51\u9875\u4e0e\u684c\u9762\u7aef\u53ef\u80fd\u88f8\u8fde\u3002')}) $null }
   }
   if ($missingTunWarn) {
-    Add-Finding 'tun_not_active' 'warn' 5 $(if($isEn){'System/Env proxy enabled without TUN takeover'}else{'已开系统/终端代理，但未检测到 TUN 接管'}) $(if($isEn){'Electron desktop apps or child tools may bypass OS proxy without TUN.'}else{'未检测到 TUN 虚拟网卡或 Fake-IP，桌面端/子进程仍可能绕过系统代理。'}) $(if($isEn){'Enable TUN mode in Clash / Mihomo.'}else{'建议开启 Clash / Mihomo 的 TUN 模式。'})
+    Add-Finding 'tun_not_active' 'warn' 5 $(if($isEn){'System/Env proxy enabled without TUN takeover'}else{(_U '\u5df2\u5f00\u7cfb\u7edf/\u7ec8\u7aef\u4ee3\u7406\uff0c\u4f46\u672a\u68c0\u6d4b\u5230 TUN \u63a5\u7ba1')}) $(if($isEn){'Electron desktop apps or child tools may bypass OS proxy without TUN.'}else{(_U '\u672a\u68c0\u6d4b\u5230 TUN \u865a\u62df\u7f51\u5361\u6216 Fake-IP\uff0c\u684c\u9762\u7aef/\u5b50\u8fdb\u7a0b\u4ecd\u53ef\u80fd\u7ed5\u8fc7\u7cfb\u7edf\u4ee3\u7406\u3002')}) $(if($isEn){'Enable TUN mode in Clash / Mihomo.'}else{(_U '\u5efa\u8bae\u5f00\u542f Clash / Mihomo \u7684 TUN \u6a21\u5f0f\u3002')})
   }
   if ($loopbackMissing) {
-    Add-Finding 'proxy_missing_localhost_bypass' 'warn' 5 $(if($isEn){'Proxy bypass list omits localhost / 127.0.0.1'}else{'代理绕过列表缺少 localhost / 127.0.0.1'}) "$(($loopbackSources -join ', ')): $($loopbackMissingItems -join ', ')" $(if($isEn){'Add localhost,127.0.0.1,::1 to ProxyOverride / NO_PROXY.'}else{'请将 localhost,127.0.0.1,<local> 加入系统代理忽略列表与 NO_PROXY。'})
+    Add-Finding 'proxy_missing_localhost_bypass' 'warn' 5 $(if($isEn){'Proxy bypass list omits localhost / 127.0.0.1'}else{(_U '\u4ee3\u7406\u7ed5\u8fc7\u5217\u8868\u7f3a\u5c11 localhost / 127.0.0.1')}) "$(($loopbackSources -join ', ')): $($loopbackMissingItems -join ', ')" $(if($isEn){'Add localhost,127.0.0.1,::1 to ProxyOverride / NO_PROXY.'}else{(_U '\u8bf7\u5c06 localhost,127.0.0.1,<local> \u52a0\u5165\u7cfb\u7edf\u4ee3\u7406\u5ffd\u7565\u5217\u8868\u4e0e NO_PROXY\u3002')})
   }
   if ($envConflicts.Count -gt 0) {
-    Add-Finding 'proxy_env_var_conflict' 'warn' 5 $(if($isEn){'Conflicting proxy environment variables'}else{'代理环境变量大小写/协议端口冲突'}) ($envConflicts -join ', ') $(if($isEn){'Align HTTP_PROXY / HTTPS_PROXY / ALL_PROXY.'}else{'请统一代理环境变量端口配置。'})
+    Add-Finding 'proxy_env_var_conflict' 'warn' 5 $(if($isEn){'Conflicting proxy environment variables'}else{(_U '\u4ee3\u7406\u73af\u5883\u53d8\u91cf\u5927\u5c0f\u5199/\u534f\u8bae\u7aef\u53e3\u51b2\u7a81')}) ($envConflicts -join ', ') $(if($isEn){'Align HTTP_PROXY / HTTPS_PROXY / ALL_PROXY.'}else{(_U '\u8bf7\u7edf\u4e00\u4ee3\u7406\u73af\u5883\u53d8\u91cf\u7aef\u53e3\u914d\u7f6e\u3002')})
   }
   if (-not $Offline) {
-    if ($dnsHijack) { Add-Finding 'dns_hijack' 'fail' 25 $(if($isEn){'DNS resolves to loopback/private IP'}else{'Claude 域名解析异常（疑似劫持）'}) 'Check hosts file.' $null }
-    elseif ($dnsTlsErr) { Add-Finding 'tls_verification_failed' 'fail' 25 $(if($isEn){'TLS verification failed'}else{'HTTPS 证书校验失败'}) '' $null }
-    elseif ($dnsUnreach.Count -gt 0) { Add-Finding 'endpoint_unreachable' 'fail' 20 $(if($isEn){'Anthropic endpoint unreachable'}else{'Anthropic 核心域名不可达'}) ($dnsUnreach -join ', ') $null }
-    elseif ($dnsMaxRtt -gt 2000) { Add-Finding 'endpoint_high_latency' 'warn' 5 $(if($isEn){'High RTT latency to Anthropic'}else{'Anthropic 接口往返延迟偏高'}) "$dnsMaxRtt ms" $null }
+    if ($dnsHijack) { Add-Finding 'dns_hijack' 'fail' 25 $(if($isEn){'DNS resolves to loopback/private IP'}else{(_U 'Claude \u57df\u540d\u89e3\u6790\u5f02\u5e38\uff08\u7591\u4f3c\u52ab\u6301\uff09')}) 'Check hosts file.' $null }
+    elseif ($dnsTlsErr) { Add-Finding 'tls_verification_failed' 'fail' 25 $(if($isEn){'TLS verification failed'}else{(_U 'HTTPS \u8bc1\u4e66\u6821\u9a8c\u5931\u8d25')}) '' $null }
+    elseif ($dnsUnreach.Count -gt 0) { Add-Finding 'endpoint_unreachable' 'fail' 20 $(if($isEn){'Anthropic endpoint unreachable'}else{(_U 'Anthropic \u6838\u5fc3\u57df\u540d\u4e0d\u53ef\u8fbe')}) ($dnsUnreach -join ', ') $null }
+    elseif ($dnsMaxRtt -gt 2000) { Add-Finding 'endpoint_high_latency' 'warn' 5 $(if($isEn){'High RTT latency to Anthropic'}else{(_U 'Anthropic \u63a5\u53e3\u5f80\u8fd4\u5ef6\u8fdf\u504f\u9ad8')}) "$dnsMaxRtt ms" $null }
     $maskedRes = Mask-Ip $dnsResolverIp
     if ($dnsLeakStatus -eq 'leak_unsupported') {
-      Add-Finding 'dns_leak_unsupported' 'fail' 20 $(if($isEn){'DNS queries leak to an unsupported region'}else{'DNS 解析出口泄露至不受支持地区'}) "$dnsResolverCc ($maskedRes)" $(if($isEn){'Enable TUN Fake-IP or proxy DoH.'}else{'建议开启 TUN Fake-IP 或远程 DoH 解析。'})
+      Add-Finding 'dns_leak_unsupported' 'fail' 20 $(if($isEn){'DNS queries leak to an unsupported region'}else{(_U 'DNS \u89e3\u6790\u51fa\u53e3\u6cc4\u9732\u81f3\u4e0d\u53d7\u652f\u6301\u5730\u533a')}) "$dnsResolverCc ($maskedRes)" $(if($isEn){'Enable TUN Fake-IP or proxy DoH.'}else{(_U '\u5efa\u8bae\u5f00\u542f TUN Fake-IP \u6216\u8fdc\u7a0b DoH \u89e3\u6790\u3002')})
     } elseif ($dnsLeakStatus -in @('domestic_resolver', 'leak_mismatch')) {
-      Add-Finding 'dns_domestic_resolver' 'warn' 10 $(if($isEn){'OS DNS / upstream resolver differs from proxy region'}else{'本机 DNS 或上游解析与代理地区不一致'}) "$dnsResolverCc ($maskedRes)" $(if($isEn){'Use TUN Fake-IP or 1.1.1.1 DoH over proxy.'}else{'建议开启 TUN Fake-IP 或使用海外 DoH。'})
+      Add-Finding 'dns_domestic_resolver' 'warn' 10 $(if($isEn){'OS DNS / upstream resolver differs from proxy region'}else{(_U '\u672c\u673a DNS \u6216\u4e0a\u6e38\u89e3\u6790\u4e0e\u4ee3\u7406\u5730\u533a\u4e0d\u4e00\u81f4')}) "$dnsResolverCc ($maskedRes)" $(if($isEn){'Use TUN Fake-IP or 1.1.1.1 DoH over proxy.'}else{(_U '\u5efa\u8bae\u5f00\u542f TUN Fake-IP \u6216\u4f7f\u7528\u6d77\u5916 DoH\u3002')})
     } elseif ($dnsLeakStatus -eq 'fakeip_domestic_underlying') {
-      Add-Finding 'dns_leak_under_fakeip' 'info' 0 $(if($isEn){'Underlying domestic DNS detected (Safe under Fake-IP)'}else{'底层存在国内 DNS，但已由 Fake-IP 接管（安全）'}) "$maskedRes" $null
+      $resLoc = if ($dnsResolverCc) { $dnsResolverCc } else { if ($isEn) { 'domestic' } else { (_U '\u56fd\u5185') } }
+      $resDetail = if ($isEn) {
+        "Fake-IP proxies claude.ai lookups safely, though raw DNS egress still hits $resLoc ($maskedRes) if TUN stops."
+      } else {
+        (_U "Fake-IP \u6a21\u5f0f\u4e0b claude.ai \u7531\u4ee3\u7406\u8fdc\u7aef\u4ee3\u89e3\u6790\uff0c\u98ce\u9669\u8f83\u4f4e\uff1b\u4f46\u7cfb\u7edf\u5e95\u5c42 DNS \u63a2\u6d4b\u51fa\u53e3\u4ecd\u5728 $resLoc ($maskedRes)\uff0c\u5173\u95ed TUN \u540e\u5c06\u7acb\u5373\u56de\u843d\u76f4\u51fa\u3002")
+      }
+      Add-Finding 'dns_leak_under_fakeip' 'info' 0 $(if($isEn){'Underlying OS DNS still points domestically (currently masked by Fake-IP)'}else{(_U '\u5e95\u5c42\u9012\u5f52 DNS \u4ecd\u663e\u793a\u56fd\u5185\u5f52\u5c5e\uff08\u5f53\u524d\u5df2\u88ab Fake-IP \u63a5\u7ba1\uff09')}) $resDetail $null
     }
   }
-  if ($sNoProxyBypass) { Add-Finding 'claude_settings_no_proxy_bypass' 'warn' 10 $(if($isEn){'settings.json NO_PROXY bypasses Anthropic'}else{'~/.claude/settings.json NO_PROXY 绕过代理'}) '' $null }
-  if ($sProxyConflict) { Add-Finding 'claude_settings_proxy_conflict' 'warn' 5 $(if($isEn){'settings.json proxy differs from shell'}else{'~/.claude/settings.json 代理与终端不一致'}) $settingsProxy $null }
-  if ($tlsVerifDisabled) { Add-Finding 'tls_reject_unauthorized_disabled' 'warn' 10 $(if($isEn){'NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification'}else{'检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（跳过证书校验）'}) $(if($isEn){'Exposes Claude Code to MITM risk.'}else{'全局关闭证书验证存在劫持风险，请移除。'}) $null }
-  if ($authEnvConflict) { Add-Finding 'claude_auth_env_conflict' 'warn' 5 $(if($isEn){'Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set'}else{'同时定义了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN'}) $(if($isEn){'Variable names only checked; keep one auth var.'}else{'仅检测到变量名同时存在（不读值），混用易导致鉴权冲突。'}) $null }
-  if ($cloudOverrides.Count -gt 0) { Add-Finding 'claude_cloud_provider_override' 'info' 0 $(if($isEn){"Cloud provider override enabled ($($cloudOverrides -join ', '))"}else{"检测到云厂商托管开关（$($cloudOverrides -join ', ')）"}) $(if($isEn){'Routes via cloud backend instead of claude.ai OAuth.'}else{'当前通过云平台后端接入模型。'}) $null }
+  if ($sNoProxyBypass) { Add-Finding 'claude_settings_no_proxy_bypass' 'warn' 10 $(if($isEn){'settings.json NO_PROXY bypasses Anthropic'}else{(_U '~/.claude/settings.json NO_PROXY \u7ed5\u8fc7\u4ee3\u7406')}) '' $null }
+  if ($sProxyConflict) { Add-Finding 'claude_settings_proxy_conflict' 'warn' 5 $(if($isEn){'settings.json proxy differs from shell'}else{(_U '~/.claude/settings.json \u4ee3\u7406\u4e0e\u7ec8\u7aef\u4e0d\u4e00\u81f4')}) $settingsProxy $null }
+  if ($tlsVerifDisabled) { Add-Finding 'tls_reject_unauthorized_disabled' 'warn' 10 $(if($isEn){'NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification'}else{(_U '\u68c0\u6d4b\u5230 NODE_TLS_REJECT_UNAUTHORIZED=0\uff08\u8df3\u8fc7\u8bc1\u4e66\u6821\u9a8c\uff09')}) $(if($isEn){'Exposes Claude Code to MITM risk.'}else{(_U '\u5168\u5c40\u5173\u95ed\u8bc1\u4e66\u9a8c\u8bc1\u5b58\u5728\u52ab\u6301\u98ce\u9669\uff0c\u8bf7\u79fb\u9664\u3002')}) $null }
+  if ($authEnvConflict) { Add-Finding 'claude_auth_env_conflict' 'warn' 5 $(if($isEn){'Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set'}else{(_U '\u540c\u65f6\u5b9a\u4e49\u4e86 ANTHROPIC_API_KEY \u4e0e ANTHROPIC_AUTH_TOKEN')}) $(if($isEn){'Variable names only checked; keep one auth var.'}else{(_U '\u4ec5\u68c0\u6d4b\u5230\u53d8\u91cf\u540d\u540c\u65f6\u5b58\u5728\uff08\u4e0d\u8bfb\u503c\uff09\uff0c\u6df7\u7528\u6613\u5bfc\u81f4\u9274\u6743\u51b2\u7a81\u3002')}) $null }
+  if ($cloudOverrides.Count -gt 0) { Add-Finding 'claude_cloud_provider_override' 'info' 0 $(if($isEn){"Cloud provider override enabled ($($cloudOverrides -join ', '))"}else{(_U "\u68c0\u6d4b\u5230\u4e91\u5382\u5546\u6258\u7ba1\u5f00\u5173\uff08$($cloudOverrides -join ', ')\uff09")}) $(if($isEn){'Routes via cloud backend instead of claude.ai OAuth.'}else{(_U '\u5f53\u524d\u901a\u8fc7\u4e91\u5e73\u53f0\u540e\u7aef\u63a5\u5165\u6a21\u578b\u3002')}) $null }
   if ($baseUrlKind -eq 'local_gateway') {
     if ($localGwReachable -eq $false) {
-      Add-Finding 'claude_local_gateway_unreachable' 'warn' 5 $(if($isEn){'Local gateway port is not listening (ANTHROPIC_BASE_URL)'}else{'本地网关端口未监听 (ANTHROPIC_BASE_URL)'}) $(if($isEn){"Configured to use $activeBase (from $baseUrlSource), but nothing is listening on that loopback port, so Claude Code requests will fail."}else{"当前配置指向 $activeBase（来自${baseUrlSource}），但本地回环端口当前无服务监听，Claude Code 请求将直接连接失败。"}) $(if($isEn){'Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry.'}else{'请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。'})
+      Add-Finding 'claude_local_gateway_unreachable' 'warn' 5 $(if($isEn){'Local gateway port is not listening (ANTHROPIC_BASE_URL)'}else{(_U '\u672c\u5730\u7f51\u5173\u7aef\u53e3\u672a\u76d1\u542c (ANTHROPIC_BASE_URL)')}) $(if($isEn){"Configured to use $activeBase (from $baseUrlSource), but nothing is listening on that loopback port, so Claude Code requests will fail."}else{(_U "\u5f53\u524d\u914d\u7f6e\u6307\u5411 $activeBase\uff08\u6765\u81ea${baseUrlSource}\uff09\uff0c\u4f46\u672c\u5730\u56de\u73af\u7aef\u53e3\u5f53\u524d\u65e0\u670d\u52a1\u76d1\u542c\uff0cClaude Code \u8bf7\u6c42\u5c06\u76f4\u63a5\u8fde\u63a5\u5931\u8d25\u3002")}) $(if($isEn){'Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry.'}else{(_U '\u8bf7\u5148\u542f\u52a8 cc-switch / \u672c\u5730\u4ee3\u7406\u7f51\u5173\uff0c\u6216\u79fb\u9664\u65e0\u6548\u7684 ANTHROPIC_BASE_URL \u914d\u7f6e\u3002')})
     } else {
-      $gwNote = if ($localGwReachable -eq $true) { if ($isEn) { ' (port listening)' } else { '（本地端口监听正常）' } } else { '' }
-      Add-Finding 'claude_local_gateway' 'info' 0 $(if($isEn){'Local loopback gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)'}) $(if($isEn){"Points to $activeBase (from $baseUrlSource, common with cc-switch/local routers)$gwNote; upstream may still use official API depending on that service's proxy."}else{"当前指向 $activeBase（来自${baseUrlSource}，常见于 cc-switch 等工具）$gwNote，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。"}) $null
+      $gwNote = if ($localGwReachable -eq $true) { if ($isEn) { ' (port listening)' } else { (_U '\uff08\u672c\u5730\u7aef\u53e3\u76d1\u542c\u6b63\u5e38\uff09') } } else { '' }
+      Add-Finding 'claude_local_gateway' 'info' 0 $(if($isEn){'Local loopback gateway configured (ANTHROPIC_BASE_URL)'}else{(_U '\u68c0\u6d4b\u5230\u672c\u5730\u4ee3\u7406/\u5207\u6362\u7f51\u5173 (ANTHROPIC_BASE_URL)')}) $(if($isEn){"Points to $activeBase (from $baseUrlSource, common with cc-switch/local routers)$gwNote; upstream may still use official API depending on that service's proxy."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea${baseUrlSource}\uff0c\u5e38\u89c1\u4e8e cc-switch \u7b49\u5de5\u5177\uff09$gwNote\uff0c\u4e0a\u6e38\u4ecd\u53ef\u80fd\u8d70\u5b98\u65b9\u63a5\u53e3\uff0c\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u8be5\u670d\u52a1\u81ea\u8eab\u4ee3\u7406\u914d\u7f6e\u3002")}) $null
     }
   }
-  elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)'}) "$activeBase (from $baseUrlSource)" $null }
-  if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' 'info' 0 $(if($isEn){'Local timezone differs (Harmless)'}else{'本地时区与出口不同（无需处理）'}) $(if($isEn){'No need to change OS time or warm up account.'}else{'无需修改系统时间或所谓“养号”。'}) $null }
+  elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{(_U '\u68c0\u6d4b\u5230\u8fdc\u7a0b\u81ea\u5b9a\u4e49 API \u7f51\u5173 (ANTHROPIC_BASE_URL)')}) "$activeBase (from $baseUrlSource)" $null }
+  if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' 'info' 0 $(if($isEn){'Local timezone differs (Harmless)'}else{(_U '\u672c\u5730\u65f6\u533a\u4e0e\u51fa\u53e3\u4e0d\u540c\uff08\u65e0\u9700\u5904\u7406\uff09')}) $(if($isEn){'No need to change OS time or warm up account.'}else{(_U '\u65e0\u9700\u4fee\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u6240\u8c13\u201c\u517b\u53f7\u201d\u3002')}) $null }
 
   $finalScore = [math]::Max(0, [math]::Min(100, $script:score))
   $grade = if ($finalScore -lt 60) { 'high_risk' } elseif ($finalScore -lt 85) { 'medium_risk' } else { 'low_risk' }
@@ -912,52 +958,52 @@ function Invoke-ClaudeEnvCheck {
     return
   }
 
-  $title = if($isEn){'Claude Environment & Network Check'}else{'Claude 环境与网络健康体检'}
+  $title = if($isEn){'Claude Environment & Network Check'}else{(_U 'Claude \u73af\u5883\u4e0e\u7f51\u7edc\u5065\u5eb7\u4f53\u68c0')}
   $ver = "v$Version"
   Write-Host $top
   Box-Line ($title + (' ' * [math]::Max(1, $INNER - (Get-DispW $title) - (Get-DispW $ver))) + $ver)
-  Box-Line $(if($isEn){'Read-only local check · Zero credentials accessed'}else{'仅本地只读检测 · 不读写凭证与历史记录'})
+  Box-Line $(if($isEn){(_U 'Read-only local check \u00b7 Zero credentials accessed')}else{(_U '\u4ec5\u672c\u5730\u53ea\u8bfb\u68c0\u6d4b \u00b7 \u4e0d\u8bfb\u5199\u51ed\u8bc1\u4e0e\u5386\u53f2\u8bb0\u5f55')})
   Write-Host $mid
   $filled = [int][math]::Round(($finalScore / 100.0) * 16)
-  $bar = ("█" * $filled) + ("░" * (16 - $filled))
-  $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk (Clean)'}else{'低风险（环境健康）'} }; 'medium_risk' { if($isEn){'Medium Risk'}else{'中风险（建议排查）'} }; default { if($isEn){'High Risk'}else{'高风险（存在封号雷区）'} } }
-  Box-Line ("$(if($isEn){'Health Score'}else{'健康评分'}): $($finalScore.ToString().PadLeft(3)) / 100  $bar  $gText")
-  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{'离线仅本地检查'} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){"$($activeEgress.cc)·$($activeEgress.colo)"}else{$activeEgress.cc}; "$(Mask-Ip $activeEgress.ip) ($locTag) · $($activeEgress.asnType) · $activeSource" } else { $activeSource }
-  Box-Line ("$(if($isEn){'Active Exit'}else{'当前主出口'}): $exitTxt")
-  $tunTxt = if ($tunActive -or $activeSource -eq 'tun_proxy') { if($isEn){' (TUN Proxy)'}else{' (TUN 透明代理)'} } else { '' }
-  Box-Line ("$(if($isEn){'Proxy State'}else{'代理状态'}): OS=$(if($sysEnabled){"ON ($sysUrlSafe)"}else{'OFF'}) | ENV=$(if($envEnabled){"ON ($envPrimarySafe)"}else{'OFF'})$tunTxt")
+  $bar = (([string][char]0x2588) * $filled) + (([string][char]0x2591) * (16 - $filled))
+  $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk (Clean)'}else{(_U '\u4f4e\u98ce\u9669\uff08\u73af\u5883\u5065\u5eb7\uff09')} }; 'medium_risk' { if($isEn){'Medium Risk'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')} }; default { if($isEn){'High Risk'}else{(_U '\u9ad8\u98ce\u9669\uff08\u5b58\u5728\u5c01\u53f7\u96f7\u533a\uff09')} } }
+  Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $($finalScore.ToString().PadLeft(3)) / 100  $bar  $gText")
+  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $($activeEgress.asnType) \u00b7 $activeSource") } else { $activeSource }
+  Box-Line ("$(if($isEn){'Active Exit'}else{(_U '\u5f53\u524d\u4e3b\u51fa\u53e3')}): $exitTxt")
+  $tunTxt = if ($tunActive -or $activeSource -eq 'tun_proxy') { if($isEn){' (TUN Proxy)'}else{(_U ' (TUN \u900f\u660e\u4ee3\u7406)')} } else { '' }
+  Box-Line ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$(if($sysEnabled){"ON ($sysUrlSafe)"}else{'OFF'}) | ENV=$(if($envEnabled){"ON ($envPrimarySafe)"}else{'OFF'})$tunTxt")
   Write-Host $mid
-  Box-Line $(if($isEn){'Check Breakdown'}else{'分项体检结果'})
+  Box-Line $(if($isEn){'Check Breakdown'}else{(_U '\u5206\u9879\u4f53\u68c0\u7ed3\u679c')})
   function Row-Fmt($st, $lbl, $val) {
-    $gl = switch ($st) { 'pass'{'●'}; 'warn'{'▲'}; 'fail'{'✖'}; default{'○'} }
-    $bd = switch ($st) { 'pass'{if($isEn){'PASS'}else{'正常'}}; 'warn'{if($isEn){'WARN'}else{'注意'}}; 'fail'{if($isEn){'FAIL'}else{'高危'}}; default{if($isEn){'INFO'}else{'提示'}} }
+    $gl = switch ($st) { 'pass'{(_U '\u25cf')}; 'warn'{(_U '\u25b2')}; 'fail'{(_U '\u2716')}; default{(_U '\u25cb')} }
+    $bd = switch ($st) { 'pass'{if($isEn){'PASS'}else{(_U '\u6b63\u5e38')}}; 'warn'{if($isEn){'WARN'}else{(_U '\u6ce8\u610f')}}; 'fail'{if($isEn){'FAIL'}else{(_U '\u9ad8\u5371')}}; default{if($isEn){'INFO'}else{(_U '\u63d0\u793a')}} }
     $prefix = "$gl $(Pad-R $bd 4)  $(Pad-R $lbl 20)  "
     return ($prefix + (Trunc-W $val ($INNER - (Get-DispW $prefix))))
   }
-  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{'出口地区与归属'}) $(if($Offline){'Offline'}elseif($activeEgress.ok){"$($activeEgress.cc) · $($activeEgress.asn) $($activeEgress.asnType)"}else{'Lookup failed'}))
-  $v6Text = if($Offline){'Offline'}elseif($ipv6Reachable){"$(Mask-Ip $ipv6Ip) ($ipv6Cc)"}elseif($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Unreachable (local global IPv6 active)'}else{'探测超时（本地网卡仍启用全局 IPv6）'}}else{if($isEn){'Unreachable (Safe)'}else{'不可达（无泄露）'}}
-  Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{'IPv6 裸连泄露'}) $v6Text)
+  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){'Offline'}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $($activeEgress.asnType)")}else{'Lookup failed'}))
+  $v6Text = if($Offline){'Offline'}elseif($ipv6Reachable){"$(Mask-Ip $ipv6Ip) ($ipv6Cc)"}elseif($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Unreachable (local global IPv6 active)'}else{(_U '\u63a2\u6d4b\u8d85\u65f6\uff08\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff09')}}else{if($isEn){'Unreachable (Safe)'}else{(_U '\u4e0d\u53ef\u8fbe\uff08\u65e0\u6cc4\u9732\uff09')}}
+  Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{(_U 'IPv6 \u88f8\u8fde\u6cc4\u9732')}) $v6Text)
   $effProxyStatus = if ($webApiSplit -and $webApiSplit.status -eq 'fail') { 'fail' } elseif ($proxyStatus -eq 'fail') { 'fail' } elseif (($webApiSplit -and $webApiSplit.status -eq 'warn') -or $proxyStatus -eq 'warn' -or $missingTunWarn -or $loopbackMissing -or $envConflicts.Count -gt 0) { 'warn' } else { 'pass' }
-  $proxyValText = if ($effProxyStatus -eq 'pass') { if($tunActive -or $activeSource -eq 'tun_proxy'){if($isEn){'TUN transparent proxy'}else{'TUN 透明代理接管'}}else{'Proxy State OK'} } elseif ($webApiSplit -and $webApiSplit.code -ne 'aligned') { $webApiSplit.code } elseif ($proxyStatus -eq 'pass' -and $loopbackMissing) { if($isEn){'Bypass omits localhost'}else{'绕过列表缺少 localhost'} } elseif ($proxyStatus -eq 'pass' -and $envConflicts.Count -gt 0) { if($isEn){'Conflicting proxy env vars'}else{'代理环境变量端口冲突'} } elseif ($proxyStatus -eq 'pass' -and $missingTunWarn) { if($isEn){'Proxy active without TUN'}else{'未检测到 TUN 接管'} } else { $proxyCode }
-  Box-Line (Row-Fmt $effProxyStatus $(if($isEn){'Proxy Split Check'}else{'代理分流一致性'}) $proxyValText)
-  $dnsLeakTag = if ($dnsLeakStatus -eq 'leak_unsupported') { if($isEn){' (DNS Leak)'}else{' (DNS泄露)'} } elseif ($dnsLeakStatus -in @('domestic_resolver','leak_mismatch')) { if($isEn){' (Domestic DNS)'}else{' (国内DNS)'} } elseif ($dnsFakeIp) { ' (Fake-IP)' } else { '' }
-  Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{'DNS 与链路可达'}) $(if($Offline){'Offline'}else{"$($epSummaries['claude.ai']) · $($epSummaries['api'])$dnsLeakTag"}))
-  Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{'本地环境一致性'}) "$localTz ($localLocale)")
+  $proxyValText = if ($effProxyStatus -eq 'pass') { if($tunActive -or $activeSource -eq 'tun_proxy'){if($isEn){'TUN transparent proxy'}else{(_U 'TUN \u900f\u660e\u4ee3\u7406\u63a5\u7ba1')}}else{'Proxy State OK'} } elseif ($webApiSplit -and $webApiSplit.code -ne 'aligned') { $webApiSplit.code } elseif ($proxyStatus -eq 'pass' -and $loopbackMissing) { if($isEn){'Bypass omits localhost'}else{(_U '\u7ed5\u8fc7\u5217\u8868\u7f3a\u5c11 localhost')} } elseif ($proxyStatus -eq 'pass' -and $envConflicts.Count -gt 0) { if($isEn){'Conflicting proxy env vars'}else{(_U '\u4ee3\u7406\u73af\u5883\u53d8\u91cf\u7aef\u53e3\u51b2\u7a81')} } elseif ($proxyStatus -eq 'pass' -and $missingTunWarn) { if($isEn){'Proxy active without TUN'}else{(_U '\u672a\u68c0\u6d4b\u5230 TUN \u63a5\u7ba1')} } else { $proxyCode }
+  Box-Line (Row-Fmt $effProxyStatus $(if($isEn){'Proxy Split Check'}else{(_U '\u4ee3\u7406\u5206\u6d41\u4e00\u81f4\u6027')}) $proxyValText)
+  $dnsLeakTag = if ($dnsLeakStatus -eq 'leak_unsupported') { if($isEn){' (DNS Leak)'}else{(_U ' (DNS\u6cc4\u9732)')} } elseif ($dnsLeakStatus -in @('domestic_resolver','leak_mismatch')) { if($isEn){' (Domestic DNS)'}else{(_U ' (\u56fd\u5185DNS)')} } elseif ($dnsFakeIp) { ' (Fake-IP)' } else { '' }
+  Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{(_U 'DNS \u4e0e\u94fe\u8def\u53ef\u8fbe')}) $(if($Offline){'Offline'}else{(_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsLeakTag")}))
+  Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{(_U '\u672c\u5730\u73af\u5883\u4e00\u81f4\u6027')}) "$localTz ($localLocale)")
   if ($script:findings.Count -gt 0) {
     Write-Host $mid
-    Box-Line $(if($isEn){'Findings & Fixes'}else{'风险与建议'})
+    Box-Line $(if($isEn){'Findings & Fixes'}else{(_U '\u98ce\u9669\u4e0e\u5efa\u8bae')})
     foreach ($f in $script:findings) {
-      $gl = switch ($f.severity) { 'pass'{'●'}; 'warn'{'▲'}; 'fail'{'✖'}; default{'○'} }
+      $gl = switch ($f.severity) { 'pass'{(_U '\u25cf')}; 'warn'{(_U '\u25b2')}; 'fail'{(_U '\u2716')}; default{(_U '\u25cb')} }
       $ded = if ($f.deduction -gt 0) { " (-$($f.deduction))" } else { '' }
       Box-Line "$gl $($f.title)$ded"
       if ($f.detail) { Wrap-Emit $f.detail ($INNER - 2) '  ' }
-      if ($f.fix)    { Wrap-Emit "▸ $($f.fix)" ($INNER - 2) '  ' }
+      if ($f.fix)    { Wrap-Emit ((_U '\u25b8 ') + $f.fix) ($INNER - 2) '  ' }
     }
   }
   Write-Host $mid
-  Wrap-Emit $(if($isEn){'OS timezone/locale differences are normal; avoid anti-detect browsers and never share Cookies or Org IDs.'}else{'时区/语言差异属正常现象，无需养号或用指纹浏览器；重点防地区/IPv6/DNS 泄露，切勿把 Cookie 或 Org ID 发给第三方。'}) $INNER ''
+  Wrap-Emit $(if($isEn){'OS timezone/locale differences are normal; avoid anti-detect browsers and never share Cookies or Org IDs.'}else{(_U '\u65f6\u533a/\u8bed\u8a00\u5dee\u5f02\u5c5e\u6b63\u5e38\u73b0\u8c61\uff0c\u65e0\u9700\u517b\u53f7\u6216\u7528\u6307\u7eb9\u6d4f\u89c8\u5668\uff1b\u91cd\u70b9\u9632\u5730\u533a/IPv6/DNS \u6cc4\u9732\uff0c\u5207\u52ff\u628a Cookie \u6216 Org ID \u53d1\u7ed9\u7b2c\u4e09\u65b9\u3002')}) $INNER ''
   Write-Host $mid
-  Box-Line $(if($isEn){'Read-only · Masked IP · --watch | --cleanup-check | --en | --json'}else{'只读零采集 · --watch | --cleanup-check | --en | --show-ip | --json'})
+  Box-Line $(if($isEn){(_U 'Read-only \u00b7 Masked IP \u00b7 --watch | --cleanup-check | --en | --json')}else{(_U '\u53ea\u8bfb\u96f6\u91c7\u96c6 \u00b7 --watch | --cleanup-check | --en | --show-ip | --json')})
   Write-Host $bot
 
   if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail)) { exit 1 }
