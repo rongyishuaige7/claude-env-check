@@ -1,0 +1,150 @@
+#!/usr/bin/env node
+import { createRequire } from 'node:module';
+import { runEnvCheck } from '../src/index.mjs';
+import { renderTerminalReport } from '../src/render/terminal.mjs';
+
+const require = createRequire(import.meta.url);
+const pkg = require('../package.json');
+
+function printHelp(lang = 'zh') {
+  if (lang === 'en') {
+    console.log(`claude-env-check v${pkg.version}
+Read-only environment & network health check for Claude Web, Desktop & Claude Code.
+
+Usage:
+  claude-env-check [options]
+
+Options:
+  --en             English output (default: Simplified Chinese)
+  --zh             Simplified Chinese output
+  --lang <zh|en>   Set output language
+  --json           Output machine-readable JSON report
+  --no-color       Disable ANSI colors
+  --mask-ip        Mask IP addresses in output (e.g. 104.28.*.*)
+  --offline        Run local-only checks without external network requests
+  --strict         Exit with code 1 if high_risk or any check fails
+  --timeout <ms>   Probe timeout in milliseconds (default: 5000)
+  -v, --version    Show version
+  -h, --help       Show help`);
+    return;
+  }
+
+  console.log(`claude-env-check v${pkg.version}
+Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工具（全程只读）
+
+用法:
+  claude-env-check [选项]
+
+选项:
+  --en             切换为英文报告（默认：简体中文）
+  --zh             切换为简体中文报告
+  --lang <zh|en>   指定输出语言
+  --json           输出 JSON 格式体检数据
+  --no-color       关闭终端 ANSI 彩色输出
+  --mask-ip        对输出中的 IP 进行部分遮罩（便于截图分享）
+  --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
+  --strict         存在高危项或评分处于高风险区间时返回退出码 1
+  --timeout <ms>   单次探测超时毫秒数（默认: 5000）
+  -v, --version    显示版本号
+  -h, --help       显示帮助信息`);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    lang: 'zh',
+    json: false,
+    noColor: Boolean(process.env.NO_COLOR),
+    maskIp: false,
+    offline: false,
+    strict: false,
+    timeoutMs: 5000,
+    help: false,
+    version: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--en') opts.lang = 'en';
+    else if (arg === '--zh') opts.lang = 'zh';
+    else if (arg === '--lang') {
+      const next = argv[++i];
+      if (next !== 'zh' && next !== 'en') {
+        throw new Error(`Invalid --lang value: ${next || '(missing)'}`);
+      }
+      opts.lang = next;
+    } else if (arg === '--json') opts.json = true;
+    else if (arg === '--no-color') opts.noColor = true;
+    else if (arg === '--mask-ip') opts.maskIp = true;
+    else if (arg === '--offline') opts.offline = true;
+    else if (arg === '--strict') opts.strict = true;
+    else if (arg === '--timeout') {
+      const raw = argv[++i];
+      const ms = Number(raw);
+      if (!Number.isFinite(ms) || ms < 500 || ms > 60000) {
+        throw new Error(`Invalid --timeout value (must be 500-60000 ms): ${raw}`);
+      }
+      opts.timeoutMs = ms;
+    } else if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '-v' || arg === '--version') opts.version = true;
+    else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+
+  return opts;
+}
+
+async function main() {
+  const major = Number(process.versions.node.split('.')[0]);
+  if (!Number.isFinite(major) || major < 20) {
+    console.error(`Node.js >= 20 is required (current: ${process.version}).`);
+    process.exit(1);
+  }
+
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`Argument error: ${err.message}`);
+    process.exit(1);
+  }
+
+  if (opts.version) {
+    console.log(pkg.version);
+    return;
+  }
+
+  if (opts.help) {
+    printHelp(opts.lang);
+    return;
+  }
+
+  const report = await runEnvCheck({
+    offline: opts.offline,
+    maskIp: opts.maskIp,
+    timeoutMs: opts.timeoutMs,
+  });
+
+  if (opts.json) {
+    console.log(JSON.stringify(report, null, 2));
+  } else {
+    console.log(
+      renderTerminalReport(report, {
+        lang: opts.lang,
+        noColor: opts.noColor,
+      })
+    );
+  }
+
+  if (opts.strict) {
+    const hasFail = report.findings.some((f) => f.severity === 'fail');
+    if (report.grade === 'high_risk' || hasFail) {
+      process.exitCode = 1;
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(`Fatal error: ${err?.message || err}`);
+  process.exit(1);
+});

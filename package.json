@@ -1,0 +1,48 @@
+{
+  "name": "claude-env-check",
+  "version": "0.1.0",
+  "description": "Zero-dependency, read-only CLI to check Claude Web, Desktop, and Claude Code network/proxy/environment ban risks.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rongyishuaige7/claude-env-check.git"
+  },
+  "homepage": "https://github.com/rongyishuaige7/claude-env-check#readme",
+  "bugs": {
+    "url": "https://github.com/rongyishuaige7/claude-env-check/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {},
+  "bin": {
+    "claude-env-check": "./bin/claude-env-check.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "claude",
+    "claude-code",
+    "anthropic",
+    "proxy",
+    "network",
+    "ipv6",
+    "dns",
+    "cli",
+    "diagnostics"
+  ],
+  "scripts": {
+    "start": "node bin/claude-env-check.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

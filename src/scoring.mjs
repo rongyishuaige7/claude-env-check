@@ -1,0 +1,164 @@
+/**
+ * Deterministic 100-point risk scoring engine for claude-env-check.
+ */
+
+export function computeScoreAndFindings({
+  egress,
+  ipv6,
+  proxySplit,
+  dns,
+  envConsistency,
+  offline = false,
+}) {
+  let score = 100;
+  const deductions = [];
+  const findings = [];
+
+  const deduct = (id, severity, category, points, meta = {}) => {
+    if (points > 0) {
+      score -= points;
+      deductions.push({ id, points });
+    }
+    findings.push({ id, severity, category, deduction: points, meta });
+  };
+
+  // 1. Egress IP region & ASN checks
+  if (!offline && egress) {
+    const active = egress.active;
+    if (!active || !active.ok) {
+      deduct('egress_probe_failed', 'warn', 'egress', 25, {
+        source: egress.activeSource,
+      });
+    } else {
+      if (active.regionStatus === 'unsupported') {
+        deduct('egress_unsupported_region', 'fail', 'egress', 45, {
+          countryCode: active.countryCode,
+          source: egress.activeSource,
+        });
+      } else if (active.regionStatus === 'unknown') {
+        deduct('egress_unknown_region', 'warn', 'egress', 10, {
+          countryCode: active.countryCode,
+        });
+      }
+
+      const asnType = active.asnProfile?.type || 'unknown';
+      if (asnType === 'datacenter') {
+        deduct('egress_datacenter_asn', 'warn', 'egress', 20, {
+          asn: active.asn,
+          org: active.org,
+        });
+      } else if (asnType === 'vpn') {
+        deduct('egress_vpn_asn', 'warn', 'egress', 20, {
+          asn: active.asn,
+          org: active.org,
+        });
+      } else if (asnType === 'unknown') {
+        deduct('egress_unknown_asn', 'info', 'egress', 5, {
+          asn: active.asn,
+          org: active.org,
+        });
+      }
+    }
+  }
+
+  // 2. IPv6 leak checks
+  if (!offline && ipv6) {
+    if (ipv6.code === 'ipv6_unsupported_leak') {
+      deduct('ipv6_unsupported_leak', 'fail', 'ipv6', 30, {
+        countryCode: ipv6.countryCode,
+      });
+    } else if (ipv6.code === 'ipv6_region_split') {
+      deduct('ipv6_region_split', 'warn', 'ipv6', 15, {
+        v6Country: ipv6.countryCode,
+        v4Country: egress?.active?.countryCode || null,
+      });
+    }
+  }
+
+  // 3. Proxy split checks
+  if (proxySplit) {
+    if (proxySplit.code === 'no_proxy_bypass') {
+      deduct('no_proxy_bypass', 'fail', 'proxy', 25, {
+        patterns: proxySplit.matchedPatterns,
+      });
+    } else if (proxySplit.code === 'system_on_env_empty_split') {
+      deduct('proxy_split_system_vs_terminal', 'fail', 'proxy', 25, {
+        directCountry: proxySplit.directCountry,
+        sysCountry: proxySplit.sysCountry,
+      });
+    } else if (
+      proxySplit.code === 'system_on_env_empty_tun_masked' ||
+      proxySplit.code === 'system_on_env_empty_unverified'
+    ) {
+      deduct('proxy_env_missing_tun_masked', 'warn', 'proxy', 10, {
+        code: proxySplit.code,
+      });
+    } else if (proxySplit.code === 'system_env_region_mismatch') {
+      deduct('proxy_system_env_mismatch', 'warn', 'proxy', 10, {
+        envCountry: proxySplit.envCountry,
+        sysCountry: proxySplit.sysCountry,
+      });
+    } else if (proxySplit.code === 'env_on_system_off_direct_unsupported') {
+      deduct('proxy_env_only_browser_risk', 'warn', 'proxy', 10, {
+        directCountry: proxySplit.directCountry,
+      });
+    }
+  }
+
+  // 4. DNS & connectivity checks
+  if (!offline && dns) {
+    if (dns.hasHijack) {
+      deduct('dns_hijack', 'fail', 'dns', 25, {});
+    } else if (dns.endpoints?.some((e) => e.issue === 'tls_error')) {
+      deduct('tls_verification_failed', 'fail', 'dns', 25, {});
+    } else if (dns.endpoints?.some((e) => e.issue === 'unreachable')) {
+      deduct('endpoint_unreachable', 'fail', 'dns', 20, {
+        hosts: dns.endpoints.filter((e) => e.issue === 'unreachable').map((e) => e.host),
+      });
+    } else if (dns.endpoints?.some((e) => e.issue === 'high_latency')) {
+      deduct('endpoint_high_latency', 'warn', 'dns', 5, {
+        maxRttMs: dns.maxRttMs,
+      });
+    }
+
+    if (dns.hasFakeIp) {
+      deduct('clash_fake_ip_detected', 'info', 'dns', 0, {});
+    }
+  }
+
+  // 5. Environment consistency & Claude Code config (restrained, anti-myth)
+  if (envConsistency) {
+    if (envConsistency.claudeCode?.noProxyBypassed) {
+      deduct('claude_settings_no_proxy_bypass', 'warn', 'env', 10, {});
+    }
+    if (envConsistency.claudeCode?.proxyConflict) {
+      deduct('claude_settings_proxy_conflict', 'warn', 'env', 5, {
+        settingsProxy: envConsistency.claudeCode.settingsProxy,
+      });
+    }
+    if (envConsistency.claudeCode?.envBaseUrl || envConsistency.claudeCode?.settingsBaseUrl) {
+      deduct('claude_custom_base_url', 'info', 'env', 0, {
+        baseUrl: envConsistency.claudeCode.settingsBaseUrl || envConsistency.claudeCode.envBaseUrl,
+      });
+    }
+    if (envConsistency.timezoneMismatch) {
+      deduct('timezone_mismatch_harmless', 'info', 'env', 0, {
+        localTimezone: envConsistency.localTimezone,
+        egressCountry: envConsistency.egressCountry,
+      });
+    }
+  }
+
+  score = Math.max(0, Math.min(100, score));
+
+  let grade = 'low_risk';
+  if (score < 60) grade = 'high_risk';
+  else if (score < 85) grade = 'medium_risk';
+
+  return {
+    score,
+    grade,
+    deductions,
+    findings,
+  };
+}

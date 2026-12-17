@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runIpv6LeakCheck } from '../src/checks/ipv6-leak.mjs';
+
+test('passes when direct IPv6 is unreachable', async () => {
+  const res = await runIpv6LeakCheck(
+    { activeIpv4Egress: { countryCode: 'US' }, timeoutMs: 1000 },
+    {
+      networkInterfaces: () => ({ en0: [{ family: 'IPv4', address: '192.168.1.10', internal: false }] }),
+      httpClient: async () => {
+        throw new Error('ENETUNREACH');
+      },
+    }
+  );
+  assert.equal(res.status, 'pass');
+  assert.equal(res.reachable, false);
+});
+
+test('fails when direct IPv6 leaks in unsupported region', async () => {
+  const res = await runIpv6LeakCheck(
+    { activeIpv4Egress: { countryCode: 'US' }, timeoutMs: 1000 },
+    {
+      networkInterfaces: () => ({
+        en0: [{ family: 'IPv6', address: '240e:1234:5678::1', internal: false }],
+      }),
+      httpClient: async () => ({
+        statusCode: 200,
+        body: JSON.stringify({ ip: '240e:1234:5678::1', country_code: 'CN' }),
+      }),
+    }
+  );
+  assert.equal(res.status, 'fail');
+  assert.equal(res.code, 'ipv6_unsupported_leak');
+  assert.equal(res.hasLocalGlobalV6, true);
+});
+
+test('warns when direct IPv6 exits in a different supported region', async () => {
+  const res = await runIpv6LeakCheck(
+    { activeIpv4Egress: { countryCode: 'US' }, timeoutMs: 1000 },
+    {
+      networkInterfaces: () => ({}),
+      httpClient: async () => ({
+        statusCode: 200,
+        body: JSON.stringify({ ip: '2001:4860:4860::8888', country_code: 'JP' }),
+      }),
+    }
+  );
+  assert.equal(res.status, 'warn');
+  assert.equal(res.code, 'ipv6_region_split');
+});

@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runEnvCheck } from '../src/index.mjs';
+
+test('full offline mocked pipeline: healthy residential proxy with --mask-ip', async () => {
+  const report = await runEnvCheck(
+    { maskIp: true, timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      homeDir: '/nonexistent',
+      env: {
+        HTTPS_PROXY: 'http://alice:secretpass@127.0.0.1:7890',
+      },
+      intlResolved: { timeZone: 'Asia/Shanghai', locale: 'zh-CN' },
+      execFile: async () => ({
+        stdout: 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n',
+      }),
+      networkInterfaces: () => ({}),
+      dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async (url, opts) => {
+        if (url.includes('ipwho.is')) {
+          if (opts.proxyUrl) {
+            return {
+              statusCode: 200,
+              timingMs: 80,
+              body: JSON.stringify({
+                success: true,
+                ip: '73.15.44.88',
+                country_code: 'US',
+                country: 'United States',
+                city: 'San Jose',
+                connection: { asn: 7922, org: 'Comcast Cable', isp: 'Comcast' },
+                timezone: { id: 'America/Los_Angeles' },
+              }),
+            };
+          }
+          return {
+            statusCode: 200,
+            timingMs: 50,
+            body: JSON.stringify({
+              success: true,
+              ip: '114.80.10.20',
+              country_code: 'CN',
+              connection: { asn: 4134, org: 'ChinaNet' },
+            }),
+          };
+        }
+        if (opts.family === 6) {
+          throw new Error('ENETUNREACH');
+        }
+        return { statusCode: 403, timingMs: 120, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+
+  assert.equal(report.score, 100);
+  assert.equal(report.grade, 'low_risk');
+  assert.equal(report.checks.egress.active.ip, '73.15.*.*');
+  assert.equal(report.checks.egress.direct.ip, '114.80.*.*');
+
+  const rawJson = JSON.stringify(report);
+  assert.ok(!rawJson.includes('secretpass'));
+  assert.ok(!rawJson.includes('73.15.44.88'));
+  assert.ok(!rawJson.includes('114.80.10.20'));
+});
+
+test('full offline mocked pipeline: proxy split + IPv6 leak triggers high_risk', async () => {
+  const report = await runEnvCheck(
+    { timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      homeDir: '/nonexistent',
+      env: {},
+      intlResolved: { timeZone: 'Asia/Shanghai', locale: 'zh-CN' },
+      execFile: async () => ({
+        stdout: 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n',
+      }),
+      networkInterfaces: () => ({
+        en0: [{ family: 'IPv6', address: '240e:1234:5678::1', internal: false }],
+      }),
+      dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async (url, opts) => {
+        if (url.includes('ipwho.is') && opts.proxyUrl) {
+          return {
+            statusCode: 200,
+            timingMs: 90,
+            body: JSON.stringify({
+              success: true,
+              ip: '45.76.10.20',
+              country_code: 'JP',
+              connection: { asn: 20473, org: 'The Constant Company (Vultr)' },
+            }),
+          };
+        }
+        if (url.includes('ipwho.is') && !opts.proxyUrl) {
+          return {
+            statusCode: 200,
+            timingMs: 40,
+            body: JSON.stringify({
+              success: true,
+              ip: '114.80.10.20',
+              country_code: 'CN',
+              connection: { asn: 4134, org: 'ChinaNet' },
+            }),
+          };
+        }
+        if (opts.family === 6) {
+          return {
+            statusCode: 200,
+            timingMs: 55,
+            body: JSON.stringify({ ip: '240e:1234:5678::1', country_code: 'CN' }),
+          };
+        }
+        return { statusCode: 200, timingMs: 140, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+
+  assert.equal(report.grade, 'high_risk');
+  assert.ok(report.score < 60);
+  assert.equal(report.checks.proxy.code, 'system_on_env_empty_split');
+  assert.equal(report.checks.ipv6.code, 'ipv6_unsupported_leak');
+});
+
+test('offline mode skips external network calls cleanly', async () => {
+  let httpCalled = false;
+  const report = await runEnvCheck(
+    { offline: true },
+    {
+      platform: 'linux',
+      homeDir: '/nonexistent',
+      env: {},
+      execFile: async () => {
+        throw new Error('no gsettings');
+      },
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async () => {
+        httpCalled = true;
+        throw new Error('Must not call network in offline mode');
+      },
+    }
+  );
+  assert.equal(httpCalled, false);
+  assert.equal(report.offline, true);
+  assert.equal(report.score, 100);
+});
