@@ -26,8 +26,12 @@ export async function probeWatchTick(
 ) {
   const httpClient = deps.httpClient || requestUrl;
   const now = deps.now ? deps.now() : new Date();
-  const timestamp = now instanceof Date ? now.toISOString() : String(now);
-  const clock = timestamp.slice(11, 19);
+  const isDateObj = now instanceof Date;
+  const timestamp = isDateObj ? now.toISOString() : String(now);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const clock = isDateObj
+    ? `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
+    : timestamp.slice(11, 19);
 
   try {
     const res = await httpClient('https://claude.ai/cdn-cgi/trace', {

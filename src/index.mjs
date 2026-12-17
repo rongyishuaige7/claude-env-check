@@ -86,6 +86,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
       {
         activeEgress: egress.active,
         shellProxyPrimary: proxyConfig.env.primary,
+        offline,
       },
       deps
     ),

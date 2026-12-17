@@ -47,12 +47,15 @@ test('runCleanupAudit detects temp-home residue, personal backup targets, proces
     for (const lang of ['zh', 'en']) {
       for (const noColor of [false, true]) {
         const rendered = renderCleanupReport(audit, { lang, noColor });
+        const lines = rendered.split('\n');
         if (noColor) {
           assert.equal(rendered, stripAnsi(rendered));
+          const bulletStartIdx = lines.findIndex((l) => l.startsWith('│ • '));
+          assert.ok(bulletStartIdx > 0);
+          assert.ok(lines[bulletStartIdx + 1].startsWith('│   '));
         }
         assert.ok(rendered.includes('ANTHROPIC_API_KEY'));
         assert.ok(!rendered.includes(secretKeyVal));
-        const lines = rendered.split('\n');
         assert.ok(lines.length > 10);
         for (const [idx, line] of lines.entries()) {
           assert.equal(

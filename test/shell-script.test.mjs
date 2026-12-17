@@ -78,7 +78,7 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
             `check.sh line ${idx + 1} (${langFlag}) width mismatch: ${stripAnsi(line)}`
           );
           assert.ok(
-            !/^│\s+[。，、；：！？]/.test(stripAnsi(line)),
+            !/^│\s+[。，、；：！？）】》”’]/.test(stripAnsi(line)),
             `check.sh line ${idx + 1} has orphaned leading CJK punct: ${stripAnsi(line)}`
           );
         }
@@ -123,7 +123,7 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
     assert.ok(!v03JsonOut.includes('pwConflict'));
 
     const { stdout: verOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--version'], { env: testEnv });
-    assert.equal(verOut.trim(), '0.3.0');
+    assert.equal(verOut.trim(), '0.3.1');
     const { stdout: helpOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--help'], { env: testEnv });
     assert.ok(helpOut.includes('--cleanup-check'));
     assert.ok(helpOut.includes('--watch'));
@@ -153,7 +153,14 @@ test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSO
       );
       assert.ok(stdout.includes('ANTHROPIC_API_KEY'), `Expected key name in cleanup output (${langFlag})`);
       assert.ok(!stdout.includes(fakeSecret), `Secret value leaked in cleanup output (${langFlag})`);
-      for (const [idx, line] of stdout.trimEnd().split('\n').entries()) {
+      const cleanupLines = stdout.trimEnd().split('\n');
+      const bulletStartIdx = cleanupLines.findIndex((l) => l.startsWith('│ • '));
+      assert.ok(bulletStartIdx > 0, `Expected bullet line in cleanup output (${langFlag})`);
+      assert.ok(
+        cleanupLines[bulletStartIdx + 1].startsWith('│   '),
+        `Expected hanging indent continuation line in cleanup output (${langFlag}): ${cleanupLines[bulletStartIdx + 1]}`
+      );
+      for (const [idx, line] of cleanupLines.entries()) {
         assert.equal(
           displayWidth(line),
           74,

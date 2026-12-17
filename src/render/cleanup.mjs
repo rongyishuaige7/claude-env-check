@@ -75,9 +75,11 @@ export function renderCleanupReport(audit, options = {}) {
   lines.push(midBorder);
   pushLine(s.bold(t.sections.manual));
   for (const step of t.manualSteps) {
-    for (const wLine of wrapText(`• ${step}`, INNER_WIDTH)) {
-      pushLine(s.dim(wLine));
-    }
+    const wrapped = wrapText(step, INNER_WIDTH - 2);
+    wrapped.forEach((wLine, idx) => {
+      const prefix = idx === 0 ? '• ' : '  ';
+      pushLine(s.dim(`${prefix}${wLine}`));
+    });
   }
 
   lines.push(midBorder);

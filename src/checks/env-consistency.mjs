@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { redactBaseUrl, redactProxyUrl } from '../net/redact.mjs';
@@ -158,16 +159,52 @@ async function readSafeClaudeCodeSettings({ env, homeDir, readFile }) {
 }
 
 /**
+ * Read-only TCP handshake liveness probe for local loopback gateways (sends 0 bytes).
+ * @param {string|null} baseUrl
+ * @param {number} [timeoutMs]
+ * @returns {Promise<boolean|null>}
+ */
+export async function probeLocalTcpPort(baseUrl, timeoutMs = 400) {
+  if (!baseUrl) return null;
+  let parsed;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  const rawHost = parsed.hostname.replace(/^\[|\]$/g, '');
+  const host = rawHost === '0.0.0.0' ? '127.0.0.1' : rawHost;
+  const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = net.createConnection({ host, port });
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+/**
  * Run restrained, non-superstitious environment consistency and TLS/env conflict checks.
  * Explicitly avoids false panic: timezone/locale differences are `info` (0 score penalty).
  */
 export async function runEnvConsistencyCheck(
-  { activeEgress, shellProxyPrimary },
+  { activeEgress, shellProxyPrimary, offline = false },
   deps = {}
 ) {
   const env = deps.env || process.env;
   const homeDir = deps.homeDir || os.homedir();
   const readFile = deps.readFile || fs.readFile;
+  const probeTcp = deps.probeLocalTcpPort || probeLocalTcpPort;
   const resolved = deps.intlResolved || Intl.DateTimeFormat().resolvedOptions();
 
   const localTimezone = resolved.timeZone || 'unknown';
@@ -197,13 +234,18 @@ export async function runEnvConsistencyCheck(
   );
 
   const tlsVerificationDisabled = Boolean(claudeCode.tlsVerificationDisabled);
+  let localGatewayReachable = null;
+  if (baseUrlKind === 'local_gateway' && (!offline || typeof deps.probeLocalTcpPort === 'function')) {
+    localGatewayReachable = await probeTcp(activeBaseUrl);
+  }
 
   let status = 'pass';
   if (
     claudeNoProxyRisk.bypassed ||
     proxyConflict ||
     tlsVerificationDisabled ||
-    claudeCode.authEnvConflict
+    claudeCode.authEnvConflict ||
+    localGatewayReachable === false
   ) {
     status = 'warn';
   } else if (
@@ -226,6 +268,7 @@ export async function runEnvConsistencyCheck(
       activeBaseUrl,
       baseUrlSource,
       baseUrlKind,
+      localGatewayReachable,
       noProxyBypassed: claudeNoProxyRisk.bypassed,
       proxyConflict,
     },

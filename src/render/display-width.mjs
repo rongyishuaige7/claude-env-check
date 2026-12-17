@@ -115,13 +115,19 @@ export function wrapText(str, maxWidth) {
         current = remainder;
         currentW = displayWidth(remainder);
       } else if (NO_LINE_START_PUNCT.has(ch) && current.length >= 2) {
-        // Keep trailing punctuation attached to the preceding character (避头尾)
+        // Keep consecutive closing/trailing punctuation attached to preceding non-punct char (避头尾)
         const chars = Array.from(current);
-        const lastChar = chars.pop();
-        const head = chars.join('');
+        const moved = [];
+        while (chars.length > 1 && moved.length < 4 && NO_LINE_START_PUNCT.has(chars[chars.length - 1])) {
+          moved.push(chars.pop());
+        }
+        if (chars.length > 1 && moved.length < 4 && chars[chars.length - 1] !== ' ') {
+          moved.push(chars.pop());
+        }
+        const head = chars.join('').replace(/\s+$/, '');
         if (head) {
           lines.push(head);
-          current = lastChar + ch;
+          current = moved.reverse().join('') + ch;
           currentW = displayWidth(current);
         } else {
           lines.push(current);

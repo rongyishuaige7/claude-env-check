@@ -228,9 +228,17 @@ export const zh = {
     },
     claude_local_gateway: {
       title: '检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)',
-      detail: (m) =>
-        `当前指向 ${m.baseUrl}（来自${m.source}，常见于 cc-switch 等工具），上游仍可能走官方接口，实际出口取决于该服务自身代理配置。`,
+      detail: (m) => {
+        const liveness = m.reachable === true ? '（本地端口监听正常）' : '';
+        return `当前指向 ${m.baseUrl}（来自${m.source}，常见于 cc-switch 等工具）${liveness}，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。`;
+      },
       fix: null,
+    },
+    claude_local_gateway_unreachable: {
+      title: '本地网关端口未监听 (ANTHROPIC_BASE_URL)',
+      detail: (m) =>
+        `当前配置指向 ${m.baseUrl}（来自${m.source}），但本地回环端口当前无服务监听，Claude Code 请求将直接连接失败。`,
+      fix: '请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。',
     },
     anthropic_web_api_region_split: {
       title: 'claude.ai 与 api.anthropic.com 出口地区分裂',

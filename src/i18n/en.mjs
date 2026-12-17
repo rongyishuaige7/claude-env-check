@@ -228,9 +228,17 @@ export const en = {
     },
     claude_local_gateway: {
       title: 'Local loopback gateway configured (ANTHROPIC_BASE_URL)',
-      detail: (m) =>
-        `Points to ${m.baseUrl} (from ${m.source}, common with cc-switch/local routers); upstream may still use official API depending on that service's proxy.`,
+      detail: (m) => {
+        const liveness = m.reachable === true ? ' (port listening)' : '';
+        return `Points to ${m.baseUrl} (from ${m.source}, common with cc-switch/local routers)${liveness}; upstream may still use official API depending on that service's proxy.`;
+      },
       fix: null,
+    },
+    claude_local_gateway_unreachable: {
+      title: 'Local gateway port is not listening (ANTHROPIC_BASE_URL)',
+      detail: (m) =>
+        `Configured to use ${m.baseUrl} (from ${m.source}), but nothing is listening on that loopback port, so Claude Code requests will fail.`,
+      fix: 'Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry.',
     },
     anthropic_web_api_region_split: {
       title: 'claude.ai and api.anthropic.com exit in different countries',

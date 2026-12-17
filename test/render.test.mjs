@@ -98,6 +98,15 @@ test('wrapText avoids orphaned leading CJK punctuation (避头尾)', () => {
   }
 });
 
+test('wrapText keeps consecutive closing CJK punctuation attached across wrap boundaries', () => {
+  const sample = '本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控。';
+  const wrapped = wrapText(sample, 70);
+  for (const line of wrapped) {
+    assert.ok(!/^[。，、；：！？）》】”’]/.test(line), `Line starts with forbidden CJK punct: ${line}`);
+  }
+  assert.ok(!wrapped.some((l) => l.endsWith('”')));
+});
+
 test('rendered box hides Reality Check when timezone matches and no warn/fail exists', () => {
   const cleanReport = {
     ...sampleRiskReport,

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.3.0 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.3.1 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Privacy guarantee: 100% read-only; never reads ~/.claude.json, credentials, cookies, tokens, or API keys.
 
 set -u
 
-VERSION="0.3.0"
+VERSION="0.3.1"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -781,11 +781,12 @@ function is_no_line_start(ch) {
   return (ch == "。" || ch == "，" || ch == "、" || ch == "；" || ch == "：" || ch == "！" || ch == "？" || ch == "）" || ch == "》" || ch == "】" || ch == "」" || ch == "』" || ch == "”" || ch == "’" || ch == "." || ch == "," || ch == ";" || ch == ":" || ch == "!" || ch == "?" || ch == ")")
 }
 
-function wrap_emit(text, max_w, prefix, color_open, color_close,   n, i, b, cp, ch, cw, cur, cur_w, prev_cur, last_ch, ls_pos, sp_idx, rem) {
+function wrap_emit(text, max_w, prefix, color_open, color_close, cont_prefix,   n, i, b, cp, ch, cw, c_len, c_ch, c_cw, cur_w, ls_idx, k, pop_cnt, mv_len, mv_ch, mv_cw, rem_len, rem_ch, rem_cw, rem_w, hd_str, active_p, emitted) {
   gsub(/^[[:space:]]+|[[:space:]]+$/, "", text)
   if (text == "") return
+  if (cont_prefix == "") cont_prefix = prefix
   n = length(text)
-  i = 1; cur = ""; cur_w = 0; prev_cur = ""; last_ch = ""
+  i = 1; c_len = 0; cur_w = 0; emitted = 0
   while (i <= n) {
     b = ord[substr(text, i, 1)]
     if (b < 128) {
@@ -807,40 +808,83 @@ function wrap_emit(text, max_w, prefix, color_open, color_close,   n, i, b, cp, 
     }
     cw = is_zero_w(cp) ? 0 : (is_wide(cp) ? 2 : 1)
     if (cur_w + cw > max_w) {
-      ls_pos = 0
-      for (sp_idx = length(cur); sp_idx >= 1; sp_idx--) {
-        if (substr(cur, sp_idx, 1) == " ") { ls_pos = sp_idx; break }
+      ls_idx = 0
+      for (k = c_len; k >= 1; k--) {
+        if (c_ch[k] == " ") { ls_idx = k; break }
       }
-      if (ls_pos > int(length(cur) * 0.72) && ch != " " && !is_no_line_start(ch)) {
-        push_line(prefix color_open substr(cur, 1, ls_pos - 1) color_close)
-        rem = substr(cur, ls_pos + 1) ch
-        cur = rem
-        cur_w = disp_w(rem)
-        prev_cur = substr(cur, 1, length(cur) - length(ch))
-        last_ch = ch
-      } else if (is_no_line_start(ch) && prev_cur != "" && last_ch != "") {
-        push_line(prefix color_open prev_cur color_close)
-        cur = last_ch ch
-        cur_w = disp_w(cur)
-        prev_cur = last_ch
-        last_ch = ch
-      } else {
-        push_line(prefix color_open cur color_close)
-        if (ch == " ") {
-          cur = ""; cur_w = 0; prev_cur = ""; last_ch = ""
+      if (ls_idx > int(c_len * 0.72) && ch != " " && !is_no_line_start(ch)) {
+        hd_str = ""
+        for (k = 1; k < ls_idx; k++) hd_str = hd_str c_ch[k]
+        gsub(/[[:space:]]+$/, "", hd_str)
+        active_p = (emitted ? cont_prefix : prefix)
+        push_line(active_p color_open hd_str color_close)
+        emitted = 1
+        rem_len = 0; rem_w = 0
+        for (k = ls_idx + 1; k <= c_len; k++) {
+          rem_len++; rem_ch[rem_len] = c_ch[k]; rem_cw[rem_len] = c_cw[k]; rem_w += c_cw[k]
+        }
+        rem_len++; rem_ch[rem_len] = ch; rem_cw[rem_len] = cw; rem_w += cw
+        c_len = rem_len; cur_w = rem_w
+        for (k = 1; k <= c_len; k++) { c_ch[k] = rem_ch[k]; c_cw[k] = rem_cw[k] }
+      } else if (is_no_line_start(ch) && c_len >= 2) {
+        pop_cnt = 0; mv_len = 0
+        while (c_len > 1 && is_no_line_start(c_ch[c_len]) && pop_cnt < 4) {
+          mv_len++; mv_ch[mv_len] = c_ch[c_len]; mv_cw[mv_len] = c_cw[c_len]
+          c_len--; pop_cnt++
+        }
+        if (c_len >= 1 && c_ch[c_len] != " ") {
+          mv_len++; mv_ch[mv_len] = c_ch[c_len]; mv_cw[mv_len] = c_cw[c_len]
+          c_len--
+        }
+        if (c_len > 0) {
+          while (c_len > 0 && c_ch[c_len] == " ") c_len--
+          hd_str = ""
+          for (k = 1; k <= c_len; k++) hd_str = hd_str c_ch[k]
+          if (hd_str != "") {
+            active_p = (emitted ? cont_prefix : prefix)
+            push_line(active_p color_open hd_str color_close)
+            emitted = 1
+          }
+          c_len = 0; cur_w = 0
+          for (k = mv_len; k >= 1; k--) {
+            c_len++; c_ch[c_len] = mv_ch[k]; c_cw[c_len] = mv_cw[k]; cur_w += mv_cw[k]
+          }
+          c_len++; c_ch[c_len] = ch; c_cw[c_len] = cw; cur_w += cw
         } else {
-          cur = ch; cur_w = cw; prev_cur = ""; last_ch = ch
+          for (k = mv_len; k >= 1; k--) {
+            c_len++; c_ch[c_len] = mv_ch[k]; c_cw[c_len] = mv_cw[k]
+          }
+          hd_str = ""
+          for (k = 1; k <= c_len; k++) hd_str = hd_str c_ch[k]
+          active_p = (emitted ? cont_prefix : prefix)
+          push_line(active_p color_open hd_str color_close)
+          emitted = 1
+          c_len = 1; c_ch[1] = ch; c_cw[1] = cw; cur_w = cw
+        }
+      } else {
+        hd_str = ""
+        for (k = 1; k <= c_len; k++) hd_str = hd_str c_ch[k]
+        active_p = (emitted ? cont_prefix : prefix)
+        push_line(active_p color_open hd_str color_close)
+        emitted = 1
+        if (ch == " ") {
+          c_len = 0; cur_w = 0
+        } else {
+          c_len = 1; c_ch[1] = ch; c_cw[1] = cw; cur_w = cw
         }
       }
     } else {
-      prev_cur = cur
-      last_ch = ch
-      cur = cur ch
+      c_len++
+      c_ch[c_len] = ch
+      c_cw[c_len] = cw
       cur_w += cw
     }
   }
-  if (cur != "") {
-    push_line(prefix color_open cur color_close)
+  if (c_len > 0) {
+    hd_str = ""
+    for (k = 1; k <= c_len; k++) hd_str = hd_str c_ch[k]
+    active_p = (emitted ? cont_prefix : prefix)
+    push_line(active_p color_open hd_str color_close)
   }
 }
 
@@ -941,6 +985,8 @@ function sev_badge(st) {
     }
   } else if (kind == "WRAP_DIM") {
     wrap_emit(f[2], INNER_W, "", C_DIM, C_RST)
+  } else if (kind == "BULLET_DIM") {
+    wrap_emit(f[2], INNER_W - 2, "• ", C_DIM, C_RST, "  ")
   }
 }
 
@@ -1174,15 +1220,15 @@ ${HOME}/.cache/Claude"
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_man"
     if [ "$LANG_MODE" = "en" ]; then
-      printf 'WRAP_DIM%s• Credentials: Search "claude" & "anthropic" in macOS Keychain Access or Windows Credential Manager and delete old entries.\n' "$US_SEP"
-      printf 'WRAP_DIM%s• Browser isolation: Create a fresh Browser Profile (signing out alone leaves LocalStorage/IndexedDB) and avoid anti-detect browsers.\n' "$US_SEP"
-      printf 'WRAP_DIM%s• Site data: If reusing a profile, clear site data for claude.ai, anthropic.com, and stripe.com (including Stripe Link).\n' "$US_SEP"
-      printf 'WRAP_DIM%s• Exit IP: If banned on a datacenter IP, swap to a clean residential exit too — local cleanup alone will not save a flagged IP.\n' "$US_SEP"
+      printf 'BULLET_DIM%sCredentials: Search "claude" & "anthropic" in macOS Keychain Access or Windows Credential Manager and delete old entries.\n' "$US_SEP"
+      printf 'BULLET_DIM%sBrowser isolation: Create a fresh Browser Profile (signing out alone leaves LocalStorage/IndexedDB) and avoid anti-detect browsers.\n' "$US_SEP"
+      printf 'BULLET_DIM%sSite data: If reusing a profile, clear site data for claude.ai, anthropic.com, and stripe.com (including Stripe Link).\n' "$US_SEP"
+      printf 'BULLET_DIM%sExit IP: If banned on a datacenter IP, swap to a clean residential exit too — local cleanup alone will not save a flagged IP.\n' "$US_SEP"
     else
-      printf 'WRAP_DIM%s• 系统凭据：macOS「钥匙串访问」或 Windows「凭据管理器」搜 claude / anthropic 删除旧条目。\n' "$US_SEP"
-      printf 'WRAP_DIM%s• 浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。\n' "$US_SEP"
-      printf 'WRAP_DIM%s• 彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。\n' "$US_SEP"
-      printf 'WRAP_DIM%s• 出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。\n' "$US_SEP"
+      printf 'BULLET_DIM%s系统凭据：macOS「钥匙串访问」或 Windows「凭据管理器」搜 claude / anthropic 删除旧条目。\n' "$US_SEP"
+      printf 'BULLET_DIM%s浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。\n' "$US_SEP"
+      printf 'BULLET_DIM%s彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。\n' "$US_SEP"
+      printf 'BULLET_DIM%s出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。\n' "$US_SEP"
     fi
     printf 'SEP\n'
     printf 'DIM%s%s\n' "$US_SEP" "$c_footer"
@@ -2108,14 +2154,79 @@ if [ -n "$SETTINGS_PROXY" ] && [ -n "$ENV_PRIMARY_SAFE" ] && [ "$SETTINGS_PROXY"
   SETTINGS_PROXY_CONFLICT=1
 fi
 
+probe_local_tcp_port() {
+  local raw_url="$1"
+  [ -z "$raw_url" ] && return 1
+  local rest="${raw_url#*://}"
+  local authority="${rest%%/*}"
+  authority="${authority%%\?*}"
+  authority="${authority##*@}"
+  local host="" port=""
+  case "$authority" in
+    \[*\]*)
+      host="${authority#\[}"
+      host="${host%%\]*}"
+      local after="${authority#*\]}"
+      case "$after" in
+        :*) port="${after#:}" ;;
+      esac
+      ;;
+    *:*)
+      host="${authority%%:*}"
+      port="${authority##*:}"
+      ;;
+    *)
+      host="$authority"
+      ;;
+  esac
+  [ "$host" = "0.0.0.0" ] && host="127.0.0.1"
+  if [ -z "$port" ]; then
+    case "$raw_url" in
+      https://*) port="443" ;;
+      *) port="80" ;;
+    esac
+  fi
+  case "$port" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if command -v nc >/dev/null 2>&1; then
+    if nc -z -G 1 -w 1 "$host" "$port" >/dev/null 2>&1; then
+      return 0
+    fi
+    nc -z -w 1 "$host" "$port" >/dev/null 2>&1
+    return $?
+  fi
+  ( exec 3<>"/dev/tcp/$host/$port" ) >/dev/null 2>&1 &
+  local pid=$!
+  local waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge 10 ]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+      return 1
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+    waited=$((waited + 1))
+  done
+  wait "$pid" 2>/dev/null
+}
+
 ACTIVE_BASE_URL="${SETTINGS_BASE_URL:-$ENV_BASE_URL}"
 if [ -z "$BASE_URL_SOURCE" ] && [ -n "$ENV_BASE_URL" ]; then
   BASE_URL_SOURCE="env"
 fi
 BASE_URL_KIND="$(classify_base_url "$ACTIVE_BASE_URL")"
+LOCAL_GW_REACHABLE="null"
+if [ "$OFFLINE_MODE" -ne 1 ] && [ "$BASE_URL_KIND" = "local_gateway" ]; then
+  if probe_local_tcp_port "$ACTIVE_BASE_URL"; then
+    LOCAL_GW_REACHABLE="true"
+  else
+    LOCAL_GW_REACHABLE="false"
+  fi
+fi
 
 ENV_STATUS="pass"
-if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || [ "$TLS_VERIF_DISABLED" -eq 1 ] || [ "$AUTH_ENV_CONFLICT" -eq 1 ]; then
+if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || [ "$TLS_VERIF_DISABLED" -eq 1 ] || [ "$AUTH_ENV_CONFLICT" -eq 1 ] || [ "$LOCAL_GW_REACHABLE" = "false" ]; then
   ENV_STATUS="warn"
 elif [ "$TZ_MISMATCH" -eq 1 ] || { [ -n "$BASE_URL_KIND" ] && [ "$BASE_URL_KIND" != "official" ]; } || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then
   ENV_STATUS="info"
@@ -2513,12 +2624,12 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
   elif [ "$DNS_LEAK_STATUS" = "fakeip_domestic_underlying" ]; then
     if [ "$LANG_MODE" = "en" ]; then
       add_finding "dns_leak_under_fakeip" "info" 0 \
-        "Underlying domestic DNS detected (Safe under Fake-IP)" \
-        "Local UDP DNS still queries domestic resolver (${DNS_RESOLVER_IP_OUT:-local}), while Anthropic domains are intercepted cleanly by TUN Fake-IP (198.18.0.0/15)." ""
+        "Underlying OS DNS still points domestically (currently masked by Fake-IP)" \
+        "Fake-IP proxies claude.ai lookups safely, though raw DNS egress still hits ${DNS_RESOLVER_CC:-domestic} (${DNS_RESOLVER_IP_OUT:-local}) if TUN stops." ""
     else
       add_finding "dns_leak_under_fakeip" "info" 0 \
-        "底层存在国内 DNS，但已由 Fake-IP 接管（安全）" \
-        "普通 UDP 探测返回本地底层 DNS（${DNS_RESOLVER_IP_OUT:-系统}），但 Anthropic 核心域名均命中 Fake-IP (198.18.0.0/15) 由代理远端解析，不会直连泄露。" ""
+        "底层递归 DNS 仍显示国内归属（当前已被 Fake-IP 接管）" \
+        "Fake-IP 模式下 claude.ai 由代理远端代解析，风险较低；但系统底层 DNS 探测出口仍在 ${DNS_RESOLVER_CC:-国内}${DNS_RESOLVER_IP_OUT:+ ($DNS_RESOLVER_IP_OUT)}，关闭 TUN 后将立即回落直出。" ""
     fi
   fi
 fi
@@ -2590,14 +2701,32 @@ if [ -n "$CLOUD_OVERRIDE_KEYS" ]; then
 fi
 
 if [ "$BASE_URL_KIND" = "local_gateway" ]; then
-  if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_local_gateway" "info" 0 \
-      "Local loopback gateway configured (ANTHROPIC_BASE_URL)" \
-      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch/local routers); upstream may still use official API depending on that service's proxy." ""
+  if [ "$LOCAL_GW_REACHABLE" = "false" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "claude_local_gateway_unreachable" "warn" 5 \
+        "Local gateway port is not listening (ANTHROPIC_BASE_URL)" \
+        "Configured to use ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}), but nothing is listening on that loopback port, so Claude Code requests will fail." \
+        "Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry."
+    else
+      add_finding "claude_local_gateway_unreachable" "warn" 5 \
+        "本地网关端口未监听 (ANTHROPIC_BASE_URL)" \
+        "当前配置指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}），但本地回环端口当前无服务监听，Claude Code 请求将直接连接失败。" \
+        "请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。"
+    fi
   else
-    add_finding "claude_local_gateway" "info" 0 \
-      "检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)" \
-      "当前指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}，常见于 cc-switch 等工具），上游仍可能走官方接口，实际出口取决于该服务自身代理配置。" ""
+    gw_live_note=""
+    if [ "$LOCAL_GW_REACHABLE" = "true" ]; then
+      if [ "$LANG_MODE" = "en" ]; then gw_live_note=" (port listening)"; else gw_live_note="（本地端口监听正常）"; fi
+    fi
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "claude_local_gateway" "info" 0 \
+        "Local loopback gateway configured (ANTHROPIC_BASE_URL)" \
+        "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch/local routers)${gw_live_note}; upstream may still use official API depending on that service's proxy." ""
+    else
+      add_finding "claude_local_gateway" "info" 0 \
+        "检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)" \
+        "当前指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}，常见于 cc-switch 等工具）${gw_live_note}，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。" ""
+    fi
   fi
 elif [ "$BASE_URL_KIND" = "remote_gateway" ]; then
   if [ "$LANG_MODE" = "en" ]; then
@@ -2682,10 +2811,10 @@ if [ "$JSON_MODE" -eq 1 ]; then
   printf '    "dns": { "status": "%s", "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
     "$DNS_STATUS" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
     "$DNS_LEAK_STATUS" "$(json_escape "$DNS_RESOLVER_IP_OUT")" "$(json_escape "$DNS_RESOLVER_CC")" "$([ "$OS_DNS_HAS_DOMESTIC" -eq 1 ] && echo true || echo false)"
-  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": "%s", "status": "%s" }\n' \
+  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": "%s", "localGatewayReachable": %s, "status": "%s" }\n' \
     "$(json_escape "$LOCAL_TZ")" "$(json_escape "$LOCAL_LOCALE")" "$([ "$TZ_MISMATCH" -eq 1 ] && echo true || echo false)" \
     "$([ "$SETTINGS_LOCAL_FOUND" -eq 1 ] && echo true || echo false)" "$([ "$TLS_VERIF_DISABLED" -eq 1 ] && echo true || echo false)" \
-    "$([ "$AUTH_ENV_CONFLICT" -eq 1 ] && echo true || echo false)" "$(json_escape "$CLOUD_OVERRIDE_KEYS")" "$ENV_STATUS"
+    "$([ "$AUTH_ENV_CONFLICT" -eq 1 ] && echo true || echo false)" "$(json_escape "$CLOUD_OVERRIDE_KEYS")" "$LOCAL_GW_REACHABLE" "$ENV_STATUS"
   printf '  },\n'
   printf '  "findings": ['
   first_f=1
@@ -2786,7 +2915,7 @@ else
   T_SEC_CHECKS="分项体检结果"
   T_SEC_FINDINGS="风险与建议"
   T_SEC_MYTH="客观说明"
-  T_ANTI_MYTH="时区/语言差异属正常现象，无需改时间或所谓“养号”，也不要迷信指纹浏览器（反而易破坏 TLS/Cookie 一致性）。重点防地区/IPv6/DNS 泄露与分流分裂，切勿把 Cookie 或 Org ID 发给任何第三方站点。"
+  T_ANTI_MYTH="本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。"
   T_FOOTER="只读零采集 · --watch | --cleanup-check | --en | --show-ip | --json"
   L_EGRESS="出口地区与归属"
   L_IPV6="IPv6 裸连泄露"

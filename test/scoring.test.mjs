@@ -215,3 +215,32 @@ test('dns leak under Fake-IP stays info with 0 deduction', () => {
   assert.equal(res.score, 100);
   assert.ok(res.findings.some((f) => f.id === 'dns_leak_under_fakeip' && f.deduction === 0));
 });
+
+test('deducts 5 points when configured local_gateway port is unreachable', () => {
+  const res = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: {
+        ok: true,
+        countryCode: 'US',
+        regionStatus: 'supported',
+        asnProfile: { type: 'residential' },
+      },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: {
+      timezoneMismatch: false,
+      claudeCode: {
+        baseUrlKind: 'local_gateway',
+        activeBaseUrl: 'http://127.0.0.1:15721',
+        baseUrlSource: '~/.claude/settings.json',
+        localGatewayReachable: false,
+      },
+    },
+  });
+
+  assert.equal(res.score, 95);
+  assert.ok(res.findings.some((f) => f.id === 'claude_local_gateway_unreachable' && f.severity === 'warn' && f.deduction === 5));
+});

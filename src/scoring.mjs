@@ -202,10 +202,18 @@ export function computeScoreAndFindings({
       });
     }
     if (envConsistency.claudeCode?.baseUrlKind === 'local_gateway') {
-      deduct('claude_local_gateway', 'info', 'env', 0, {
-        baseUrl: envConsistency.claudeCode.activeBaseUrl,
-        source: envConsistency.claudeCode.baseUrlSource,
-      });
+      if (envConsistency.claudeCode.localGatewayReachable === false) {
+        deduct('claude_local_gateway_unreachable', 'warn', 'env', 5, {
+          baseUrl: envConsistency.claudeCode.activeBaseUrl,
+          source: envConsistency.claudeCode.baseUrlSource,
+        });
+      } else {
+        deduct('claude_local_gateway', 'info', 'env', 0, {
+          baseUrl: envConsistency.claudeCode.activeBaseUrl,
+          source: envConsistency.claudeCode.baseUrlSource,
+          reachable: envConsistency.claudeCode.localGatewayReachable,
+        });
+      }
     } else if (envConsistency.claudeCode?.baseUrlKind === 'remote_gateway') {
       deduct('claude_custom_base_url', 'info', 'env', 0, {
         baseUrl: envConsistency.claudeCode.activeBaseUrl,

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  claude-env-check v0.3.0 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.3.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   100% read-only: never modifies system settings and never reads credentials, cookies, tokens, or API keys.
 
 .EXAMPLE
@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 function Invoke-ClaudeEnvCheck {
   param([string[]]$RawArgs)
 
-  $Version = '0.3.0'
+  $Version = '0.3.1'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -150,20 +150,22 @@ function Invoke-ClaudeEnvCheck {
     }
     return $acc
   }
-  function Wrap-Emit([string]$text, [int]$maxW, [string]$prefix) {
+  function Wrap-Emit([string]$text, [int]$maxW, [string]$prefix, [string]$contPrefix = '') {
     $t = $text.Trim()
     if (-not $t) { return }
-    $cur = ''; $cw = 0
+    if ($contPrefix -eq '') { $contPrefix = $prefix }
+    $cur = ''; $cw = 0; $emitted = $false
     foreach ($ch in $t.ToCharArray()) {
       $w = Get-DispW ([string]$ch)
       if ($cw + $w -gt $maxW) {
-        Box-Line ($prefix + $cur)
+        Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur)
+        $emitted = $true
         if ($ch -eq ' ') { $cur = ''; $cw = 0 } else { $cur = [string]$ch; $cw = $w }
       } else {
         $cur += $ch; $cw += $w
       }
     }
-    if ($cur) { Box-Line ($prefix + $cur) }
+    if ($cur) { Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur) }
   }
   $INNER = 70; $top = "╭" + ("─" * 72) + "╮"; $mid = "├" + ("─" * 72) + "┤"; $bot = "╰" + ("─" * 72) + "╯"
   function Box-Line([string]$c) { Write-Host ("│ " + (Pad-R (Trunc-W $c $INNER) $INNER) + " │") }
@@ -336,15 +338,15 @@ function Invoke-ClaudeEnvCheck {
     Write-Host $mid
     Box-Line $(if($isEn){'Manual High-Risk Traces (Untouched by Tool)'}else{'必须手动核对的高风险痕迹（本工具不触碰）'})
     if ($isEn) {
-      Wrap-Emit '• OS Credentials: Search "claude" / "anthropic" in Windows Credential Manager and delete stale entries.' $INNER ''
-      Wrap-Emit '• Browser Isolation: Create a fresh Profile (do NOT just log out); avoid anti-detect browsers.' $INNER ''
-      Wrap-Emit '• Site Data: Clear cookies & storage for claude.ai, anthropic.com, stripe.com (incl. Stripe Link).' $INNER ''
-      Wrap-Emit '• IP Rotation: Switch to a clean residential IP before re-registering if banned on this IP.' $INNER ''
+      Wrap-Emit 'OS Credentials: Search "claude" / "anthropic" in Windows Credential Manager and delete stale entries.' ($INNER - 2) '• ' '  '
+      Wrap-Emit 'Browser Isolation: Create a fresh Profile (do NOT just log out); avoid anti-detect browsers.' ($INNER - 2) '• ' '  '
+      Wrap-Emit 'Site Data: Clear cookies & storage for claude.ai, anthropic.com, stripe.com (incl. Stripe Link).' ($INNER - 2) '• ' '  '
+      Wrap-Emit 'IP Rotation: Switch to a clean residential IP before re-registering if banned on this IP.' ($INNER - 2) '• ' '  '
     } else {
-      Wrap-Emit '• 系统凭据：Windows「凭据管理器」或 macOS「钥匙串访问」搜 claude / anthropic 删除旧条目。' $INNER ''
-      Wrap-Emit '• 浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。' $INNER ''
-      Wrap-Emit '• 彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。' $INNER ''
-      Wrap-Emit '• 出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。' $INNER ''
+      Wrap-Emit '系统凭据：Windows「凭据管理器」或 macOS「钥匙串访问」搜 claude / anthropic 删除旧条目。' ($INNER - 2) '• ' '  '
+      Wrap-Emit '浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。' ($INNER - 2) '• ' '  '
+      Wrap-Emit '彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。' ($INNER - 2) '• ' '  '
+      Wrap-Emit '出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。' ($INNER - 2) '• ' '  '
     }
     Write-Host $mid
     Box-Line $(if($isEn){'100% read-only · --zh for Chinese | --json for JSON'}else{'100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json'})
@@ -782,7 +784,28 @@ function Invoke-ClaudeEnvCheck {
       else { $baseUrlKind = 'remote_gateway' }
     } catch { $baseUrlKind = 'remote_gateway' }
   }
-  $envStatus = if ($sNoProxyBypass -or $sProxyConflict -or $tlsVerifDisabled -or $authEnvConflict) { 'warn' } elseif ($tzMismatch -or ($baseUrlKind -and $baseUrlKind -ne 'official') -or $cloudOverrides.Count -gt 0) { 'info' } else { 'pass' }
+  function Test-LocalTcpPort([string]$rawUrl, [int]$timeoutMs = 400) {
+    if (-not $rawUrl) { return $null }
+    try {
+      $u = [Uri]$rawUrl
+      $h = $u.Host
+      if ($h -eq '0.0.0.0') { $h = '127.0.0.1' }
+      $p = if ($u.Port -gt 0) { $u.Port } elseif ($u.Scheme -eq 'https') { 443 } else { 80 }
+      $client = New-Object System.Net.Sockets.TcpClient
+      try {
+        $ar = $client.BeginConnect($h, $p, $null, $null)
+        $ok = $ar.AsyncWaitHandle.WaitOne($timeoutMs, $false)
+        if (-not $ok) { return $false }
+        $client.EndConnect($ar)
+        return $true
+      } finally {
+        $client.Close()
+      }
+    } catch { return $false }
+  }
+  $localGwReachable = $null
+  if (-not $Offline -and $baseUrlKind -eq 'local_gateway') { $localGwReachable = Test-LocalTcpPort $activeBase 400 }
+  $envStatus = if ($sNoProxyBypass -or $sProxyConflict -or $tlsVerifDisabled -or $authEnvConflict -or ($localGwReachable -eq $false)) { 'warn' } elseif ($tzMismatch -or ($baseUrlKind -and $baseUrlKind -ne 'official') -or $cloudOverrides.Count -gt 0) { 'info' } else { 'pass' }
 
   # 7. Scoring
   $script:score = 100; $script:hasFail = $false; $script:findings = @()
@@ -857,7 +880,14 @@ function Invoke-ClaudeEnvCheck {
   if ($tlsVerifDisabled) { Add-Finding 'tls_reject_unauthorized_disabled' 'warn' 10 $(if($isEn){'NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification'}else{'检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（跳过证书校验）'}) $(if($isEn){'Exposes Claude Code to MITM risk.'}else{'全局关闭证书验证存在劫持风险，请移除。'}) $null }
   if ($authEnvConflict) { Add-Finding 'claude_auth_env_conflict' 'warn' 5 $(if($isEn){'Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set'}else{'同时定义了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN'}) $(if($isEn){'Variable names only checked; keep one auth var.'}else{'仅检测到变量名同时存在（不读值），混用易导致鉴权冲突。'}) $null }
   if ($cloudOverrides.Count -gt 0) { Add-Finding 'claude_cloud_provider_override' 'info' 0 $(if($isEn){"Cloud provider override enabled ($($cloudOverrides -join ', '))"}else{"检测到云厂商托管开关（$($cloudOverrides -join ', ')）"}) $(if($isEn){'Routes via cloud backend instead of claude.ai OAuth.'}else{'当前通过云平台后端接入模型。'}) $null }
-  if ($baseUrlKind -eq 'local_gateway') { Add-Finding 'claude_local_gateway' 'info' 0 $(if($isEn){'Local loopback gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)'}) $(if($isEn){"$activeBase (from $baseUrlSource, common with cc-switch). Upstream may still use official API."}else{"指向 $activeBase（来自 $baseUrlSource，常见于 cc-switch）。上游仍可能走官方接口，取决于该本地服务代理设置。"}) $null }
+  if ($baseUrlKind -eq 'local_gateway') {
+    if ($localGwReachable -eq $false) {
+      Add-Finding 'claude_local_gateway_unreachable' 'warn' 5 $(if($isEn){'Local gateway port is not listening (ANTHROPIC_BASE_URL)'}else{'本地网关端口未监听 (ANTHROPIC_BASE_URL)'}) $(if($isEn){"Configured to use $activeBase (from $baseUrlSource), but nothing is listening on that loopback port, so Claude Code requests will fail."}else{"当前配置指向 $activeBase（来自${baseUrlSource}），但本地回环端口当前无服务监听，Claude Code 请求将直接连接失败。"}) $(if($isEn){'Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry.'}else{'请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。'})
+    } else {
+      $gwNote = if ($localGwReachable -eq $true) { if ($isEn) { ' (port listening)' } else { '（本地端口监听正常）' } } else { '' }
+      Add-Finding 'claude_local_gateway' 'info' 0 $(if($isEn){'Local loopback gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)'}) $(if($isEn){"Points to $activeBase (from $baseUrlSource, common with cc-switch/local routers)$gwNote; upstream may still use official API depending on that service's proxy."}else{"当前指向 $activeBase（来自${baseUrlSource}，常见于 cc-switch 等工具）$gwNote，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。"}) $null
+    }
+  }
   elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)'}) "$activeBase (from $baseUrlSource)" $null }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' 'info' 0 $(if($isEn){'Local timezone differs (Harmless)'}else{'本地时区与出口不同（无需处理）'}) $(if($isEn){'No need to change OS time or warm up account.'}else{'无需修改系统时间或所谓“养号”。'}) $null }
 
@@ -873,7 +903,7 @@ function Invoke-ClaudeEnvCheck {
         ipv6 = @{ reachable = $ipv6Reachable; ip = (Mask-Ip $ipv6Ip); countryCode = $ipv6Cc; status = $ipv6Status; code = $ipv6Code; localGlobalEnabled = $hasLocalGlobalV6; hasCnGlobalPrefix = $hasCnGlobalV6 }
         proxy = @{ status = $proxyStatus; code = $proxyCode; tunActive = $tunActive; tunIface = $tunIface; missingTunWarning = $missingTunWarn; loopbackMissing = $loopbackMissing; envConflicts = $envConflicts; system = @{ enabled = $sysEnabled; url = $sysUrlSafe }; env = @{ enabled = $envEnabled; primary = $envPrimarySafe } }
         dns = @{ status = $dnsStatus; hasFakeIp = $dnsFakeIp; hasHijack = $dnsHijack; maxRttMs = $dnsMaxRtt; leakStatus = $dnsLeakStatus; resolverIp = (Mask-Ip $dnsResolverIp); resolverCountry = $dnsResolverCc; systemDnsHasDomestic = $osDnsHasDomestic }
-        env = @{ localTimezone = $localTz; localLocale = $localLocale; timezoneMismatch = $tzMismatch; localSettingsFound = $localSettingsFound; tlsVerificationDisabled = $tlsVerifDisabled; authEnvConflict = $authEnvConflict; cloudProviderOverrides = $cloudOverrides; status = $envStatus }
+        env = @{ localTimezone = $localTz; localLocale = $localLocale; timezoneMismatch = $tzMismatch; localSettingsFound = $localSettingsFound; tlsVerificationDisabled = $tlsVerifDisabled; authEnvConflict = $authEnvConflict; cloudProviderOverrides = $cloudOverrides; localGatewayReachable = $localGwReachable; status = $envStatus }
       }
       findings = $script:findings
     }

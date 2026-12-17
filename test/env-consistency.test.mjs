@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyBaseUrl, runEnvConsistencyCheck } from '../src/checks/env-consistency.mjs';
+import net from 'node:net';
+import { classifyBaseUrl, probeLocalTcpPort, runEnvConsistencyCheck } from '../src/checks/env-consistency.mjs';
 
 test('classifies ANTHROPIC_BASE_URL into official, local_gateway, and remote_gateway', () => {
   assert.equal(classifyBaseUrl('https://api.anthropic.com'), 'official');
@@ -27,6 +28,7 @@ test('marks timezone mismatch as harmless info and NEVER leaks secrets from ~/.c
       homeDir: '/mock/home',
       env: {},
       intlResolved: { timeZone: 'Asia/Shanghai', locale: 'zh-CN' },
+      probeLocalTcpPort: async () => true,
       readFile: async (targetPath) => {
         if (targetPath.endsWith('/.claude/settings.json')) {
           return fakeSettings;
@@ -42,6 +44,7 @@ test('marks timezone mismatch as harmless info and NEVER leaks secrets from ~/.c
   assert.equal(res.status, 'info');
   assert.equal(res.claudeCode.settingsBaseUrl, 'http://127.0.0.1:15721');
   assert.equal(res.claudeCode.baseUrlKind, 'local_gateway');
+  assert.equal(res.claudeCode.localGatewayReachable, true);
   assert.equal(res.claudeCode.baseUrlSource, '~/.claude/settings.json');
   assert.equal(res.claudeCode.settingsProxy, 'http://***@127.0.0.1:7890');
   assert.equal(res.claudeCode.authEnvConflict, false);
@@ -97,4 +100,34 @@ test('supports settings.local.json override, NODE_TLS_REJECT_UNAUTHORIZED=0, dua
   assert.ok(!serialized.includes('DO-NOT-LEAK-KEY'));
   assert.ok(!serialized.includes('DO-NOT-LEAK-TOKEN'));
   assert.ok(!serialized.includes('leak999'));
+});
+
+test('marks unreachable local_gateway as warn and probes real loopback TCP listeners read-only', async () => {
+  const srv = net.createServer();
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  try {
+    assert.equal(await probeLocalTcpPort(`http://127.0.0.1:${port}`, 400), true);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+  assert.equal(await probeLocalTcpPort(`http://127.0.0.1:${port}`, 400), false);
+
+  const downRes = await runEnvConsistencyCheck(
+    { activeEgress: { countryCode: 'US' }, shellProxyPrimary: null },
+    {
+      homeDir: '/mock/home',
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:15721' },
+      intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
+      probeLocalTcpPort: async () => false,
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+    }
+  );
+  assert.equal(downRes.status, 'warn');
+  assert.equal(downRes.claudeCode.baseUrlKind, 'local_gateway');
+  assert.equal(downRes.claudeCode.localGatewayReachable, false);
 });

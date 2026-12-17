@@ -2,11 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { probeWatchTick, runWatchMode } from '../src/watch.mjs';
 
+function toLocalClock(iso) {
+  const d = new Date(iso);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
 test('probeWatchTick classifies ok, leak, drift, and Kill Switch blocked states with IP masking', async () => {
+  const fixedIso = '2026-12-17T08:00:00.000Z';
   const okTick = await probeWatchTick(
     { maskIp: true },
     {
-      now: () => new Date('2026-12-17T08:00:00.000Z'),
+      now: () => new Date(fixedIso),
       httpClient: async () => ({
         statusCode: 200,
         timingMs: 75,
@@ -16,7 +23,7 @@ test('probeWatchTick classifies ok, leak, drift, and Kill Switch blocked states 
   );
   assert.equal(okTick.state, 'ok');
   assert.equal(okTick.ip, '73.15.*.*');
-  assert.equal(okTick.clock, '08:00:00');
+  assert.equal(okTick.clock, toLocalClock(fixedIso));
 
   const baseline = { rawIp: okTick.rawIp, countryCode: okTick.countryCode };
 
@@ -89,7 +96,7 @@ test('runWatchMode emits formatted text lines and NDJSON events cleanly across -
   assert.equal(textRes.stats.drifts, 1);
   assert.equal(textRes.stats.leaks, 1);
   assert.equal(textRes.stats.blocked, 1);
-  assert.ok(textLogs.some((l) => l.includes('08:00:05') && l.includes('73.15.*.*')));
+  assert.ok(textLogs.some((l) => l.includes(toLocalClock('2026-12-17T08:00:05.000Z')) && l.includes('73.15.*.*')));
   assert.ok(!textLogs.join('\n').includes('73.15.20.44'));
   assert.ok(!textLogs.join('\n').includes('undefined'));
 
