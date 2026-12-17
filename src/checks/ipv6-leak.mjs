@@ -14,6 +14,11 @@ function parseCloudflareTrace(body) {
 
 const IPV6_PROVIDERS = [
   {
+    name: 'claude.ai-trace-v6',
+    url: 'https://claude.ai/cdn-cgi/trace',
+    parse: parseCloudflareTrace,
+  },
+  {
     name: 'api6.ip.sb',
     url: 'https://api6.ip.sb/geoip',
     parse: (body) => {

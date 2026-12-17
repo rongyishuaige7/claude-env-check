@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 function Invoke-ClaudeEnvCheck {
   param([string[]]$RawArgs)
 
-  $Version = '0.1.1'
+  $Version = '0.2.0'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -204,8 +204,48 @@ function Invoke-ClaudeEnvCheck {
   $sysUrlSafe = Redact-ProxyUrl $sysRawUrl
   $noProxyRisk = Check-NoProxyRisk $envNo
 
-  # 2. Egress IPv4 Probes
+  # 2. Egress IPv4 Probes (claude.ai trace primary + IP enrichment + fallback)
+  function Enrich-IpMeta([string]$Ip, [string]$ProxyUrl) {
+    $res = Invoke-HttpProbe "https://ipwho.is/$Ip" $ProxyUrl 'GET' 4000
+    if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
+      try {
+        $d = $res.body | ConvertFrom-Json
+        if ($d.success -ne $false -and $d.ip) {
+          return @{ asn = $(if($d.connection.asn){"AS$($d.connection.asn)"}else{''}); org = $d.connection.org; isp = $d.connection.isp; cc = ([string]$d.country_code).ToUpperInvariant() }
+        }
+      } catch {}
+    }
+    $res = Invoke-HttpProbe "https://ipinfo.io/$Ip/json" $ProxyUrl 'GET' 4000
+    if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
+      try {
+        $d = $res.body | ConvertFrom-Json
+        if ($d.ip) {
+          $asnStr = ''; $orgStr = [string]$d.org
+          if ($orgStr -match '^(AS\d+)\s*(.*)$') { $asnStr = $Matches[1].ToUpperInvariant(); $orgStr = $Matches[2] }
+          return @{ asn = $asnStr; org = $orgStr; isp = ''; cc = ([string]$d.country).ToUpperInvariant() }
+        }
+      } catch {}
+    }
+    return $null
+  }
+
   function Probe-EgressV4([string]$ProxyUrl) {
+    $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $ProxyUrl 'GET' $TimeoutMs
+    if ($tRes.ok -and $tRes.statusCode -ge 200 -and $tRes.statusCode -lt 300) {
+      $tIp = (($tRes.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
+      $tLoc = (($tRes.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
+      $tColo = (($tRes.body -split "`n" | Where-Object { $_ -match '^colo=' } | Select-Object -First 1) -replace '^colo=', '').Trim().ToUpperInvariant()
+      $tWarp = (($tRes.body -split "`n" | Where-Object { $_ -match '^warp=' } | Select-Object -First 1) -replace '^warp=', '').Trim().ToLowerInvariant()
+      if ($tIp) {
+        $meta = Enrich-IpMeta $tIp $ProxyUrl
+        $cc = if ($tLoc) { $tLoc } elseif ($meta) { $meta.cc } else { '' }
+        $asn = if ($meta) { $meta.asn } else { '' }
+        $org = if ($meta) { $meta.org } else { '' }
+        $isp = if ($meta) { $meta.isp } else { '' }
+        $asnType = if ($tWarp -in @('on','plus')) { 'vpn' } else { Classify-Asn $asn $org $isp }
+        return @{ ok = $true; ip = $tIp; cc = $cc; colo = $tColo; warp = $tWarp; asn = $asn; org = $org; isp = $isp; regionStatus = (Classify-Region $cc); asnType = $asnType }
+      }
+    }
     $res = Invoke-HttpProbe 'https://ipwho.is/' $ProxyUrl 'GET' $TimeoutMs
     if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
       try {
@@ -258,9 +298,23 @@ function Invoke-ClaudeEnvCheck {
     elseif ($sysRawUrl) { $activeEgress = $sysEgress; $activeSource = 'system_proxy'; $activeProxyUrl = $sysRawUrl }
     else { $activeEgress = $directEgress; $activeSource = 'direct'; $activeProxyUrl = $null }
 
+    $webApiSplit = @{ status = 'pass'; code = 'aligned'; webCountry = ''; apiCountry = '' }
+    if ($activeEgress.ok) {
+      $apiProbe = Invoke-HttpProbe 'https://api.anthropic.com/cdn-cgi/trace' $activeProxyUrl 'GET' 4500
+      if ($apiProbe.ok -and $apiProbe.statusCode -ge 200 -and $apiProbe.statusCode -lt 300) {
+        $apiIp = (($apiProbe.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
+        $apiCc = (($apiProbe.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
+        if ($activeEgress.cc -and $apiCc -and $activeEgress.cc -ne $apiCc) {
+          $webApiSplit = @{ status = 'fail'; code = 'region_split'; webCountry = $activeEgress.cc; apiCountry = $apiCc }
+        } elseif ($activeEgress.ip -and $apiIp -and $activeEgress.ip -ne $apiIp) {
+          $webApiSplit = @{ status = 'warn'; code = 'ip_split'; webCountry = $activeEgress.cc; apiCountry = $apiCc }
+        }
+      }
+    }
+
     if (-not $activeEgress.ok) { $egressStatus = 'warn' }
-    elseif ($activeEgress.regionStatus -eq 'unsupported') { $egressStatus = 'fail' }
-    elseif ($activeEgress.regionStatus -eq 'unknown' -or $activeEgress.asnType -in @('datacenter', 'vpn')) { $egressStatus = 'warn' }
+    elseif ($activeEgress.regionStatus -eq 'unsupported' -or $webApiSplit.status -eq 'fail') { $egressStatus = 'fail' }
+    elseif ($activeEgress.regionStatus -eq 'unknown' -or $activeEgress.asnType -in @('datacenter', 'vpn') -or $webApiSplit.status -eq 'warn') { $egressStatus = 'warn' }
     else { $egressStatus = 'pass' }
   }
 
@@ -289,12 +343,20 @@ function Invoke-ClaudeEnvCheck {
     $curlExe = Get-Command curl.exe -ErrorAction SilentlyContinue
     if ($curlExe) {
       $v6Sec = [math]::Min([double]$TimeoutMs / 1000.0, 3.5).ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
-      $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://api6.ip.sb/geoip' 2>$null) -join "`n"
+      $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n"
       if ($v6Out) {
-        try {
-          $d6 = $v6Out | ConvertFrom-Json
-          if ($d6.ip -and $d6.ip.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $d6.ip; $ipv6Cc = ([string]$d6.country_code).ToUpperInvariant() }
-        } catch {}
+        $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
+        $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
+        if ($ip6 -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
+      }
+      if (-not $ipv6Reachable) {
+        $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://api6.ip.sb/geoip' 2>$null) -join "`n"
+        if ($v6Out) {
+          try {
+            $d6 = $v6Out | ConvertFrom-Json
+            if ($d6.ip -and $d6.ip.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $d6.ip; $ipv6Cc = ([string]$d6.country_code).ToUpperInvariant() }
+          } catch {}
+        }
       }
       if (-not $ipv6Reachable) {
         $v6Out = (& curl.exe -6 --noproxy '*' -fsS --max-time $v6Sec 'https://cloudflare.com/cdn-cgi/trace' 2>$null) -join "`n"
@@ -412,6 +474,11 @@ function Invoke-ClaudeEnvCheck {
         Add-Finding "egress_$($activeEgress.asnType)_asn" 'warn' 20 $(if($isEn){"Exit IP belongs to $($activeEgress.asnType)"}else{'当前出口为机房 / 公共 VPN ASN'}) "$($activeEgress.asn) $($activeEgress.org)" $null
       }
     }
+    if ($webApiSplit.code -eq 'region_split') {
+      Add-Finding 'anthropic_web_api_region_split' 'fail' 25 $(if($isEn){'claude.ai and api.anthropic.com exit in different countries'}else{'claude.ai 与 api.anthropic.com 出口地区分裂'}) $(if($isEn){"Web=$($webApiSplit.webCountry) API=$($webApiSplit.apiCountry)"}else{"网页端=$($webApiSplit.webCountry) API=$($webApiSplit.apiCountry)"}) $(if($isEn){'Route both domains to one region.'}else{'请将 anthropic.com 与 claude.ai 指向同一策略组。'})
+    } elseif ($webApiSplit.code -eq 'ip_split') {
+      Add-Finding 'anthropic_web_api_ip_split' 'warn' 10 $(if($isEn){'claude.ai and api.anthropic.com use different exit IPs'}else{'claude.ai 与 api.anthropic.com 出口 IP 不一致'}) '' $null
+    }
     if ($ipv6Code -eq 'ipv6_unsupported_leak') {
       Add-Finding 'ipv6_unsupported_leak' 'fail' 30 $(if($isEn){'Direct IPv6 leak into unsupported region'}else{'检测到 IPv6 裸连泄露（高危）'}) $(if($isEn){"Direct IPv6 exits in $ipv6Cc."}else{"直连 IPv6 出口落在 $ipv6Cc，而代理仅接管 IPv4。"}) $(if($isEn){'Disable interface IPv6 or proxy IPv6.'}else{'建议关闭网卡 IPv6 或在代理中开启 IPv6 接管。'})
     } elseif ($ipv6Code -eq 'ipv6_region_split') {
@@ -430,7 +497,6 @@ function Invoke-ClaudeEnvCheck {
     elseif ($dnsTlsErr) { Add-Finding 'tls_verification_failed' 'fail' 25 $(if($isEn){'TLS verification failed'}else{'HTTPS 证书校验失败'}) '' $null }
     elseif ($dnsUnreach.Count -gt 0) { Add-Finding 'endpoint_unreachable' 'fail' 20 $(if($isEn){'Anthropic endpoint unreachable'}else{'Anthropic 核心域名不可达'}) ($dnsUnreach -join ', ') $null }
     elseif ($dnsMaxRtt -gt 2000) { Add-Finding 'endpoint_high_latency' 'warn' 5 $(if($isEn){'High RTT latency to Anthropic'}else{'Anthropic 接口往返延迟偏高'}) "$dnsMaxRtt ms" $null }
-    if ($dnsFakeIp) { Add-Finding 'clash_fake_ip_detected' 'info' 0 $(if($isEn){'Fake-IP detected (198.18.0.0/15)'}else{'检测到 Fake-IP 解析 (198.18.0.0/15)'}) $(if($isEn){'Normal TUN virtual IP, not DNS hijack.'}else{'Clash/Mihomo/Surge TUN 正常接管，非 DNS 劫持。'}) $null }
   }
   if ($sNoProxyBypass) { Add-Finding 'claude_settings_no_proxy_bypass' 'warn' 10 $(if($isEn){'settings.json NO_PROXY bypasses Anthropic'}else{'~/.claude/settings.json NO_PROXY 绕过代理'}) '' $null }
   if ($sProxyConflict) { Add-Finding 'claude_settings_proxy_conflict' 'warn' 5 $(if($isEn){'settings.json proxy differs from shell'}else{'~/.claude/settings.json 代理与终端不一致'}) $settingsProxy $null }
@@ -494,7 +560,7 @@ function Invoke-ClaudeEnvCheck {
   $bar = ("█" * $filled) + ("░" * (16 - $filled))
   $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk (Clean)'}else{'低风险（环境健康）'} }; 'medium_risk' { if($isEn){'Medium Risk'}else{'中风险（建议排查）'} }; default { if($isEn){'High Risk'}else{'高风险（存在封号雷区）'} } }
   Box-Line ("$(if($isEn){'Health Score'}else{'健康评分'}): $($finalScore.ToString().PadLeft(3)) / 100  $bar  $gText")
-  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{'离线仅本地检查'} } elseif ($activeEgress.ok) { "$(Mask-Ip $activeEgress.ip) ($($activeEgress.cc)) · $($activeEgress.asnType) · $activeSource" } else { $activeSource }
+  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{'离线仅本地检查'} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){"$($activeEgress.cc)·$($activeEgress.colo)"}else{$activeEgress.cc}; "$(Mask-Ip $activeEgress.ip) ($locTag) · $($activeEgress.asnType) · $activeSource" } else { $activeSource }
   Box-Line ("$(if($isEn){'Active Exit'}else{'当前主出口'}): $exitTxt")
   Box-Line ("$(if($isEn){'Proxy State'}else{'代理状态'}): OS=$(if($sysEnabled){"ON ($sysUrlSafe)"}else{'OFF'}) | ENV=$(if($envEnabled){"ON ($envPrimarySafe)"}else{'OFF'})")
   Write-Host $mid
@@ -507,7 +573,9 @@ function Invoke-ClaudeEnvCheck {
   }
   Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{'出口地区与归属'}) $(if($Offline){'Offline'}elseif($activeEgress.ok){"$($activeEgress.cc) · $($activeEgress.asn) $($activeEgress.asnType)"}else{'Lookup failed'}))
   Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{'IPv6 裸连泄露'}) $(if($Offline){'Offline'}elseif($ipv6Reachable){"$(Mask-Ip $ipv6Ip) ($ipv6Cc)"}else{if($isEn){'Unreachable (Safe)'}else{'不可达（无泄露）'}}))
-  Box-Line (Row-Fmt $proxyStatus $(if($isEn){'Proxy Split Check'}else{'代理分流一致性'}) $(if($proxyStatus -eq 'pass'){if($activeSource -eq 'tun_proxy'){if($isEn){'TUN transparent proxy'}else{'TUN 透明代理接管'}}else{'Proxy State OK'}}else{$proxyCode}))
+  $effProxyStatus = if ($webApiSplit -and $webApiSplit.status -eq 'fail') { 'fail' } elseif ($proxyStatus -eq 'fail') { 'fail' } elseif (($webApiSplit -and $webApiSplit.status -eq 'warn') -or $proxyStatus -eq 'warn') { 'warn' } else { 'pass' }
+  $proxyValText = if ($effProxyStatus -eq 'pass') { if($activeSource -eq 'tun_proxy'){if($isEn){'TUN transparent proxy'}else{'TUN 透明代理接管'}}else{'Proxy State OK'} } elseif ($webApiSplit -and $webApiSplit.code -ne 'aligned') { $webApiSplit.code } else { $proxyCode }
+  Box-Line (Row-Fmt $effProxyStatus $(if($isEn){'Proxy Split Check'}else{'代理分流一致性'}) $proxyValText)
   Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{'DNS 与链路可达'}) $(if($Offline){'Offline'}else{"$($epSummaries['claude.ai']) · $($epSummaries['api'])$(if($dnsFakeIp){' (Fake-IP)'})"}))
   Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{'本地环境一致性'}) "$localTz ($localLocale)")
   if ($script:findings.Count -gt 0) {

@@ -2,7 +2,7 @@ import { requestUrl } from '../net/http-client.mjs';
 import { classifyRegion } from '../data/anthropic-regions.mjs';
 import { classifyAsn } from '../data/asn-classifier.mjs';
 
-function parseCloudflareTrace(body) {
+export function parseCloudflareTrace(body) {
   const fields = {};
   for (const line of String(body || '').split(/\r?\n/)) {
     const idx = line.indexOf('=');
@@ -14,6 +14,9 @@ function parseCloudflareTrace(body) {
   return {
     ip: fields.ip,
     countryCode: fields.loc || null,
+    colo: fields.colo || null,
+    warp: fields.warp || null,
+    tls: fields.tls || null,
     country: null,
     city: null,
     asn: null,
@@ -87,8 +90,68 @@ const IP_PROVIDERS = [
   },
 ];
 
+async function enrichIpMetadata(ip, { proxyUrl = null, family = 4, timeoutMs = 5000 }, deps = {}) {
+  const httpClient = deps.httpClient || requestUrl;
+  const targets = [
+    {
+      url: `https://ipwho.is/${encodeURIComponent(ip)}`,
+      parse: IP_PROVIDERS[0].parse,
+    },
+    {
+      url: `https://ipinfo.io/${encodeURIComponent(ip)}/json`,
+      parse: IP_PROVIDERS[1].parse,
+    },
+  ];
+
+  for (const target of targets) {
+    try {
+      const res = await httpClient(target.url, {
+        method: 'GET',
+        proxyUrl,
+        family: proxyUrl ? undefined : family,
+        timeoutMs: Math.min(timeoutMs, 4000),
+      });
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        const meta = target.parse(res.body);
+        if (meta) return meta;
+      }
+    } catch {
+      // Ignore enrichment errors; caller still keeps claude.ai trace IP & country
+    }
+  }
+  return null;
+}
+
+function finalizeEgressResult(parsed, providerName, timingMs) {
+  const regionStatus = classifyRegion(parsed.countryCode);
+  let asnProfile = classifyAsn({
+    asn: parsed.asn,
+    org: parsed.org,
+    isp: parsed.isp,
+  });
+
+  if (parsed.warp === 'on' || parsed.warp === 'plus') {
+    asnProfile = {
+      type: 'vpn',
+      confidence: 'high',
+      asnNumber: asnProfile.asnNumber,
+      matchedRule: 'cloudflare_warp_trace',
+    };
+  }
+
+  return {
+    ok: true,
+    provider: providerName,
+    timingMs,
+    ...parsed,
+    regionStatus,
+    asnProfile,
+  };
+}
+
 /**
- * Probe IPv4 egress metadata with multi-provider fallback.
+ * Probe IPv4 egress metadata: prioritizes claude.ai/cdn-cgi/trace (true Anthropic-facing exit)
+ * enriched by ipwho.is/<ip>, with full fallback chain if claude.ai is unreachable.
  * @param {{ proxyUrl?: string | null, family?: 4 | 6, timeoutMs?: number }} [opts]
  * @param {{ httpClient?: typeof requestUrl }} [deps]
  */
@@ -96,6 +159,36 @@ export async function probeEgressIp(opts = {}, deps = {}) {
   const httpClient = deps.httpClient || requestUrl;
   const { proxyUrl = null, family = 4, timeoutMs = 5000 } = opts;
   const errors = [];
+
+  // Primary: direct trace from claude.ai itself (accurate under Clash/Mihomo rule mode)
+  try {
+    const traceRes = await httpClient('https://claude.ai/cdn-cgi/trace', {
+      method: 'GET',
+      proxyUrl,
+      family: proxyUrl ? undefined : family,
+      timeoutMs,
+    });
+    if (traceRes.statusCode >= 200 && traceRes.statusCode < 300) {
+      const trace = parseCloudflareTrace(traceRes.body);
+      if (trace && trace.ip) {
+        const meta = await enrichIpMetadata(trace.ip, { proxyUrl, family, timeoutMs }, deps);
+        const merged = {
+          ...trace,
+          countryCode: trace.countryCode || meta?.countryCode || null,
+          country: meta?.country || null,
+          city: meta?.city || null,
+          asn: meta?.asn || null,
+          org: meta?.org || null,
+          isp: meta?.isp || null,
+          timezone: meta?.timezone || null,
+        };
+        return finalizeEgressResult(merged, 'claude.ai-trace', traceRes.timingMs);
+      }
+    }
+    errors.push(`claude.ai-trace: HTTP ${traceRes.statusCode}`);
+  } catch (err) {
+    errors.push(`claude.ai-trace: ${err.message}`);
+  }
 
   for (const provider of IP_PROVIDERS) {
     try {
@@ -108,20 +201,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const parsed = provider.parse(res.body);
         if (parsed && parsed.ip) {
-          const regionStatus = classifyRegion(parsed.countryCode);
-          const asnProfile = classifyAsn({
-            asn: parsed.asn,
-            org: parsed.org,
-            isp: parsed.isp,
-          });
-          return {
-            ok: true,
-            provider: provider.name,
-            timingMs: res.timingMs,
-            ...parsed,
-            regionStatus,
-            asnProfile,
-          };
+          return finalizeEgressResult(parsed, provider.name, res.timingMs);
         }
       }
       errors.push(`${provider.name}: HTTP ${res.statusCode}`);
@@ -135,6 +215,8 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     provider: null,
     ip: null,
     countryCode: null,
+    colo: null,
+    warp: null,
     country: null,
     city: null,
     asn: null,
@@ -147,8 +229,59 @@ export async function probeEgressIp(opts = {}, deps = {}) {
   };
 }
 
+async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
+  const httpClient = deps.httpClient || requestUrl;
+  try {
+    const res = await httpClient('https://api.anthropic.com/cdn-cgi/trace', {
+      method: 'GET',
+      proxyUrl,
+      family: proxyUrl ? undefined : 4,
+      timeoutMs: Math.min(timeoutMs, 4500),
+    });
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      const parsed = parseCloudflareTrace(res.body);
+      if (parsed && parsed.ip) {
+        return {
+          ok: true,
+          ip: parsed.ip,
+          countryCode: parsed.countryCode,
+          colo: parsed.colo,
+          warp: parsed.warp,
+          timingMs: res.timingMs,
+        };
+      }
+    }
+  } catch {
+    // Optional trace; do not fail if api trace is unavailable
+  }
+  return { ok: false, ip: null, countryCode: null, colo: null, warp: null };
+}
+
+export function evaluateWebApiSplit(active, apiTrace) {
+  if (!active?.ok || !apiTrace?.ok) {
+    return { status: 'pass', code: 'unavailable' };
+  }
+  if (active.countryCode && apiTrace.countryCode && active.countryCode !== apiTrace.countryCode) {
+    return {
+      status: 'fail',
+      code: 'region_split',
+      webCountry: active.countryCode,
+      apiCountry: apiTrace.countryCode,
+    };
+  }
+  if (active.ip && apiTrace.ip && active.ip !== apiTrace.ip) {
+    return {
+      status: 'warn',
+      code: 'ip_split',
+      webIp: active.ip,
+      apiIp: apiTrace.ip,
+    };
+  }
+  return { status: 'pass', code: 'aligned' };
+}
+
 /**
- * Run egress checks across direct IPv4, env proxy, and system proxy (deduplicated).
+ * Run egress checks across direct IPv4, env proxy, system proxy, and api.anthropic.com trace.
  * @param {{ proxyConfig: any, timeoutMs?: number, offline?: boolean }} input
  * @param {{ httpClient?: typeof requestUrl }} [deps]
  */
@@ -160,6 +293,8 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
       envProxy: null,
       systemProxy: null,
       active: null,
+      apiTrace: null,
+      webApiSplit: { status: 'pass', code: 'offline' },
       activeSource: 'offline',
       activeProxyUrl: null,
       status: 'info',
@@ -211,15 +346,19 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     activeProxyUrl = sysRawUrl;
   }
 
+  const apiTrace = await probeApiTrace({ proxyUrl: activeProxyUrl, timeoutMs }, deps);
+  const webApiSplit = evaluateWebApiSplit(active, apiTrace);
+
   let status = 'pass';
   if (!active?.ok) {
     status = 'warn';
-  } else if (active.regionStatus === 'unsupported') {
+  } else if (active.regionStatus === 'unsupported' || webApiSplit.status === 'fail') {
     status = 'fail';
   } else if (
     active.regionStatus === 'unknown' ||
     active.asnProfile?.type === 'datacenter' ||
-    active.asnProfile?.type === 'vpn'
+    active.asnProfile?.type === 'vpn' ||
+    webApiSplit.status === 'warn'
   ) {
     status = 'warn';
   }
@@ -230,6 +369,8 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     envProxy,
     systemProxy,
     active,
+    apiTrace,
+    webApiSplit,
     activeSource,
     activeProxyUrl,
     status,

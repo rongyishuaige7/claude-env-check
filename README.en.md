@@ -10,11 +10,11 @@ A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude
 
 - **Zero Runtime Dependencies**: Built purely on Node.js 20+ built-ins (`node:net`, `node:tls`, `node:http`, `node:https`) with native support for direct IPv4/IPv6, HTTP `CONNECT` tunnels, and `SOCKS5` proxies.
 - **Five Read-Only Diagnostic Checks**:
-  1. **Egress Region & ASN Ownership**: Probes active proxy and direct egress separately, checks Anthropic region eligibility, and distinguishes residential ISPs from datacenter/VPS or commercial VPN exits.
+  1. **True Anthropic-Facing Egress & ASN**: Probes `claude.ai/cdn-cgi/trace` and `api.anthropic.com/cdn-cgi/trace` first so rule-based proxies (Clash/Mihomo/Surge) report the exact IP Anthropic sees, enriches ASN/ISP metadata, and detects Cloudflare WARP vs residential ISPs vs datacenter VPS exits.
   2. **Direct IPv6 Leak Guard**: Probes direct IPv6 (`family: 6`) bypassing proxies to catch dual-stack leaks and IPv4/IPv6 country splits.
-  3. **Proxy Split Detection**: Compares OS system proxy (`scutil --proxy`, Windows Registry, GNOME `gsettings`) against shell env vars (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`) to catch the classic "Browser proxied, Claude Code direct" trap.
+  3. **Proxy Split & Web/API Alignment**: Compares OS system proxy against shell env vars AND cross-checks `claude.ai` vs `api.anthropic.com` egress to catch rules that proxy `claude.ai` while leaking `api.anthropic.com`.
   4. **DNS & Endpoint Reachability**: Verifies resolution, TLS validity, and RTT to `claude.ai` and `api.anthropic.com`, explicitly recognizing Clash/Mihomo/Surge `198.18.0.0/15` Fake-IP as valid TUN routing rather than DNS hijacking.
-  5. **Restrained Environment Check**: Compares OS timezone/locale and safe non-secret Claude Code settings while explicitly debunking myths (no need to change your OS clock or "warm up" an account for 2–3 days).
+  5. **Restrained Environment Check**: Distinguishes local loopback gateways (e.g. `cc-switch` at `127.0.0.1`) from remote relays and explicitly debunks myths (no need to change your OS clock or "warm up" an account for 2–3 days).
 - **Zero-Telemetry & Strict Privacy**: Never modifies system settings and never reads cookies, OAuth tokens, API keys, emails, browser history, or hardware serials. Credentials inside proxy URLs are redacted to `***@`.
 
 ---

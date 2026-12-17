@@ -10,11 +10,11 @@
 
 - **零外部依赖**：基于 Node.js 20+ 原生模块（`node:net` / `node:tls` / `node:http` / `node:https`）实现，支持直连、`HTTP CONNECT` 代理与 `SOCKS5` 代理。
 - **五维只读体检**：
-  1. **出口地区与 ASN 归属**：区分当前代理与裸连直出，核对 Anthropic 支持地区并识别住宅宽带 vs 机房 VPS / 商业 VPN。
+  1. **真实 Anthropic 出口追踪与 ASN 归属**：优先直采 `claude.ai/cdn-cgi/trace` 与 `api.anthropic.com/cdn-cgi/trace` 验证规则分流下的真实出口（即使 Clash/Mihomo 规则模式也能测准），自动识别 Cloudflare WARP 并反查住宅宽带 vs 机房 VPS / 商业 VPN。
   2. **IPv6 裸连泄露检测**：强制直连探测 IPv6（`family: 6`），揪出“IPv4 走了代理但 IPv6 裸连直出”的高危双栈泄露。
-  3. **代理分流一致性**：对比系统代理（macOS `scutil --proxy` / Windows 注册表 / Linux `gsettings`）与终端环境变量（`HTTP(S)_PROXY` / `ALL_PROXY` / `NO_PROXY`），直接识别“浏览器正常但 Claude Code 裸连”的分流分裂。
-  4. **DNS 与链路可达性**：检测 `claude.ai` 与 `api.anthropic.com` 的解析、TLS 证书与往返延迟，且明确识别 Clash / Mihomo / Surge 的 `198.18.0.0/15` Fake-IP 为正常代理接管，不误报 DNS 劫持。
-  5. **克制客观的环境检查**：比对本地时区/Locale 与 Claude Code 配置的代理键位，同时明确反驳伪玄学（不需要改电脑系统时间，也不需要“养号 2–3 天”）。
+  3. **代理分流与 Web/API 一致性**：对比系统代理与终端环境变量，同时交叉比对 `claude.ai` 与 `api.anthropic.com` 的真实出口地区/IP，精准识别“网页正常但 Claude Code 裸连”以及“只分流了 claude.ai 漏了 api.anthropic.com”的分流分裂。
+  4. **DNS 与链路可达性**：检测 `claude.ai` 与 `api.anthropic.com` 的解析、TLS 证书与往返延迟，且明确识别 Clash / Mihomo / Surge 的 `198.18.0.0/15` Fake-IP 为正常 TUN 接管，不误报 DNS 劫持。
+  5. **克制客观的环境检查**：比对本地时区/Locale，区分 `cc-switch` 等本地 `127.0.0.1` 网关与远端中转，并明确反驳伪玄学（不需要改电脑系统时间，也不需要“养号 2–3 天”）。
 - **100% 隐私与只读承诺**：不改任何系统文件，不读取 Cookie、OAuth Token、API Key、邮箱、浏览器历史或硬件序列号；代理 URL 中的认证凭据会自动脱敏为 `***@`。
 
 ---
@@ -73,7 +73,7 @@ bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────╮
-│ Claude 环境与网络健康体检                                       v0.1.0 │
+│ Claude 环境与网络健康体检                                       v0.2.0 │
 │ 仅本地只读检测 · 不读写凭证与历史记录                                  │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 健康评分:  45 / 100  ███████░░░░░░░░░  高风险（存在封号雷区）          │

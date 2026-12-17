@@ -160,7 +160,18 @@ export const en = {
     claude_local_gateway: {
       title: 'Local loopback gateway configured (ANTHROPIC_BASE_URL)',
       detail: (m) =>
-        `Points to ${m.baseUrl} (from ${m.source}, common with cc-switch or local routers). Upstream may still use official API; actual exit depends on that service's proxy config.`,
+        `Points to ${m.baseUrl} (from ${m.source}, common with cc-switch/local routers); upstream may still use official API depending on that service's proxy.`,
+      fix: null,
+    },
+    anthropic_web_api_region_split: {
+      title: 'claude.ai and api.anthropic.com exit in different countries',
+      detail: (m) =>
+        `claude.ai exits in ${m.webCountry || '?'} while api.anthropic.com exits in ${m.apiCountry || '?'}. Often caused by proxy rules matching claude.ai but missing anthropic.com.`,
+      fix: 'Route both claude.ai and anthropic.com to the same proxy group/region.',
+    },
+    anthropic_web_api_ip_split: {
+      title: 'claude.ai and api.anthropic.com use different exit IPs',
+      detail: 'Both resolve to the same country but hit different exit IPs; verify both domains share one proxy node.',
       fix: null,
     },
     claude_custom_base_url: {

@@ -96,6 +96,64 @@ test('full offline mocked pipeline: --show-ip (maskIp: false) returns full IP', 
   assert.ok(!JSON.stringify(report).includes('secretpass'));
 });
 
+test('full offline mocked pipeline: claude.ai trace + ipwho.is enrichment + api.anthropic.com split', async () => {
+  const report = await runEnvCheck(
+    { timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      homeDir: '/nonexistent',
+      env: {},
+      intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
+      execFile: async () => ({ stdout: 'HTTPEnable : 0\n' }),
+      networkInterfaces: () => ({}),
+      dnsLookup: async () => [{ address: '198.18.0.5', family: 4 }],
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async (url, opts) => {
+        if (url === 'https://claude.ai/cdn-cgi/trace' && opts.family !== 6) {
+          return {
+            statusCode: 200,
+            timingMs: 65,
+            body: 'h=claude.ai\nip=170.100.192.113\ncolo=EWR\nloc=US\nwarp=off\n',
+          };
+        }
+        if (url === 'https://ipwho.is/170.100.192.113') {
+          return {
+            statusCode: 200,
+            timingMs: 40,
+            body: JSON.stringify({
+              success: true,
+              ip: '170.100.192.113',
+              country_code: 'US',
+              connection: { asn: 33659, org: 'Example Residential ISP', isp: 'Example Residential ISP' },
+            }),
+          };
+        }
+        if (url === 'https://api.anthropic.com/cdn-cgi/trace') {
+          return {
+            statusCode: 200,
+            timingMs: 70,
+            body: 'h=api.anthropic.com\nip=114.80.10.20\ncolo=SHA\nloc=CN\nwarp=off\n',
+          };
+        }
+        if (opts.family === 6) throw new Error('ENETUNREACH');
+        return { statusCode: 403, timingMs: 110, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+
+  assert.equal(report.checks.egress.activeSource, 'tun_proxy');
+  assert.equal(report.checks.egress.active.provider, 'claude.ai-trace');
+  assert.equal(report.checks.egress.active.colo, 'EWR');
+  assert.equal(report.checks.egress.active.ip, '170.100.*.*');
+  assert.equal(report.checks.egress.webApiSplit.code, 'region_split');
+  assert.equal(report.score, 75);
+  assert.ok(report.findings.some((f) => f.id === 'anthropic_web_api_region_split'));
+});
+
 test('full offline mocked pipeline: proxy split + IPv6 leak triggers high_risk', async () => {
   const report = await runEnvCheck(
     { timeoutMs: 1000 },

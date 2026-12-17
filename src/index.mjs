@@ -106,6 +106,19 @@ export async function runEnvCheck(options = {}, deps = {}) {
     direct: sanitizeEgressEntry(egress.direct, shouldMaskIp),
     envProxy: sanitizeEgressEntry(egress.envProxy, shouldMaskIp),
     systemProxy: sanitizeEgressEntry(egress.systemProxy, shouldMaskIp),
+    apiTrace: egress.apiTrace
+      ? {
+          ...egress.apiTrace,
+          ip: shouldMaskIp ? maskIp(egress.apiTrace.ip) : egress.apiTrace.ip,
+        }
+      : null,
+    webApiSplit: egress.webApiSplit
+      ? {
+          ...egress.webApiSplit,
+          webIp: shouldMaskIp ? maskIp(egress.webApiSplit.webIp) : egress.webApiSplit.webIp,
+          apiIp: shouldMaskIp ? maskIp(egress.webApiSplit.apiIp) : egress.webApiSplit.apiIp,
+        }
+      : null,
   };
 
   const sanitizedIpv6 = {

@@ -104,6 +104,28 @@ test('unknown ASN, local gateway, timezone mismatch, and Clash Fake-IP deduct 0 
   assert.equal(res.grade, 'low_risk');
   assert.ok(res.findings.some((f) => f.id === 'egress_unknown_asn' && f.deduction === 0));
   assert.ok(res.findings.some((f) => f.id === 'claude_local_gateway' && f.deduction === 0));
-  assert.ok(res.findings.some((f) => f.id === 'clash_fake_ip_detected' && f.deduction === 0));
   assert.ok(res.findings.some((f) => f.id === 'timezone_mismatch_harmless' && f.deduction === 0));
+});
+
+test('deducts 25 for claude.ai vs api.anthropic.com region split', () => {
+  const res = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: {
+        ok: true,
+        countryCode: 'US',
+        regionStatus: 'supported',
+        asnProfile: { type: 'residential' },
+      },
+      webApiSplit: { status: 'fail', code: 'region_split', webCountry: 'US', apiCountry: 'CN' },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun' },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+  });
+
+  assert.equal(res.score, 75);
+  assert.equal(res.grade, 'medium_risk');
+  assert.ok(res.findings.some((f) => f.id === 'anthropic_web_api_region_split' && f.deduction === 25));
 });

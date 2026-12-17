@@ -97,7 +97,8 @@ export function renderTerminalReport(report, options = {}) {
     if (active?.ok) {
       const asnType = t.asnTypes[active.asnProfile?.type || 'unknown'];
       const srcLabel = t.egressSources[egress.activeSource] || egress.activeSource;
-      activeDesc = `${active.ip} (${active.countryCode || '?'}) · ${asnType} · ${srcLabel}`;
+      const locTag = active.colo ? `${active.countryCode || '?'}·${active.colo}` : (active.countryCode || '?');
+      activeDesc = `${active.ip} (${locTag}) · ${asnType} · ${srcLabel}`;
     } else {
       activeDesc = t.egressSources[egress.activeSource] || 'Probe failed';
     }
@@ -143,24 +144,35 @@ export function renderTerminalReport(report, options = {}) {
   }
   pushLine(formatRow({ status: ipv6.status, label: t.labels.ipv6, value: ipv6Val, s, t }));
 
-  // 3. Proxy split
+  // 3. Proxy split (includes Web vs API split)
+  const webApiSplit = egress.webApiSplit;
+  const effectiveProxyStatus =
+    webApiSplit?.status === 'fail' || proxy.status === 'fail'
+      ? 'fail'
+      : webApiSplit?.status === 'warn' || proxy.status === 'warn'
+        ? 'warn'
+        : 'pass';
   const proxyOkText =
     egress.activeSource === 'tun_proxy' ? t.labels.tunActive : `${t.labels.proxyMode} OK`;
   const proxySummary =
-    proxy.status === 'pass'
+    effectiveProxyStatus === 'pass'
       ? proxyOkText
-      : t.findings[
-          proxy.code === 'no_proxy_bypass'
-            ? 'no_proxy_bypass'
-            : proxy.code === 'system_on_env_empty_split'
-              ? 'proxy_split_system_vs_terminal'
-              : proxy.code === 'system_env_region_mismatch'
-                ? 'proxy_system_env_mismatch'
-                : proxy.code === 'env_on_system_off_direct_unsupported'
-                  ? 'proxy_env_only_browser_risk'
-                  : 'proxy_env_missing_tun_masked'
-        ]?.title || proxy.code;
-  pushLine(formatRow({ status: proxy.status, label: t.labels.proxy, value: proxySummary, s, t }));
+      : webApiSplit?.code === 'region_split'
+        ? t.findings.anthropic_web_api_region_split.title
+        : webApiSplit?.code === 'ip_split'
+          ? t.findings.anthropic_web_api_ip_split.title
+          : t.findings[
+              proxy.code === 'no_proxy_bypass'
+                ? 'no_proxy_bypass'
+                : proxy.code === 'system_on_env_empty_split'
+                  ? 'proxy_split_system_vs_terminal'
+                  : proxy.code === 'system_env_region_mismatch'
+                    ? 'proxy_system_env_mismatch'
+                    : proxy.code === 'env_on_system_off_direct_unsupported'
+                      ? 'proxy_env_only_browser_risk'
+                      : 'proxy_env_missing_tun_masked'
+            ]?.title || proxy.code;
+  pushLine(formatRow({ status: effectiveProxyStatus, label: t.labels.proxy, value: proxySummary, s, t }));
 
   // 4. DNS & Connectivity
   const dns = report.checks.dns;
@@ -211,8 +223,9 @@ export function renderTerminalReport(report, options = {}) {
     }
   }
 
-  // Anti-myth objective reminder when timezone differs or any risk is shown
-  if (report.checks.env.timezoneMismatch || report.findings.length > 0) {
+  // Anti-myth objective reminder only when timezone differs or any warn/fail exists
+  const hasWarnOrFail = report.findings.some((f) => f.severity === 'warn' || f.severity === 'fail');
+  if (report.checks.env.timezoneMismatch || hasWarnOrFail) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.mythNote));
     for (const wLine of wrapText(t.antiMythSummary, INNER_WIDTH)) {

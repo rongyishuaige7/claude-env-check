@@ -160,7 +160,18 @@ export const zh = {
     claude_local_gateway: {
       title: '检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)',
       detail: (m) =>
-        `当前指向 ${m.baseUrl}（来自 ${m.source}，常见于 cc-switch 等本地切换工具）。其上游仍可能直连官方接口，实际出口取决于该本地服务自身的代理设置。`,
+        `当前指向 ${m.baseUrl}（来自${m.source}，常见于 cc-switch 等工具），上游仍可能走官方接口，实际出口取决于该服务自身代理配置。`,
+      fix: null,
+    },
+    anthropic_web_api_region_split: {
+      title: 'claude.ai 与 api.anthropic.com 出口地区分裂',
+      detail: (m) =>
+        `网页端出口在 ${m.webCountry || '?'}，但 API 接口出口在 ${m.apiCountry || '?'}；常见于分流规则只配了 claude.ai 而漏了 api.anthropic.com。`,
+      fix: '请将 DOMAIN-SUFFIX,anthropic.com 与 DOMAIN-SUFFIX,claude.ai 统一指向同一地区策略组。',
+    },
+    anthropic_web_api_ip_split: {
+      title: 'claude.ai 与 api.anthropic.com 出口 IP 不一致',
+      detail: '网页端与 API 接口虽然同国但落在了不同出口 IP，建议检查分流策略是否指向同一节点。',
       fix: null,
     },
     claude_custom_base_url: {

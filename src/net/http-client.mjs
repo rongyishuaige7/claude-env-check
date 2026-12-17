@@ -5,7 +5,7 @@ import https from 'node:https';
 
 const DEFAULT_TIMEOUT_MS = 6000;
 const MAX_BODY_BYTES = 256 * 1024;
-const USER_AGENT = 'claude-env-check/0.1.1';
+const USER_AGENT = 'claude-env-check/0.2.0';
 
 function normalizePort(urlObj) {
   if (urlObj.port) return Number(urlObj.port);

@@ -98,6 +98,41 @@ test('wrapText avoids orphaned leading CJK punctuation (避头尾)', () => {
   }
 });
 
+test('rendered box hides Reality Check when timezone matches and no warn/fail exists', () => {
+  const cleanReport = {
+    ...sampleRiskReport,
+    score: 100,
+    grade: 'low_risk',
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: { ...sampleRiskReport.checks.egress, status: 'pass', activeSource: 'tun_proxy' },
+      ipv6: { ...sampleRiskReport.checks.ipv6, status: 'pass', reachable: false },
+      proxy: {
+        status: 'pass',
+        code: 'direct_or_tun',
+        config: { system: { enabled: false }, env: { enabled: false } },
+      },
+      env: { localTimezone: 'America/New_York', localLocale: 'en-US', timezoneMismatch: false, status: 'info' },
+    },
+    findings: [
+      {
+        id: 'claude_local_gateway',
+        severity: 'info',
+        category: 'env',
+        deduction: 0,
+        meta: { baseUrl: 'http://127.0.0.1:15721', source: '~/.claude/settings.json' },
+      },
+    ],
+  };
+
+  const zhOut = renderTerminalReport(cleanReport, { lang: 'zh', noColor: true });
+  assert.ok(!zhOut.includes('客观说明'));
+  assert.ok(zhOut.includes('TUN 透明代理接管'));
+  for (const line of zhOut.split('\n')) {
+    assert.equal(displayWidth(line), 74);
+  }
+});
+
 test('rendered box lines all have identical 74-column visual width in zh and en', () => {
   for (const lang of ['zh', 'en']) {
     for (const noColor of [false, true]) {

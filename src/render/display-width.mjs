@@ -107,9 +107,9 @@ export function wrapText(str, maxWidth) {
     }
     const cw = charWidth(ch);
     if (currentW + cw > maxWidth) {
-      // Break nicely at last ASCII space if reasonably near end
+      // Break nicely at last ASCII space only if very close to line end (avoids huge gaps on mixed CJK+URL lines)
       const lastSpace = current.lastIndexOf(' ');
-      if (lastSpace > Math.floor(current.length * 0.55) && ch !== ' ' && !NO_LINE_START_PUNCT.has(ch)) {
+      if (lastSpace > Math.floor(current.length * 0.72) && ch !== ' ' && !NO_LINE_START_PUNCT.has(ch)) {
         lines.push(current.slice(0, lastSpace));
         const remainder = current.slice(lastSpace + 1) + ch;
         current = remainder;

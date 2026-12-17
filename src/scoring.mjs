@@ -59,6 +59,15 @@ export function computeScoreAndFindings({
         });
       }
     }
+
+    if (egress.webApiSplit?.code === 'region_split') {
+      deduct('anthropic_web_api_region_split', 'fail', 'proxy', 25, {
+        webCountry: egress.webApiSplit.webCountry,
+        apiCountry: egress.webApiSplit.apiCountry,
+      });
+    } else if (egress.webApiSplit?.code === 'ip_split') {
+      deduct('anthropic_web_api_ip_split', 'warn', 'proxy', 10, {});
+    }
   }
 
   // 2. IPv6 leak checks
@@ -119,10 +128,6 @@ export function computeScoreAndFindings({
       deduct('endpoint_high_latency', 'warn', 'dns', 5, {
         maxRttMs: dns.maxRttMs,
       });
-    }
-
-    if (dns.hasFakeIp) {
-      deduct('clash_fake_ip_detected', 'info', 'dns', 0, {});
     }
   }
 
