@@ -51,16 +51,14 @@ $env:CLAUDE_ENV_CHECK_ARGS="--mask-ip"; irm https://raw.githubusercontent.com/ro
 ### 方式二：Node.js 20+ 开发者模式（支持完整 `--json` 集成）
 
 ```bash
-# 直接通过 GitHub 运行（免提前安装，-y 自动确认）
-npx -y github:rongyishuaige7/claude-env-check --mask-ip
+# 直接通过 npm 一键运行（-y 自动确认）
+npx -y claude-env-check --mask-ip
 
 # 英文 / JSON 输出 / 无色模式
-npx -y github:rongyishuaige7/claude-env-check --en --mask-ip
-npx -y github:rongyishuaige7/claude-env-check --json
-npx -y github:rongyishuaige7/claude-env-check --no-color
+npx -y claude-env-check --en --mask-ip
+npx -y claude-env-check --json
+npx -y claude-env-check --no-color
 ```
-
-> 发布到 npm 后，亦可用 `npx -y claude-env-check` 运行。
 
 本地源码运行：
 

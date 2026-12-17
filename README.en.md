@@ -48,13 +48,13 @@ $env:CLAUDE_ENV_CHECK_ARGS="--en --mask-ip"; irm https://raw.githubusercontent.c
 ### Option 2: Node.js 20+ CLI
 
 ```bash
-# Run directly from GitHub
-npx -y github:rongyishuaige7/claude-env-check --en --mask-ip
+# Run directly via npm
+npx -y claude-env-check --en --mask-ip
 
 # JSON output / disable ANSI color / offline mode
-npx -y github:rongyishuaige7/claude-env-check --en --json
-npx -y github:rongyishuaige7/claude-env-check --en --no-color
-npx -y github:rongyishuaige7/claude-env-check --en --offline
+npx -y claude-env-check --en --json
+npx -y claude-env-check --en --no-color
+npx -y claude-env-check --en --offline
 ```
 
 Or run from a local clone:
