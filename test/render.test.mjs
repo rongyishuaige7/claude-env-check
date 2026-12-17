@@ -152,3 +152,46 @@ test('rendered box lines all have identical 74-column visual width in zh and en'
     }
   }
 });
+
+test('renders v0.3.0 TUN route proxy, local IPv6 warning, and DNS leak tags at exact 74-column width', () => {
+  const v03Report = {
+    ...sampleRiskReport,
+    version: '0.3.0',
+    score: 55,
+    grade: 'high_risk',
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: { ...sampleRiskReport.checks.egress, status: 'pass', activeSource: 'tun_proxy' },
+      ipv6: { ...sampleRiskReport.checks.ipv6, reachable: false, status: 'warn', code: 'ipv6_local_enabled', hasLocalGlobalV6: true, hasCnGlobalV6: true },
+      proxy: {
+        ...sampleRiskReport.checks.proxy,
+        status: 'pass',
+        code: 'direct_or_tun',
+        tunActive: true,
+        tunIface: 'utun1024',
+        loopbackMissing: true,
+        envConflicts: ['HTTPS_PROXY vs https_proxy'],
+      },
+      dns: {
+        ...sampleRiskReport.checks.dns,
+        hasFakeIp: false,
+        leakStatus: 'leak_unsupported',
+        status: 'fail',
+        dnsEgress: { resolverIp: '112.25.*.*', resolverCountry: 'CN' },
+      },
+    },
+    findings: [
+      { id: 'dns_leak_unsupported', severity: 'fail', category: 'dns', deduction: 20, meta: { resolverIp: '112.25.*.*', resolverCountry: 'CN' } },
+      { id: 'ipv6_local_enabled', severity: 'warn', category: 'ipv6', deduction: 5, meta: { hasCnGlobalV6: true } },
+      { id: 'proxy_missing_localhost_bypass', severity: 'warn', category: 'proxy', deduction: 5, meta: { sources: ['env'], missingItems: ['localhost', '127.0.0.1'] } },
+      { id: 'tls_reject_unauthorized_disabled', severity: 'warn', category: 'env', deduction: 10, meta: {} },
+    ],
+  };
+
+  for (const lang of ['zh', 'en']) {
+    const out = renderTerminalReport(v03Report, { lang, noColor: true });
+    for (const [idx, line] of out.split('\n').entries()) {
+      assert.equal(displayWidth(line), 74, `v0.3.0 (${lang}) line ${idx + 1} width mismatch: ${line}`);
+    }
+  }
+});

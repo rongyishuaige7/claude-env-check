@@ -243,3 +243,59 @@ test('offline mode skips external network calls cleanly', async () => {
   assert.equal(report.offline, true);
   assert.equal(report.score, 100);
 });
+
+test('full offline mocked pipeline: detects route TUN interface and masks DNS leak resolver IP', async () => {
+  const report = await runEnvCheck(
+    { maskIp: true },
+    {
+      platform: 'darwin',
+      homeDir: '/nonexistent',
+      env: {},
+      intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
+      execFile: async (cmd) => {
+        if (cmd === 'scutil') return { stdout: 'nameserver[0] : 114.114.114.114\n' };
+        if (cmd === 'netstat') return { stdout: 'default link#20 UCSg utun1024\n198.18.0/16 link#20 UCS utun1024\n' };
+        return { stdout: '' };
+      },
+      networkInterfaces: () => ({}),
+      dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+      dnsResolveTxt: async () => [['ns', '112.25.12.139']],
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async (url) => {
+        if (url.includes('ipwho.is/112.25.12.139')) {
+          return {
+            statusCode: 200,
+            timingMs: 40,
+            body: JSON.stringify({ success: true, ip: '112.25.12.139', country_code: 'CN' }),
+          };
+        }
+        if (url.includes('cdn-cgi/trace')) {
+          return { statusCode: 200, timingMs: 65, body: 'ip=73.15.20.44\nloc=US\ncolo=SJC\nwarp=off\n' };
+        }
+        if (url.includes('ipwho.is/73.15.20.44')) {
+          return {
+            statusCode: 200,
+            timingMs: 70,
+            body: JSON.stringify({
+              success: true,
+              ip: '73.15.20.44',
+              country_code: 'US',
+              connection: { asn: 7922, org: 'Comcast Cable' },
+            }),
+          };
+        }
+        return { statusCode: 200, timingMs: 120, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+
+  assert.equal(report.checks.egress.activeSource, 'tun_proxy');
+  assert.equal(report.checks.proxy.tunActive, true);
+  assert.equal(report.checks.dns.leakStatus, 'leak_unsupported');
+  assert.equal(report.checks.dns.dnsEgress.resolverIp, '112.25.*.*');
+  assert.ok(!JSON.stringify(report).includes('112.25.12.139'));
+});

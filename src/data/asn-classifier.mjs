@@ -30,7 +30,6 @@ export const DATACENTER_ASNS = new Set([
   46562, // Performive / Total Server Solutions
   53667, // FranTech / BuyVM
   398101, // GoDaddy / Hosting
-  174, // Cogent (mostly transit/IDC)
   3223, // Voxility
   49505, // Selectel
   49981, // WorldStream
@@ -49,6 +48,25 @@ export const DATACENTER_ASNS = new Set([
   141039, // CloudSilk
 ]);
 
+export const TRANSIT_ASNS = new Set([
+  3257, // GTT Communications
+  174,  // Cogent Communications
+  6939, // Hurricane Electric
+  1299, // Arelion / Telia Carrier
+  2914, // NTT America / Gin
+  6453, // TATA Communications
+  3356, // Lumen / Level3
+]);
+
+export const RELAY_VPS_ASNS = new Set([
+  25820, // IT7 / BandwagonHost
+  906, 54574, // DMIT
+  54600, // PEG TECH INC
+  20473, // Vultr / Choopa / Constant
+  14061, // DigitalOcean
+  16509, // Amazon AWS
+]);
+
 export const VPN_ASNS = new Set([
   136787, // Tefincom / NordVPN
   209103, // Mullvad / 31173 Services
@@ -58,15 +76,29 @@ export const VPN_ASNS = new Set([
   40021, // ExpressVPN / Choopa range
 ]);
 
+export const CELLULAR_ASNS = new Set([
+  21928, // T-Mobile US
+  20057, // AT&T Mobility
+  22394, // Verizon Wireless
+]);
+
 export const RESIDENTIAL_ASNS = new Set([
-  7922, // Comcast / Xfinity
+  7922, 33659, 7015, // Comcast / Xfinity
   7018, // AT&T
   701, // Verizon
-  20115, // Charter / Spectrum
+  20115, 10796, 11351, 11427, 20001, // Charter / Spectrum
   22773, // Cox
+  209, // CenturyLink / Lumen Consumer
+  5650, // Frontier
+  6128, // Optimum / Cablevision
+  21928, // T-Mobile US
+  20057, // AT&T Mobility
+  22394, // Verizon Wireless
   4713, // NTT / OCN
   2516, // KDDI
   17676, // SoftBank
+  2518, // BIGLOBE
+  17511, // K-Opticom / eo Hikari
   7473, // Singtel
   4657, // StarHub
   2856, // BT
@@ -88,9 +120,19 @@ export const RESIDENTIAL_ASNS = new Set([
 
 const VPN_KEYWORDS = /\b(nordvpn|mullvad|expressvpn|surfshark|protonvpn|cyberghost|private internet access|pia vpn|windscribe|warp|cloudflare warp|tailscale|hide\.me|ipvanish)\b/i;
 
+const TRANSIT_KEYWORDS = /\b(gtt communications|cogent|hurricane electric|arelion|level ?3)\b/i;
+
 const DATACENTER_KEYWORDS = /\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)\b/i;
 
-const RESIDENTIAL_KEYWORDS = /\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|communications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)\b/i;
+const RESIDENTIAL_KEYWORDS = /\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)\b/i;
+
+/**
+ * Return true if the ASN belongs to a commonly used relay/proxy VPS provider.
+ * @param {number | null} asnNumber
+ */
+export function isRelayDatacenterAsn(asnNumber) {
+  return Boolean(asnNumber && RELAY_VPS_ASNS.has(asnNumber));
+}
 
 /**
  * Parse ASN number from strings like "AS16509" or "16509" or numbers.
@@ -110,7 +152,8 @@ export function normalizeAsn(rawAsn) {
  * Classify an IP's network ownership profile.
  * @param {{ asn?: string | number | null, org?: string | null, isp?: string | null }} info
  * @returns {{
- *   type: 'residential' | 'datacenter' | 'vpn' | 'unknown',
+ *   type: 'residential' | 'datacenter' | 'transit' | 'vpn' | 'unknown',
+ *   subType: 'relay_vps' | 'cellular' | null,
  *   confidence: 'high' | 'medium' | 'low',
  *   asnNumber: number | null,
  *   matchedRule: string
@@ -121,28 +164,60 @@ export function classifyAsn({ asn = null, org = '', isp = '' } = {}) {
   const label = `${org || ''} ${isp || ''}`.trim();
 
   if (label && VPN_KEYWORDS.test(label)) {
-    return { type: 'vpn', confidence: 'high', asnNumber, matchedRule: 'vpn_keyword' };
+    return { type: 'vpn', subType: null, confidence: 'high', asnNumber, matchedRule: 'vpn_keyword' };
   }
 
   if (asnNumber && VPN_ASNS.has(asnNumber)) {
-    return { type: 'vpn', confidence: 'high', asnNumber, matchedRule: 'vpn_asn' };
+    return { type: 'vpn', subType: null, confidence: 'high', asnNumber, matchedRule: 'vpn_asn' };
   }
 
   if (asnNumber && RESIDENTIAL_ASNS.has(asnNumber)) {
-    return { type: 'residential', confidence: 'high', asnNumber, matchedRule: 'residential_asn' };
+    return {
+      type: 'residential',
+      subType: CELLULAR_ASNS.has(asnNumber) ? 'cellular' : null,
+      confidence: 'high',
+      asnNumber,
+      matchedRule: 'residential_asn',
+    };
+  }
+
+  if (asnNumber && TRANSIT_ASNS.has(asnNumber)) {
+    return { type: 'transit', subType: null, confidence: 'high', asnNumber, matchedRule: 'transit_asn' };
   }
 
   if (asnNumber && DATACENTER_ASNS.has(asnNumber)) {
-    return { type: 'datacenter', confidence: 'high', asnNumber, matchedRule: 'datacenter_asn' };
+    return {
+      type: 'datacenter',
+      subType: isRelayDatacenterAsn(asnNumber) ? 'relay_vps' : null,
+      confidence: 'high',
+      asnNumber,
+      matchedRule: 'datacenter_asn',
+    };
+  }
+
+  if (label && TRANSIT_KEYWORDS.test(label)) {
+    return { type: 'transit', subType: null, confidence: 'medium', asnNumber, matchedRule: 'transit_keyword' };
   }
 
   if (label && DATACENTER_KEYWORDS.test(label)) {
-    return { type: 'datacenter', confidence: 'medium', asnNumber, matchedRule: 'datacenter_keyword' };
+    return {
+      type: 'datacenter',
+      subType: isRelayDatacenterAsn(asnNumber) ? 'relay_vps' : null,
+      confidence: 'medium',
+      asnNumber,
+      matchedRule: 'datacenter_keyword',
+    };
   }
 
   if (label && RESIDENTIAL_KEYWORDS.test(label)) {
-    return { type: 'residential', confidence: 'medium', asnNumber, matchedRule: 'residential_keyword' };
+    return {
+      type: 'residential',
+      subType: /\b(wireless|mobile)\b/i.test(label) ? 'cellular' : null,
+      confidence: 'medium',
+      asnNumber,
+      matchedRule: 'residential_keyword',
+    };
   }
 
-  return { type: 'unknown', confidence: 'low', asnNumber, matchedRule: 'none' };
+  return { type: 'unknown', subType: null, confidence: 'low', asnNumber, matchedRule: 'none' };
 }

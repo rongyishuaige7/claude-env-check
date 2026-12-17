@@ -16,6 +16,7 @@ export const en = {
   asnTypes: {
     residential: 'Residential ISP',
     datacenter: 'Datacenter / VPS',
+    transit: 'Transit / Backbone',
     vpn: 'Commercial VPN',
     unknown: 'Unknown ASN',
   },
@@ -41,7 +42,9 @@ export const en = {
     on: 'ON',
     off: 'OFF',
     unreachable: 'Unreachable (Safe)',
+    ipv6LocalOn: 'No leak (NIC IPv6 ON)',
     reachable: 'Reachable',
+    dnsLeakTag: '(DNS leak)',
     fakeIpTag: 'Clash/Mihomo Fake-IP (Valid TUN)',
   },
   sections: {
@@ -50,9 +53,9 @@ export const en = {
     mythNote: 'Reality Check',
   },
   antiMythSummary:
-    'OS timezone/locale differences are normal and do NOT require changing your system clock or "warming up" an account for 2-3 days. Focus on avoiding unsupported direct traffic, proxy splits, and IPv6 leaks.',
+    'OS timezone/locale differences do NOT require changing your clock or "warming up" accounts; avoid anti-detect browsers (clean standard profile is safer) and never share Cookies/Org ID with 3rd-party checkers.',
   footer:
-    '100% read-only · IP masked by default · --zh | --show-ip | --json',
+    'Read-only · --zh | --show-ip | --watch | --cleanup-check | --json',
   findings: {
     egress_probe_failed: {
       title: 'Could not determine public egress IP',
@@ -71,7 +74,16 @@ export const en = {
     },
     egress_datacenter_asn: {
       title: 'Exit IP belongs to a Datacenter / VPS ASN',
-      detail: (m) => `Owner: ${m.asn || ''} ${m.org || ''}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs.`,
+      detail: (m) =>
+        m.subType === 'relay_vps'
+          ? `Owner: ${m.asn || ''} ${m.org || ''} (common relay VPS). Best kept as an upstream transit hop rather than your direct Claude exit.`
+          : `Owner: ${m.asn || ''} ${m.org || ''}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs.`,
+      fix: null,
+    },
+    egress_transit_asn: {
+      title: 'Exit IP belongs to a Transit / Backbone ASN',
+      detail: (m) =>
+        `Owner: ${m.asn || ''} ${m.org || ''}. Backbone/transit carriers often back commercial proxies rather than native home broadband and face higher KYC rates.`,
       fix: null,
     },
     egress_vpn_asn: {
@@ -96,6 +108,14 @@ export const en = {
       title: 'IPv4 and IPv6 egress countries differ',
       detail: (m) => `IPv4 exits in ${m.v4Country || '?'} while direct IPv6 exits in ${m.v6Country || '?'}.`,
       fix: 'Disable local IPv6 or ensure IPv6 uses the same exit region as IPv4.',
+    },
+    ipv6_local_enabled: {
+      title: 'Global IPv6 address still assigned on local NIC',
+      detail: (m) =>
+        m.hasCnGlobalV6
+          ? 'Direct IPv6 probe is currently blocked, but a domestic ISP IPv6 prefix is bound locally and can leak during proxy reconnect or sleep wake.'
+          : 'Direct IPv6 probe is blocked, but a global IPv6 address remains enabled locally; disable NIC IPv6 to prevent reconnect leaks.',
+      fix: 'macOS: networksetup -setv6off "Wi-Fi" (or uncheck IPv6 in Windows adapter properties)',
     },
     no_proxy_bypass: {
       title: 'NO_PROXY bypasses Anthropic domains',
@@ -122,6 +142,22 @@ export const en = {
       detail: (m) => `Direct IPv4 is in ${m.directCountry || '?'} (unsupported). Claude Web/Desktop may leak unless TUN or browser proxy extension is active.`,
       fix: 'Enable OS system proxy or TUN mode before opening Claude Web or Desktop.',
     },
+    tun_not_active: {
+      title: 'No active TUN virtual interface detected',
+      detail: 'System/env proxy alone cannot catch background desktop processes, UDP/QUIC, or browser WebRTC. Verify browser exit matches terminal and block WebRTC.',
+      fix: 'Enable TUN mode in your proxy client and verify Kill Switch with --watch.',
+    },
+    proxy_missing_localhost_bypass: {
+      title: 'Proxy bypass list omits localhost / 127.0.0.1',
+      detail: (m) =>
+        `Bypass config (${(m.sources || []).join(', ')}) misses ${(m.missingItems || ['localhost', '127.0.0.1']).join(' / ')}. OAuth callbacks and local routers can hang.`,
+      fix: 'Add localhost,127.0.0.1,::1 to system proxy exceptions and NO_PROXY.',
+    },
+    proxy_env_var_conflict: {
+      title: 'Conflicting proxy environment variables',
+      detail: (m) => `Detected mismatch across ${(m.conflicts || []).join(', ')}; different CLI tools may hit different exits.`,
+      fix: 'Run env | grep -i proxy and align uppercase/lowercase variables.',
+    },
     dns_hijack: {
       title: 'Anthropic DNS resolves to loopback or private IP',
       detail: 'claude.ai or api.anthropic.com resolved to a local/private address (possible hosts override or DNS hijack).',
@@ -142,9 +178,42 @@ export const en = {
       detail: (m) => `Peak RTT was ${m.maxRttMs} ms, which may slow down streaming responses.`,
       fix: null,
     },
+    dns_leak_unsupported: {
+      title: 'DNS resolver egress leaks into unsupported region',
+      detail: (m) =>
+        `Recursive DNS resolver exits in ${m.countryCode || 'CN/HK'}${m.org ? ` (${m.org})` : ''}, mismatched with your proxy region.`,
+      fix: 'Enable Fake-IP or remote DNS resolution in your proxy client.',
+    },
+    dns_domestic_resolver: {
+      title: 'System uses domestic DNS without Fake-IP takeover',
+      detail: (m) =>
+        `OS DNS includes ${(m.domesticServers || []).join(', ') || 'domestic ISP DNS'}, which may leak overseas domain queries directly.`,
+      fix: 'Enable proxy DNS / Fake-IP or switch OS DNS to an encrypted overseas resolver.',
+    },
+    dns_leak_under_fakeip: {
+      title: 'Underlying OS DNS still points domestically (currently masked by Fake-IP)',
+      detail: (m) =>
+        `Fake-IP proxies claude.ai lookups safely, though raw DNS egress still hits ${m.resolverCountry || 'domestic'} ISP if TUN stops.`,
+      fix: null,
+    },
     clash_fake_ip_detected: {
       title: 'Fake-IP detected (198.18.0.0/15)',
       detail: 'Normal virtual IP assignment from Clash / Mihomo / Surge TUN mode, not DNS hijacking.',
+      fix: null,
+    },
+    tls_reject_unauthorized_disabled: {
+      title: 'NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS checks',
+      detail: 'TLS certificate validation is turned off globally, exposing Claude Code to MITM or handshake errors.',
+      fix: 'Unset NODE_TLS_REJECT_UNAUTHORIZED=0 from shell profiles and settings.json.',
+    },
+    claude_auth_env_conflict: {
+      title: 'Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set',
+      detail: 'Simultaneous auth env keys detected (names only; values never read), which can confuse Claude Code routing.',
+      fix: 'Keep only the credential env var intended for your active login mode.',
+    },
+    claude_cloud_provider_override: {
+      title: 'Cloud provider routing override active',
+      detail: (m) => `Enabled ${(m.keys || []).join(', ')}; traffic routes to cloud provider endpoints instead of claude.ai.`,
       fix: null,
     },
     claude_settings_no_proxy_bypass: {
@@ -185,5 +254,40 @@ export const en = {
       detail: (m) => `Local TZ is ${m.localTimezone}, exit is ${m.egressCountry}. No need to change OS time or "warm up" accounts.`,
       fix: null,
     },
+  },
+  watch: {
+    banner: 'Live Kill Switch & Egress Drift Monitor · Ctrl+C to stop',
+    proxyHint: (src) => `Probe mode: ${src}`,
+    ok: 'Exit stable',
+    drift: 'Egress drifted',
+    leak: 'DIRECT LEAK! Kill Switch failed',
+    blocked: 'Kill Switch OK (blocked, no direct fallback)',
+    error: 'Timeout / unreachable (no baseline)',
+    summary: (s) => `Stopped · ${s.ticks} ticks | drifts ${s.drifts} | leaks ${s.leaks} | blocked ${s.blocked}`,
+  },
+  cleanup: {
+    title: 'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)',
+    subtitle: '100% read-only · checks existence & var names only, never reads secrets',
+    statusClean: 'Local Claude Code / Desktop paths and processes are clean',
+    statusResidue: (n) => `Found ${n} local residue item(s) or running Claude process(es)`,
+    sections: {
+      processes: 'Running Claude Processes',
+      paths: 'Local Config & Cache Paths',
+      backup: 'Back up these personal files before wiping',
+      envVars: 'Shell Env Var Names Found (values never read)',
+      manual: 'Manual Checklist (not touched by this tool)',
+    },
+    noProcess: 'No running Claude Desktop / Claude Code processes detected',
+    foundProcess: (n) => `Found ${n} active process(es) — quit completely first`,
+    existsTag: 'EXISTS',
+    cleanTag: 'CLEAN',
+    noEnvVars: 'No leftover ANTHROPIC_* / CLAUDE_* env vars found',
+    manualSteps: [
+      'Credentials: Search "claude" & "anthropic" in macOS Keychain Access or Windows Credential Manager and delete old entries.',
+      'Browser isolation: Create a fresh Browser Profile (signing out alone leaves LocalStorage/IndexedDB) and avoid anti-detect browsers.',
+      'Site data: If reusing a profile, clear site data for claude.ai, anthropic.com, and stripe.com (including Stripe Link).',
+      'Exit IP: If banned on a datacenter IP, swap to a clean residential exit too — local cleanup alone will not save a flagged IP.',
+    ],
+    footer: '100% read-only · Use --zh for Chinese · Use --json for structured JSON',
   },
 };

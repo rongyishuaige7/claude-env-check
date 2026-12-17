@@ -4,6 +4,10 @@ import {
   parseMacScutilProxy,
   parseWindowsRegProxy,
   parseLinuxGsettingsProxy,
+  parseMacNetstatTun,
+  parseLinuxIpRouteTun,
+  parseWindowsRouteTun,
+  checkLoopbackBypass,
   readEnvProxies,
   checkNoProxyRisk,
   detectProxyConfig,
@@ -113,8 +117,64 @@ test('detectProxyConfig runs with mocked macOS scutil and env', async () => {
   const cfg = await detectProxyConfig({
     platform: 'darwin',
     env: { https_proxy: 'http://user:pw@127.0.0.1:7890' },
-    execFile: async () => ({ stdout: 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n' }),
+    execFile: async (cmd) => {
+      if (cmd === 'scutil') {
+        return { stdout: 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n' };
+      }
+      return { stdout: '' };
+    },
   });
   assert.equal(cfg.system.enabled, true);
   assert.equal(cfg.env.primary, 'http://***@127.0.0.1:7890');
+});
+
+test('detects TUN interfaces from macOS netstat, Linux ip route, and Windows Get-NetRoute', () => {
+  assert.deepEqual(
+    parseMacNetstatTun('default            link#20            UCSg              utun1024\n198.18.0/16        link#20            UCS               utun4\n'),
+    { active: true, iface: 'utun1024', mode: 'route_table' }
+  );
+  assert.deepEqual(
+    parseLinuxIpRouteTun('default dev mihomo0 scope link\n'),
+    { active: true, iface: 'mihomo0', mode: 'route_table' }
+  );
+  assert.deepEqual(
+    parseWindowsRouteTun(JSON.stringify([{ DestinationPrefix: '0.0.0.0/1', InterfaceAlias: 'Clash' }])),
+    { active: true, iface: 'Clash', mode: 'route_table' }
+  );
+  assert.equal(parseMacNetstatTun('default 192.168.1.1 UGScg en0\n').active, false);
+});
+
+test('checks OAuth localhost bypass, env case/port conflicts, and missing TUN warning', () => {
+  const missing = checkLoopbackBypass('192.168.0.0/16,10.0.0.0/8');
+  assert.equal(missing.missingLoopback, true);
+  assert.deepEqual(missing.missingItems, ['localhost', '127.0.0.1']);
+
+  assert.equal(checkLoopbackBypass('localhost,127.0.0.1,::1').missingLoopback, false);
+
+  const envRead = readEnvProxies({
+    HTTPS_PROXY: 'http://127.0.0.1:7890',
+    https_proxy: 'http://127.0.0.1:7897',
+    ALL_PROXY: 'socks5://127.0.0.1:1080',
+  });
+  assert.ok(envRead.conflicts.includes('HTTPS_PROXY vs https_proxy'));
+  assert.ok(envRead.conflicts.includes('HTTPS_PROXY vs ALL_PROXY'));
+
+  const splitEval = evaluateProxySplit({
+    proxyConfig: {
+      system: { enabled: true },
+      env: envRead,
+      tun: { active: false, iface: null },
+      noProxyRisk: { bypassed: false },
+      loopbackRisk: { missing: true, sources: ['env'], missingItems: ['localhost', '127.0.0.1'] },
+    },
+    egress: {
+      direct: { ip: '5.6.7.8', countryCode: 'US', regionStatus: 'supported' },
+      systemProxy: { ip: '5.6.7.8', countryCode: 'US', regionStatus: 'supported' },
+      envProxy: { ip: '5.6.7.8', countryCode: 'US', regionStatus: 'supported' },
+    },
+    dnsHasFakeIp: false,
+  });
+  assert.equal(splitEval.missingTunWarning, true);
+  assert.equal(splitEval.loopbackMissing, true);
+  assert.ok(splitEval.envConflicts.length >= 1);
 });

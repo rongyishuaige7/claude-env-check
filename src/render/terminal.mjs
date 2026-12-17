@@ -113,7 +113,8 @@ export function renderTerminalReport(report, options = {}) {
   const envTag = proxy.config.env.enabled
     ? `${t.labels.on} (${proxy.config.env.primary})`
     : t.labels.off;
-  const tunSuffix = egress.activeSource === 'tun_proxy' ? ` (${t.egressSources.tun_proxy})` : '';
+  const tunSuffix =
+    egress.activeSource === 'tun_proxy' || proxy.tunActive ? ` (${t.egressSources.tun_proxy})` : '';
   const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunSuffix}`;
   pushLine(s.dim(truncateToWidth(proxyLine, INNER_WIDTH)));
 
@@ -138,40 +139,57 @@ export function renderTerminalReport(report, options = {}) {
   const ipv6 = report.checks.ipv6;
   let ipv6Val = t.labels.offlineTag;
   if (!report.offline) {
-    ipv6Val = ipv6.reachable
-      ? `${ipv6.ip} (${ipv6.countryCode || '?'})`
-      : t.labels.unreachable;
+    if (ipv6.reachable) {
+      ipv6Val = `${ipv6.ip} (${ipv6.countryCode || '?'})`;
+    } else if (ipv6.code === 'ipv6_local_enabled') {
+      ipv6Val = t.labels.ipv6LocalOn;
+    } else {
+      ipv6Val = t.labels.unreachable;
+    }
   }
   pushLine(formatRow({ status: ipv6.status, label: t.labels.ipv6, value: ipv6Val, s, t }));
 
-  // 3. Proxy split (includes Web vs API split)
+  // 3. Proxy split (includes Web vs API split, TUN, localhost bypass, env conflicts)
   const webApiSplit = egress.webApiSplit;
+  const hasProxySubWarn = Boolean(
+    proxy.missingTunWarning || proxy.loopbackMissing || (proxy.envConflicts && proxy.envConflicts.length > 0)
+  );
   const effectiveProxyStatus =
     webApiSplit?.status === 'fail' || proxy.status === 'fail'
       ? 'fail'
-      : webApiSplit?.status === 'warn' || proxy.status === 'warn'
+      : webApiSplit?.status === 'warn' || proxy.status === 'warn' || hasProxySubWarn
         ? 'warn'
         : 'pass';
   const proxyOkText =
-    egress.activeSource === 'tun_proxy' ? t.labels.tunActive : `${t.labels.proxyMode} OK`;
-  const proxySummary =
-    effectiveProxyStatus === 'pass'
-      ? proxyOkText
-      : webApiSplit?.code === 'region_split'
-        ? t.findings.anthropic_web_api_region_split.title
-        : webApiSplit?.code === 'ip_split'
-          ? t.findings.anthropic_web_api_ip_split.title
-          : t.findings[
-              proxy.code === 'no_proxy_bypass'
-                ? 'no_proxy_bypass'
-                : proxy.code === 'system_on_env_empty_split'
-                  ? 'proxy_split_system_vs_terminal'
-                  : proxy.code === 'system_env_region_mismatch'
-                    ? 'proxy_system_env_mismatch'
-                    : proxy.code === 'env_on_system_off_direct_unsupported'
-                      ? 'proxy_env_only_browser_risk'
-                      : 'proxy_env_missing_tun_masked'
-            ]?.title || proxy.code;
+    egress.activeSource === 'tun_proxy' || proxy.tunActive ? t.labels.tunActive : `${t.labels.proxyMode} OK`;
+
+  let proxyWarnTitle = null;
+  if (webApiSplit?.code === 'region_split') {
+    proxyWarnTitle = t.findings.anthropic_web_api_region_split.title;
+  } else if (webApiSplit?.code === 'ip_split') {
+    proxyWarnTitle = t.findings.anthropic_web_api_ip_split.title;
+  } else if (proxy.status === 'fail' || proxy.status === 'warn') {
+    proxyWarnTitle =
+      t.findings[
+        proxy.code === 'no_proxy_bypass'
+          ? 'no_proxy_bypass'
+          : proxy.code === 'system_on_env_empty_split'
+            ? 'proxy_split_system_vs_terminal'
+            : proxy.code === 'system_env_region_mismatch'
+              ? 'proxy_system_env_mismatch'
+              : proxy.code === 'env_on_system_off_direct_unsupported'
+                ? 'proxy_env_only_browser_risk'
+                : 'proxy_env_missing_tun_masked'
+      ]?.title || proxy.code;
+  } else if (proxy.loopbackMissing) {
+    proxyWarnTitle = t.findings.proxy_missing_localhost_bypass.title;
+  } else if (proxy.envConflicts?.length > 0) {
+    proxyWarnTitle = t.findings.proxy_env_var_conflict.title;
+  } else if (proxy.missingTunWarning) {
+    proxyWarnTitle = t.findings.tun_not_active.title;
+  }
+
+  const proxySummary = effectiveProxyStatus === 'pass' ? proxyOkText : proxyWarnTitle;
   pushLine(formatRow({ status: effectiveProxyStatus, label: t.labels.proxy, value: proxySummary, s, t }));
 
   // 4. DNS & Connectivity
@@ -186,6 +204,7 @@ export function renderTerminalReport(report, options = {}) {
     });
     dnsVal = epTexts.join(' · ');
     if (dns.hasFakeIp) dnsVal += ' (Fake-IP)';
+    if (dns.leakStatus === 'leak_unsupported') dnsVal += ` ${t.labels.dnsLeakTag}`;
   }
   pushLine(formatRow({ status: dns.status, label: t.labels.dns, value: dnsVal, s, t }));
 

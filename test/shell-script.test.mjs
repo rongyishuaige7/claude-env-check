@@ -37,10 +37,20 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
       ...process.env,
       HOME: tmpHome,
       HTTPS_PROXY: 'http://alice:pw987@127.0.0.1:7890',
+      https_proxy: '',
       HTTP_PROXY: '',
+      http_proxy: '',
       ALL_PROXY: '',
+      all_proxy: '',
       NO_PROXY: 'localhost',
+      no_proxy: '',
       ANTHROPIC_BASE_URL: '',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      NODE_TLS_REJECT_UNAUTHORIZED: '',
+      CLAUDE_CODE_USE_BEDROCK: '',
+      CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_FOUNDRY: '',
       TZ: 'Asia/Shanghai',
     };
 
@@ -94,6 +104,76 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
       { env: testEnv }
     );
     assert.equal(JSON.parse(showIpOut).masked, false);
+
+    // v0.3.0 flags & safety checks: TLS disabled + env var port conflict + --version + --help
+    const conflictEnv = {
+      ...testEnv,
+      https_proxy: 'http://bob:pwConflict@127.0.0.1:7897',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0',
+    };
+    const { stdout: v03JsonOut } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--offline', '--json'],
+      { env: conflictEnv }
+    );
+    const v03Parsed = JSON.parse(v03JsonOut);
+    assert.ok(v03Parsed.findings.some((f) => f.id === 'tls_reject_unauthorized_disabled'));
+    assert.ok(v03Parsed.findings.some((f) => f.id === 'proxy_env_var_conflict'));
+    assert.ok(v03Parsed.findings.some((f) => f.id === 'proxy_missing_localhost_bypass'));
+    assert.ok(!v03JsonOut.includes('pwConflict'));
+
+    const { stdout: verOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--version'], { env: testEnv });
+    assert.equal(verOut.trim(), '0.3.0');
+    const { stdout: helpOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--help'], { env: testEnv });
+    assert.ok(helpOut.includes('--cleanup-check'));
+    assert.ok(helpOut.includes('--watch'));
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSON, and NEVER leaks secret values', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-cleanup-'));
+  try {
+    await fs.mkdir(path.join(tmpHome, '.claude'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'CLAUDE.md'), '# personal', 'utf8');
+    const fakeSecret = 'sk-ant-DO-NOT-LEAK-IN-BASH-CLEANUP';
+    const cleanEnv = {
+      ...process.env,
+      HOME: tmpHome,
+      ANTHROPIC_API_KEY: fakeSecret,
+      CLAUDE_ENV_CHECK_ARGS: '',
+    };
+
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout } = await execFile(
+        '/bin/bash',
+        [SCRIPT_PATH, '--cleanup-check', langFlag, '--no-color'],
+        { env: cleanEnv }
+      );
+      assert.ok(stdout.includes('ANTHROPIC_API_KEY'), `Expected key name in cleanup output (${langFlag})`);
+      assert.ok(!stdout.includes(fakeSecret), `Secret value leaked in cleanup output (${langFlag})`);
+      for (const [idx, line] of stdout.trimEnd().split('\n').entries()) {
+        assert.equal(
+          displayWidth(line),
+          74,
+          `check.sh --cleanup-check (${langFlag}) line ${idx + 1} width mismatch: ${stripAnsi(line)}`
+        );
+      }
+    }
+
+    const { stdout: jsonOut } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--cleanup-check', '--json'],
+      { env: cleanEnv }
+    );
+    const parsed = JSON.parse(jsonOut);
+    assert.equal(parsed.runtime, 'bash');
+    assert.equal(parsed.clean, false);
+    assert.ok(parsed.residueCount >= 2);
+    assert.ok(parsed.envVarNames.includes('ANTHROPIC_API_KEY'));
+    assert.ok(parsed.paths.some((p) => p.path === '~/.claude' && p.exists));
+    assert.ok(!jsonOut.includes(fakeSecret));
   } finally {
     await fs.rm(tmpHome, { recursive: true, force: true });
   }

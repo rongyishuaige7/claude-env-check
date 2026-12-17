@@ -1,6 +1,10 @@
 import os from 'node:os';
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
 import { requestUrl } from '../net/http-client.mjs';
 import { classifyRegion } from '../data/anthropic-regions.mjs';
+
+const execFileAsync = promisify(execFileCb);
 
 function parseCloudflareTrace(body) {
   const fields = {};
@@ -44,10 +48,13 @@ const IPV6_PROVIDERS = [
 ];
 
 /**
- * Inspect local network interfaces strictly for whether a global unicast IPv6 (2000::/3) is assigned.
- * Does not store interface names, MACs, or local IP addresses.
+ * Inspect local network interfaces strictly for whether global unicast IPv6 (2000::/3) or China ISP IPv6 is assigned.
+ * Never stores interface names, MACs, or local IP addresses.
+ * @returns {{ hasGlobalV6: boolean, hasCnGlobalV6: boolean }}
  */
-export function hasGlobalIpv6Interface(networkInterfacesFn = os.networkInterfaces) {
+export function inspectLocalIpv6Interfaces(networkInterfacesFn = os.networkInterfaces) {
+  let hasGlobalV6 = false;
+  let hasCnGlobalV6 = false;
   try {
     const ifaces = networkInterfacesFn();
     for (const entries of Object.values(ifaces || {})) {
@@ -57,21 +64,45 @@ export function hasGlobalIpv6Interface(networkInterfacesFn = os.networkInterface
           const addr = String(entry.address || '').toLowerCase();
           // Global unicast IPv6 starts with 2xxx or 3xxx (2000::/3); excludes fe80:: link-local and fc00::/7 ULA
           if (/^[23][0-9a-f]{3}:/i.test(addr)) {
-            return true;
+            hasGlobalV6 = true;
+            // Major CN ISP IPv6 allocations: 2408:: (Unicom), 2409:: (Mobile), 240e:: (Telecom), 2400:da00:: (CERNET/Cloud)
+            if (/^(240[89e]:|2400:da00:)/i.test(addr)) {
+              hasCnGlobalV6 = true;
+            }
           }
         }
       }
     }
   } catch {
-    return false;
+    return { hasGlobalV6: false, hasCnGlobalV6: false };
   }
-  return false;
+  return { hasGlobalV6, hasCnGlobalV6 };
 }
 
 /**
- * Probe direct (bypass-proxy) IPv6 connectivity to detect naked IPv6 leaks or IPv4/IPv6 region splits.
+ * Inspect local network interfaces strictly for whether a global unicast IPv6 (2000::/3) is assigned.
+ * Does not store interface names, MACs, or local IP addresses.
+ */
+export function hasGlobalIpv6Interface(networkInterfacesFn = os.networkInterfaces) {
+  return inspectLocalIpv6Interfaces(networkInterfacesFn).hasGlobalV6;
+}
+
+async function detectWifiIpv6Setting({ platform, execFile, isMocked }) {
+  if (platform !== 'darwin' || isMocked) return 'unknown';
+  try {
+    const { stdout } = await execFile('networksetup', ['-getinfo', 'Wi-Fi'], { timeout: 2000 });
+    if (/^IPv6:\s*Off/im.test(stdout)) return 'off';
+    if (/^IPv6:\s*(Automatic|Manual|Link-local)/im.test(stdout)) return 'on';
+  } catch {
+    // Non-fatal (e.g., Ethernet-only Mac)
+  }
+  return 'unknown';
+}
+
+/**
+ * Probe direct (bypass-proxy) IPv6 connectivity to detect naked IPv6 leaks, local NIC IPv6 exposure, or region splits.
  * @param {{ activeIpv4Egress: any, timeoutMs?: number, offline?: boolean }} input
- * @param {{ httpClient?: typeof requestUrl, networkInterfaces?: typeof os.networkInterfaces }} [deps]
+ * @param {{ httpClient?: typeof requestUrl, networkInterfaces?: typeof os.networkInterfaces, execFile?: Function, platform?: string }} [deps]
  */
 export async function runIpv6LeakCheck(
   { activeIpv4Egress, timeoutMs = 5000, offline = false },
@@ -79,18 +110,25 @@ export async function runIpv6LeakCheck(
 ) {
   const httpClient = deps.httpClient || requestUrl;
   const networkInterfacesFn = deps.networkInterfaces || os.networkInterfaces;
-  const hasLocalGlobalV6 = hasGlobalIpv6Interface(networkInterfacesFn);
+  const platform = deps.platform || process.platform;
+  const execFile = deps.execFile || execFileAsync;
+  const isMocked = Boolean(deps.httpClient || deps.networkInterfaces) && !deps.execFile;
+
+  const { hasGlobalV6, hasCnGlobalV6 } = inspectLocalIpv6Interfaces(networkInterfacesFn);
+  const wifiIpv6Setting = await detectWifiIpv6Setting({ platform, execFile, isMocked });
 
   if (offline) {
     return {
       offline: true,
-      hasLocalGlobalV6,
+      hasLocalGlobalV6: hasGlobalV6,
+      hasCnGlobalV6,
+      wifiIpv6Setting,
       reachable: false,
       ip: null,
       countryCode: null,
       regionStatus: 'unknown',
-      status: 'info',
-      code: 'offline',
+      status: hasGlobalV6 ? 'warn' : 'info',
+      code: hasGlobalV6 ? 'ipv6_local_enabled' : 'offline',
     };
   }
 
@@ -118,9 +156,26 @@ export async function runIpv6LeakCheck(
   }
 
   if (!directV6) {
+    if (hasGlobalV6) {
+      return {
+        offline: false,
+        hasLocalGlobalV6: true,
+        hasCnGlobalV6,
+        wifiIpv6Setting,
+        reachable: false,
+        ip: null,
+        countryCode: null,
+        regionStatus: 'unknown',
+        status: 'warn',
+        code: 'ipv6_local_enabled',
+      };
+    }
+
     return {
       offline: false,
-      hasLocalGlobalV6,
+      hasLocalGlobalV6: false,
+      hasCnGlobalV6: false,
+      wifiIpv6Setting,
       reachable: false,
       ip: null,
       countryCode: null,
@@ -136,7 +191,9 @@ export async function runIpv6LeakCheck(
   if (v6RegionStatus === 'unsupported') {
     return {
       offline: false,
-      hasLocalGlobalV6,
+      hasLocalGlobalV6: hasGlobalV6,
+      hasCnGlobalV6,
+      wifiIpv6Setting,
       reachable: true,
       ip: directV6.ip,
       countryCode: directV6.countryCode,
@@ -150,7 +207,9 @@ export async function runIpv6LeakCheck(
   if (v4Country && directV6.countryCode && v4Country !== directV6.countryCode) {
     return {
       offline: false,
-      hasLocalGlobalV6,
+      hasLocalGlobalV6: hasGlobalV6,
+      hasCnGlobalV6,
+      wifiIpv6Setting,
       reachable: true,
       ip: directV6.ip,
       countryCode: directV6.countryCode,
@@ -163,7 +222,9 @@ export async function runIpv6LeakCheck(
 
   return {
     offline: false,
-    hasLocalGlobalV6,
+    hasLocalGlobalV6: hasGlobalV6,
+    hasCnGlobalV6,
+    wifiIpv6Setting,
     reachable: true,
     ip: directV6.ip,
     countryCode: directV6.countryCode,

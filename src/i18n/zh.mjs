@@ -16,6 +16,7 @@ export const zh = {
   asnTypes: {
     residential: '住宅/消费级宽带',
     datacenter: '机房/VPS 节点',
+    transit: '中转/骨干网络（疑似伪家宽）',
     vpn: '商业 VPN 节点',
     unknown: '未知网络归属',
   },
@@ -41,7 +42,9 @@ export const zh = {
     on: '已开启',
     off: '未设置',
     unreachable: '不可达（无泄露）',
+    ipv6LocalOn: '未泄露（但网卡 IPv6 未关）',
     reachable: '可达',
+    dnsLeakTag: '(DNS泄露)',
     fakeIpTag: 'Clash/Mihomo Fake-IP（正常代理接管）',
   },
   sections: {
@@ -50,9 +53,9 @@ export const zh = {
     mythNote: '客观说明',
   },
   antiMythSummary:
-    '本地系统时区/语言与出口不一致属正常现象，无需修改电脑时间，也无需所谓“养号 2-3 天”。核心在于避免不受支持地区直连、代理分流漏流量与 IPv6 裸连。',
+    '本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。',
   footer:
-    '全程只读 · 默认遮罩IP · --en 英文 | --show-ip 完整IP | --json',
+    '只读·默认遮罩IP · --en | --watch 断网测试 | --cleanup-check 残留',
   findings: {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',
@@ -71,7 +74,16 @@ export const zh = {
     },
     egress_datacenter_asn: {
       title: '当前出口为常见机房 / VPS ASN',
-      detail: (m) => `归属 ${m.asn || ''} ${m.org || ''}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。`,
+      detail: (m) =>
+        m.subType === 'relay_vps'
+          ? `归属 ${m.asn || ''} ${m.org || ''}（常见中转机房 ASN）。这类节点更适合做前置中转拉流，不建议直出登录或注册 Claude。`
+          : `归属 ${m.asn || ''} ${m.org || ''}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。`,
+      fix: null,
+    },
+    egress_transit_asn: {
+      title: '当前出口属于骨干/转接网络（疑似商业托管或伪家宽）',
+      detail: (m) =>
+        `归属 ${m.asn || ''} ${m.org || ''}。虽然名称类似运营商，但实际常为机房上游或廉价广播住宅段，弹 KYC 概率高于原生消费者家宽。`,
       fix: null,
     },
     egress_vpn_asn: {
@@ -96,6 +108,14 @@ export const zh = {
       title: 'IPv4 与 IPv6 出口地区不一致',
       detail: (m) => `IPv4 出口在 ${m.v4Country || '?'}，但直连 IPv6 出口在 ${m.v6Country || '?'}，双栈切换易触发会话异常。`,
       fix: '建议关闭系统 IPv6 或确保代理同时接管 IPv6 流量。',
+    },
+    ipv6_local_enabled: {
+      title: '本机网卡仍存在公网 IPv6 地址（休眠/重连隐患）',
+      detail: (m) =>
+        m.hasCnGlobalV6
+          ? '当前探测未直连，但本地网卡分配了国内运营商 IPv6 地址；代理崩溃或电脑休眠唤醒瞬间可能通过 IPv6 裸连。'
+          : '当前探测未直连，但本地网卡已启用公网 IPv6；为防代理抖动瞬间泄漏，建议关闭系统网卡 IPv6。',
+      fix: 'macOS 关闭 Wi-Fi IPv6: networksetup -setv6off "Wi-Fi"',
     },
     no_proxy_bypass: {
       title: 'NO_PROXY 规则绕过了 Anthropic 域名',
@@ -122,6 +142,22 @@ export const zh = {
       detail: (m) => `裸连出口为 ${m.directCountry || '?'}（非支持区）。若未开启 TUN 或浏览器插件代理，网页端与桌面端会裸连。`,
       fix: '使用网页端或桌面端前，请确认系统代理或 TUN 模式已开启。',
     },
+    tun_not_active: {
+      title: '未检测到系统级 TUN 虚拟网卡接管',
+      detail: '当前依赖系统代理/环境变量，Claude Desktop 后台、UDP/QUIC 及浏览器 WebRTC 仍可能绕过代理；请核实浏览器与终端出口完全一致并封堵 WebRTC。',
+      fix: '建议在代理客户端开启 TUN（增强模式），或运行 --watch 验证断网保护。',
+    },
+    proxy_missing_localhost_bypass: {
+      title: '代理直连白名单缺少 localhost / 127.0.0.1',
+      detail: (m) =>
+        `来源 (${(m.sources || []).join(', ')}) 缺少 ${(m.missingItems || ['localhost', '127.0.0.1']).join(' / ')}。Claude Code OAuth 浏览器回调与本地切换网关可能被代理劫持卡死。`,
+      fix: '在系统代理忽略列表与 NO_PROXY 中补上 localhost,127.0.0.1,::1',
+    },
+    proxy_env_var_conflict: {
+      title: '终端代理环境变量存在多值或大小写冲突',
+      detail: (m) => `检测到配置冲突: ${(m.conflicts || []).join('、')}，不同 CLI 程序可能分别走了不同端口。`,
+      fix: '执行 env | grep -i proxy 核对并统一大小写及端口配置。',
+    },
     dns_hijack: {
       title: 'Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）',
       detail: 'claude.ai 或 api.anthropic.com 被解析到了本地回环/私网地址，请检查本机 hosts 或 DNS 设置。',
@@ -142,9 +178,42 @@ export const zh = {
       detail: (m) => `探测最高往返耗时 ${m.maxRttMs} ms，日常对话或 Claude Code 流式输出可能卡顿。`,
       fix: null,
     },
+    dns_leak_unsupported: {
+      title: '检测到 DNS 解析出口泄露至非支持地区',
+      detail: (m) =>
+        `递归 DNS 出口落在 ${m.countryCode || 'CN/HK'}${m.org ? ` (${m.org})` : ''}，访问 IP 与 DNS 来源跨区易暴露真实位置。`,
+      fix: '请在代理工具中开启 Fake-IP / 远端 DNS 解析，避免由国内运营商直接解析海外域名。',
+    },
+    dns_domestic_resolver: {
+      title: '系统仍在使用国内 DNS 且未检测到 Fake-IP 接管',
+      detail: (m) =>
+        `本地系统 DNS 含 ${(m.domesticServers || []).join(', ') || '国内运营商 DNS'}，在非 Fake-IP 模式下可能导致海外域名从国内直出解析。`,
+      fix: '建议开启代理客户端 DNS 劫持/Fake-IP，或配置加密海外 DNS。',
+    },
+    dns_leak_under_fakeip: {
+      title: '底层递归 DNS 仍显示国内归属（当前已被 Fake-IP 接管）',
+      detail: (m) =>
+        `Fake-IP 模式下 claude.ai 由代理远端代解析，风险较低；但系统底层 DNS 探测出口仍在 ${m.resolverCountry || '国内'}，关闭 TUN 后将立即回落直出。`,
+      fix: null,
+    },
     clash_fake_ip_detected: {
       title: '检测到 Fake-IP 解析 (198.18.0.0/15)',
       detail: '这是 Clash / Mihomo / Surge TUN 模式的正常虚 IP 接管，并非 DNS 劫持。',
+      fix: null,
+    },
+    tls_reject_unauthorized_disabled: {
+      title: '检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（证书校验被关闭）',
+      detail: '该环境变量会让 Node/Claude Code 跳过 HTTPS 证书验证，极易导致 TLS 异常或中间人风险。',
+      fix: '请从 shell 配置与 ~/.claude/settings.json 中移除 NODE_TLS_REJECT_UNAUTHORIZED=0。',
+    },
+    claude_auth_env_conflict: {
+      title: '同时配置了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN',
+      detail: '两项认证变量同时存在（已跳过值读取，仅核对变量名）常引发 Claude Code 登录态或计费路由冲突。',
+      fix: '请仅保留当前使用模式所需的认证方式，清理多余环境变量。',
+    },
+    claude_cloud_provider_override: {
+      title: '检测到第三方云托管模式变量',
+      detail: (m) => `已启用 ${(m.keys || []).join(', ')}，请求将路由至云厂商托管端点而非 claude.ai 个人订阅。`,
       fix: null,
     },
     claude_settings_no_proxy_bypass: {
@@ -185,5 +254,40 @@ export const zh = {
       detail: (m) => `本机时区 ${m.localTimezone}，出口 ${m.egressCountry}。这不会导致封号，不需要修改系统时间或“养号”。`,
       fix: null,
     },
+  },
+  watch: {
+    banner: '实时断网保护 (Kill Switch) 与出口漂移监测 · 按 Ctrl+C 结束',
+    proxyHint: (src) => `当前监控模式: ${src}`,
+    ok: '出口稳定',
+    drift: '出口漂移',
+    leak: '裸连泄露！断网保护未生效',
+    blocked: '断网保护生效（请求已阻断，未回落直连）',
+    error: '请求超时/不可达（无基线）',
+    summary: (s) => `监测结束 · 共 ${s.ticks} 次 | 漂移 ${s.drifts} | 裸连泄露 ${s.leaks} | 断网阻断 ${s.blocked}`,
+  },
+  cleanup: {
+    title: 'Claude 换号前本地残留只读审计',
+    subtitle: '100% 只读·仅检测路径与变量名是否存在，绝不读取凭证或删文件',
+    statusClean: '本地 Claude Code / Desktop 相关路径与进程均已清空',
+    statusResidue: (n) => `发现 ${n} 项本地残留或运行中进程（换新号前建议先清场）`,
+    sections: {
+      processes: '运行中 Claude 进程',
+      paths: '本地配置文件与缓存路径',
+      backup: '清理前建议先备份以下个人配置',
+      envVars: 'Shell 残留环境变量名（不读取值）',
+      manual: '必须手动核对的高风险痕迹（本工具不触碰）',
+    },
+    noProcess: '未检测到运行中的 Claude Desktop / Claude Code 进程',
+    foundProcess: (n) => `发现 ${n} 个相关进程，请先完全退出`,
+    existsTag: '存在',
+    cleanTag: '已清',
+    noEnvVars: '未检测到残留 ANTHROPIC_* / CLAUDE_* 变量',
+    manualSteps: [
+      '系统凭据：macOS「钥匙串访问」或 Windows「凭据管理器」搜 claude / anthropic 删除旧条目。',
+      '浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。',
+      '彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。',
+      '出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。',
+    ],
+    footer: '100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json',
   },
 };

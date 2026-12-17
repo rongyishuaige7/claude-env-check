@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.1.0 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.3.0 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Privacy guarantee: 100% read-only; never reads ~/.claude.json, credentials, cookies, tokens, or API keys.
 
 set -u
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -13,6 +13,10 @@ MASK_IP_MODE=1
 OFFLINE_MODE=0
 STRICT_MODE=0
 TIMEOUT_MS=5000
+WATCH_MODE=0
+WATCH_INTERVAL=3
+WATCH_COUNT=0
+CLEANUP_MODE=0
 
 if [ -n "${NO_COLOR:-}" ]; then
   NO_COLOR_MODE=1
@@ -39,6 +43,10 @@ Options:
   --offline        Run local-only checks without external network requests
   --strict         Exit with code 1 if high_risk or any check fails
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
+  --watch          Continuously monitor Kill Switch & egress drift
+  --interval <sec> Polling interval in seconds for --watch (1-60, default: 3)
+  --count <n>      Stop --watch after N probes (default: 0 = unlimited)
+  --cleanup-check  Audit local Claude Code/Desktop residue & env var names (read-only)
   -v, --version    Show version
   -h, --help       Show help
 EOF
@@ -62,6 +70,10 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检脚�
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         存在高危项或评分处于高风险区间时返回退出码 1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
+  --watch          实时监测断网保护 (Kill Switch) 与出口漂移
+  --interval <sec> --watch 检测间隔秒数（1-60，默认: 3）
+  --count <n>      --watch 探测指定次数后自动退出（默认: 0 不限次数）
+  --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，绝不读取凭证）
   -v, --version    显示版本号
   -h, --help       显示帮助信息
 EOF
@@ -86,6 +98,44 @@ while [ "$#" -gt 0 ]; do
     --show-ip|--full-ip) MASK_IP_MODE=0 ;;
     --offline) OFFLINE_MODE=1 ;;
     --strict) STRICT_MODE=1 ;;
+    --watch) WATCH_MODE=1 ;;
+    --cleanup-check|--residue) CLEANUP_MODE=1 ;;
+    --interval)
+      shift
+      if [ "$#" -eq 0 ]; then
+        echo "Missing --interval value" >&2
+        exit 1
+      fi
+      case "$1" in
+        ''|*[!0-9]*)
+          echo "Invalid --interval value: $1" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$1" -lt 1 ] || [ "$1" -gt 60 ]; then
+        echo "Invalid --interval value (must be 1-60 sec): $1" >&2
+        exit 1
+      fi
+      WATCH_INTERVAL="$1"
+      ;;
+    --count)
+      shift
+      if [ "$#" -eq 0 ]; then
+        echo "Missing --count value" >&2
+        exit 1
+      fi
+      case "$1" in
+        ''|*[!0-9]*)
+          echo "Invalid --count value: $1" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$1" -gt 10000 ]; then
+        echo "Invalid --count value (must be 0-10000): $1" >&2
+        exit 1
+      fi
+      WATCH_COUNT="$1"
+      ;;
     --timeout)
       shift
       if [ "$#" -eq 0 ]; then
@@ -119,6 +169,11 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$WATCH_MODE" -eq 1 ] && [ "$CLEANUP_MODE" -eq 1 ]; then
+  echo "Error: --watch and --cleanup-check cannot be combined" >&2
+  exit 1
+fi
 
 TIMEOUT_SEC=$(LC_ALL=C awk "BEGIN { printf \"%.2f\", $TIMEOUT_MS / 1000 }")
 IPV6_TIMEOUT_SEC=$(LC_ALL=C awk "BEGIN { t = $TIMEOUT_MS / 1000; if (t > 3.5) t = 3.5; printf \"%.2f\", t }")
@@ -338,6 +393,15 @@ classify_region() {
   esac
 }
 
+is_relay_vps_asn() {
+  local asn_num
+  asn_num="$(printf '%s' "$1" | sed -E 's/^[Aa][Ss]//; s/[^0-9].*$//')"
+  case "$asn_num" in
+    25820|906|54574|54600|20473|14061|16509) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 classify_asn() {
   local raw_asn="$1"
   local org="$2"
@@ -354,18 +418,25 @@ classify_asn() {
 
   case "$asn_num" in
     136787|209103|39351|206092|40021) printf 'vpn'; return ;;
-    7922|7018|701|20115|22773|4713|2516|17676|7473|4657|2856|5089|3320|3215|1221|812|577|852|3462|4766|9318|4134|4837|9808|133357|33659)
+    7922|33659|7015|7018|701|20115|10796|11351|11427|20001|22773|209|5650|6128|21928|20057|22394|4713|2516|17676|2518|17511|7473|4657|2856|5089|3320|3215|1221|812|577|852|3462|4766|9318|4134|4837|9808|133357)
       printf 'residential'; return ;;
-    16509|14618|15169|396982|8075|14061|20473|63949|24940|16276|31898|45102|132203|136907|9009|212238|60068|25820|906|54574|60781|28753|51167|12876|36352|13335|209242|46562|53667|398101|174|3223|49505|49981|62240|54600|21859|40676|46844|35916|63473|917|3214|138997|397373|398493|141039)
+    3257|174|6939|1299|2914|6453|3356)
+      printf 'transit'; return ;;
+    16509|14618|15169|396982|8075|14061|20473|63949|24940|16276|31898|45102|132203|136907|9009|212238|60068|25820|906|54574|60781|28753|51167|12876|36352|13335|209242|46562|53667|398101|3223|49505|49981|62240|54600|21859|40676|46844|35916|63473|917|3214|138997|397373|398493|141039)
       printf 'datacenter'; return ;;
   esac
+
+  if printf '%s' "$label_lc" | grep -Eq '(gtt communications|cogent|hurricane electric|arelion|level ?3)'; then
+    printf 'transit'
+    return
+  fi
 
   if printf '%s' "$label_lc" | grep -Eq '(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)'; then
     printf 'datacenter'
     return
   fi
 
-  if printf '%s' "$label_lc" | grep -Eq '(residential|broadband|fiber|fibre|cable|telecom|telecommunications|communications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)'; then
     printf 'residential'
     return
   fi
@@ -402,11 +473,42 @@ check_no_proxy_risk() {
   IFS="$old_ifs"
 }
 
-# --- 1. Detect System & Terminal Proxy ---
+check_loopback_bypass() {
+  local csv="$1"
+  local has_lh=0
+  local has_127=0
+  local old_ifs="$IFS"
+  IFS=','
+  for tok in $csv; do
+    tok="$(to_lower "$(trim_str "$tok")")"
+    [ -z "$tok" ] && continue
+    case "$tok" in
+      '*') has_lh=1; has_127=1 ;;
+      localhost|.localhost|'<local>') has_lh=1 ;;
+      127.0.0.1|127.0.0.0/8|127.0.0.1/32) has_127=1 ;;
+    esac
+  done
+  IFS="$old_ifs"
+  LOOP_MISSING_ITEMS=""
+  [ "$has_lh" -ne 1 ] && LOOP_MISSING_ITEMS="localhost"
+  [ "$has_127" -ne 1 ] && LOOP_MISSING_ITEMS="${LOOP_MISSING_ITEMS:+$LOOP_MISSING_ITEMS / }127.0.0.1"
+  [ -n "$LOOP_MISSING_ITEMS" ]
+}
+
+normalize_proxy_hp() {
+  local raw="$1"
+  [ -z "$raw" ] && { printf ''; return; }
+  printf '%s' "$raw" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^[^/@]+@##; s#/.*$##' | tr '[:upper:]' '[:lower:]'
+}
+
+# --- 1. Detect System & Terminal Proxy & TUN Routes ---
 
 SYS_PROXY_ENABLED=0
 SYS_PROXY_URL=""
 SYS_PROXY_PAC=0
+SYS_EXCEPTIONS_CSV=""
+TUN_ROUTE_ACTIVE=0
+TUN_IFACE=""
 
 if [ "$PLATFORM" = "darwin" ] && command -v scutil >/dev/null 2>&1; then
   SCUTIL_OUT="$(scutil --proxy 2>/dev/null || true)"
@@ -420,6 +522,16 @@ if [ "$PLATFORM" = "darwin" ] && command -v scutil >/dev/null 2>&1; then
   SOCKS_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*SOCKSProxy\s*:/ {print $2; exit}' | tr -d '[:space:]')"
   SOCKS_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*SOCKSPort\s*:/ {print $2; exit}' | tr -d '[:space:]')"
   PAC_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*ProxyAutoConfigEnable\s*:/ {print $2; exit}' | tr -d '[:space:]')"
+  SYS_EXCEPTIONS_CSV="$(printf '%s\n' "$SCUTIL_OUT" | awk '
+    /ExceptionsList[[:space:]]*:[[:space:]]*<array>/ { in_arr=1; next }
+    in_arr && /\}/ { in_arr=0; next }
+    in_arr && /^[[:space:]]*[0-9]+[[:space:]]*:/ {
+      sub(/^[[:space:]]*[0-9]+[[:space:]]*:[[:space:]]*/, "")
+      gsub(/[[:space:]]+$/, "")
+      if ($0 != "") out = (out == "" ? $0 : out "," $0)
+    }
+    END { printf "%s", out }
+  ')"
 
   if [ "$HTTPS_EN" = "1" ] && [ -n "$HTTPS_HOST" ] && [ -n "$HTTPS_PORT" ]; then
     SYS_PROXY_URL="http://${HTTPS_HOST}:${HTTPS_PORT}"
@@ -443,6 +555,7 @@ elif [ "$PLATFORM" = "linux" ] && command -v gsettings >/dev/null 2>&1; then
     G_HTTP_P="$(gsettings get org.gnome.system.proxy.http port 2>/dev/null | tr -d "'[:space:]" || true)"
     G_SOCKS_H="$(gsettings get org.gnome.system.proxy.socks host 2>/dev/null | tr -d "'[:space:]" || true)"
     G_SOCKS_P="$(gsettings get org.gnome.system.proxy.socks port 2>/dev/null | tr -d "'[:space:]" || true)"
+    SYS_EXCEPTIONS_CSV="$(gsettings get org.gnome.system.proxy ignore-hosts 2>/dev/null | tr -d "[]' " || true)"
     if [ -n "$G_HTTPS_H" ] && [ "${G_HTTPS_P:-0}" -gt 0 ] 2>/dev/null; then
       SYS_PROXY_URL="http://${G_HTTPS_H}:${G_HTTPS_P}"
     elif [ -n "$G_HTTP_H" ] && [ "${G_HTTP_P:-0}" -gt 0 ] 2>/dev/null; then
@@ -457,6 +570,25 @@ elif [ "$PLATFORM" = "linux" ] && command -v gsettings >/dev/null 2>&1; then
   fi
 fi
 
+# Read-only TUN route table detection
+if [ "$PLATFORM" = "darwin" ] && command -v netstat >/dev/null 2>&1; then
+  TUN_IFACE="$(netstat -rn -f inet 2>/dev/null | awk '
+    NF >= 4 && ($1 == "default" || $1 == "0/1" || $1 == "128.0/1" || $1 == "1" || $1 ~ /^198\.18\./) {
+      if ($NF ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) { print $NF; exit }
+    }
+  ' || true)"
+  [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
+elif [ "$PLATFORM" = "linux" ] && command -v ip >/dev/null 2>&1; then
+  TUN_IFACE="$(ip -4 route show 2>/dev/null | awk '
+    ($1 == "default" || $1 == "0.0.0.0/1" || $1 == "128.0.0.0/1" || $1 == "198.18.0.0/15") {
+      for (i = 1; i < NF; i++) {
+        if ($i == "dev" && $(i+1) ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) { print $(i+1); exit }
+      }
+    }
+  ' || true)"
+  [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
+fi
+
 ENV_HTTPS_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
 ENV_HTTP_PROXY="${HTTP_PROXY:-${http_proxy:-}}"
 ENV_ALL_PROXY="${ALL_PROXY:-${all_proxy:-}}"
@@ -465,1216 +597,46 @@ ENV_RAW_PRIMARY="${ENV_HTTPS_PROXY:-${ENV_ALL_PROXY:-${ENV_HTTP_PROXY:-}}}"
 ENV_PROXY_ENABLED=0
 [ -n "$ENV_RAW_PRIMARY" ] && ENV_PROXY_ENABLED=1
 
+ENV_CONFLICTS=""
+[ -n "${HTTPS_PROXY:-}" ] && [ -n "${https_proxy:-}" ] && [ "$(normalize_proxy_hp "$HTTPS_PROXY")" != "$(normalize_proxy_hp "$https_proxy")" ] && ENV_CONFLICTS="${ENV_CONFLICTS:+$ENV_CONFLICTS, }HTTPS_PROXY vs https_proxy"
+[ -n "${HTTP_PROXY:-}" ] && [ -n "${http_proxy:-}" ] && [ "$(normalize_proxy_hp "$HTTP_PROXY")" != "$(normalize_proxy_hp "$http_proxy")" ] && ENV_CONFLICTS="${ENV_CONFLICTS:+$ENV_CONFLICTS, }HTTP_PROXY vs http_proxy"
+[ -n "${ALL_PROXY:-}" ] && [ -n "${all_proxy:-}" ] && [ "$(normalize_proxy_hp "$ALL_PROXY")" != "$(normalize_proxy_hp "$all_proxy")" ] && ENV_CONFLICTS="${ENV_CONFLICTS:+$ENV_CONFLICTS, }ALL_PROXY vs all_proxy"
+[ -n "$ENV_HTTPS_PROXY" ] && [ -n "$ENV_ALL_PROXY" ] && [ "$(normalize_proxy_hp "$ENV_HTTPS_PROXY")" != "$(normalize_proxy_hp "$ENV_ALL_PROXY")" ] && ENV_CONFLICTS="${ENV_CONFLICTS:+$ENV_CONFLICTS, }HTTPS_PROXY vs ALL_PROXY"
+
+LOOPBACK_MISSING=0
+LOOPBACK_SOURCES=""
+LOOPBACK_MISSING_ITEMS=""
+if [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$SYS_PROXY_PAC" -ne 1 ] && [ -n "$SYS_EXCEPTIONS_CSV" ]; then
+  if check_loopback_bypass "$SYS_EXCEPTIONS_CSV"; then
+    LOOPBACK_MISSING=1
+    LOOPBACK_SOURCES="system"
+    LOOPBACK_MISSING_ITEMS="$LOOP_MISSING_ITEMS"
+  fi
+fi
+if [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
+  if check_loopback_bypass "$ENV_NO_PROXY"; then
+    LOOPBACK_MISSING=1
+    LOOPBACK_SOURCES="${LOOPBACK_SOURCES:+$LOOPBACK_SOURCES, }env"
+    [ -z "$LOOPBACK_MISSING_ITEMS" ] && LOOPBACK_MISSING_ITEMS="$LOOP_MISSING_ITEMS"
+  fi
+fi
+
 ENV_PRIMARY_SAFE="$(redact_proxy_url "$ENV_RAW_PRIMARY")"
 SYS_URL_SAFE="$(redact_proxy_url "$SYS_PROXY_URL")"
 
 check_no_proxy_risk "$ENV_NO_PROXY"
 
-# --- 2. Egress IPv4 Probes (claude.ai trace primary + IP enrichment + fallback) ---
-
-enrich_ip_meta() {
-  local target_ip="$1"
-  local proxy_arg="$2"
-  local e_body=""
-  if [ -n "$proxy_arg" ]; then
-    e_body="$(curl -fsS --max-time 4 -x "$proxy_arg" "https://ipwho.is/${target_ip}" 2>/dev/null || true)"
-  else
-    e_body="$(curl -4 --noproxy '*' -fsS --max-time 4 "https://ipwho.is/${target_ip}" 2>/dev/null || true)"
-  fi
-  if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
-    local asn_raw
-    asn_raw="$(json_get_path "$e_body" "connection.asn")"
-    [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
-    RES_ORG="$(json_get_path "$e_body" "connection.org")"
-    RES_ISP="$(json_get_path "$e_body" "connection.isp")"
-    RES_TZ="$(json_get_path "$e_body" "timezone.id")"
-    [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country_code")")"
-    return 0
-  fi
-
-  if [ -n "$proxy_arg" ]; then
-    e_body="$(curl -fsS --max-time 4 -x "$proxy_arg" "https://ipinfo.io/${target_ip}/json" 2>/dev/null || true)"
-  else
-    e_body="$(curl -4 --noproxy '*' -fsS --max-time 4 "https://ipinfo.io/${target_ip}/json" 2>/dev/null || true)"
-  fi
-  if [ -n "$e_body" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
-    local org_full
-    org_full="$(json_get_path "$e_body" "org")"
-    RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
-    RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
-    [ -z "$RES_ORG" ] && RES_ORG="$org_full"
-    RES_TZ="$(json_get_path "$e_body" "timezone")"
-    [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country")")"
-    return 0
-  fi
-  return 1
-}
-
-probe_egress_v4() {
-  local proxy_arg="$1"
-  RES_OK=0
-  RES_IP=""
-  RES_CC=""
-  RES_COLO=""
-  RES_WARP=""
-  RES_ASN=""
-  RES_ORG=""
-  RES_ISP=""
-  RES_TZ=""
-  RES_REGION_STATUS="unknown"
-  RES_ASN_TYPE="unknown"
-
-  local body=""
-  # 0) Primary: claude.ai/cdn-cgi/trace (true Anthropic-facing exit under rule mode)
-  if [ -n "$proxy_arg" ]; then
-    body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
-  else
-    body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
-  fi
-  if [ -n "$body" ]; then
-    RES_IP="$(printf '%s\n' "$body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
-    if [ -n "$RES_IP" ]; then
-      RES_OK=1
-      RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
-      RES_COLO="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="colo" {print $2; exit}' | tr -d '\r')")"
-      RES_WARP="$(to_lower "$(printf '%s\n' "$body" | awk -F= '$1=="warp" {print $2; exit}' | tr -d '\r')")"
-      enrich_ip_meta "$RES_IP" "$proxy_arg" || true
-    fi
-  fi
-
-  # 1) ipwho.is fallback
-  if [ "$RES_OK" -ne 1 ]; then
-    if [ -n "$proxy_arg" ]; then
-      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://ipwho.is/" 2>/dev/null || true)"
-    else
-      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://ipwho.is/" 2>/dev/null || true)"
-    fi
-    if [ -n "$body" ] && [ "$(json_get_path "$body" "success")" != "false" ]; then
-      RES_IP="$(json_get_path "$body" "ip")"
-      if [ -n "$RES_IP" ]; then
-        RES_OK=1
-        RES_CC="$(to_upper "$(json_get_path "$body" "country_code")")"
-        local asn_raw
-        asn_raw="$(json_get_path "$body" "connection.asn")"
-        [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
-        RES_ORG="$(json_get_path "$body" "connection.org")"
-        RES_ISP="$(json_get_path "$body" "connection.isp")"
-        RES_TZ="$(json_get_path "$body" "timezone.id")"
-      fi
-    fi
-  fi
-
-  # 2) ipinfo.io
-  if [ "$RES_OK" -ne 1 ]; then
-    if [ -n "$proxy_arg" ]; then
-      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://ipinfo.io/json" 2>/dev/null || true)"
-    else
-      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://ipinfo.io/json" 2>/dev/null || true)"
-    fi
-    if [ -n "$body" ]; then
-      RES_IP="$(json_get_path "$body" "ip")"
-      if [ -n "$RES_IP" ]; then
-        RES_OK=1
-        RES_CC="$(to_upper "$(json_get_path "$body" "country")")"
-        local org_full
-        org_full="$(json_get_path "$body" "org")"
-        RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
-        RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
-        [ -z "$RES_ORG" ] && RES_ORG="$org_full"
-        RES_TZ="$(json_get_path "$body" "timezone")"
-      fi
-    fi
-  fi
-
-  # 3) ipapi.co
-  if [ "$RES_OK" -ne 1 ]; then
-    if [ -n "$proxy_arg" ]; then
-      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://ipapi.co/json/" 2>/dev/null || true)"
-    else
-      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://ipapi.co/json/" 2>/dev/null || true)"
-    fi
-    if [ -n "$body" ] && [ -z "$(json_get_path "$body" "error")" ]; then
-      RES_IP="$(json_get_path "$body" "ip")"
-      if [ -n "$RES_IP" ]; then
-        RES_OK=1
-        RES_CC="$(to_upper "$(json_get_path "$body" "country_code")")"
-        RES_ASN="$(to_upper "$(json_get_path "$body" "asn")")"
-        RES_ORG="$(json_get_path "$body" "org")"
-        RES_ISP="$RES_ORG"
-        RES_TZ="$(json_get_path "$body" "timezone")"
-      fi
-    fi
-  fi
-
-  # 4) cloudflare trace
-  if [ "$RES_OK" -ne 1 ]; then
-    if [ -n "$proxy_arg" ]; then
-      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://cloudflare.com/cdn-cgi/trace" 2>/dev/null || true)"
-    else
-      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://cloudflare.com/cdn-cgi/trace" 2>/dev/null || true)"
-    fi
-    if [ -n "$body" ]; then
-      RES_IP="$(printf '%s\n' "$body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
-      if [ -n "$RES_IP" ]; then
-        RES_OK=1
-        RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
-      fi
-    fi
-  fi
-
-  if [ "$RES_OK" -eq 1 ]; then
-    RES_REGION_STATUS="$(classify_region "$RES_CC")"
-    if [ "$RES_WARP" = "on" ] || [ "$RES_WARP" = "plus" ]; then
-      RES_ASN_TYPE="vpn"
-    else
-      RES_ASN_TYPE="$(classify_asn "$RES_ASN" "$RES_ORG" "$RES_ISP")"
-    fi
-  fi
-}
-
-DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"
-ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_ASN=""; ENV_ORG=""; ENV_REGION_STATUS="unknown"; ENV_ASN_TYPE="unknown"
-SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_ASN=""; SYS_ORG=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"
-
-ACTIVE_OK=0; ACTIVE_IP=""; ACTIVE_CC=""; ACTIVE_COLO=""; ACTIVE_ASN=""; ACTIVE_ORG=""; ACTIVE_REGION_STATUS="unknown"; ACTIVE_ASN_TYPE="unknown"
-ACTIVE_SOURCE="offline"
-ACTIVE_PROXY_URL=""
-EGRESS_STATUS="info"
-API_TRACE_IP=""
-API_TRACE_CC=""
-WEB_API_SPLIT_STATUS="pass"
-WEB_API_SPLIT_CODE="aligned"
-
-if [ "$OFFLINE_MODE" -ne 1 ]; then
-  probe_egress_v4 ""
-  DIRECT_OK=$RES_OK; DIRECT_IP="$RES_IP"; DIRECT_CC="$RES_CC"; DIRECT_COLO="$RES_COLO"; DIRECT_ASN="$RES_ASN"; DIRECT_ORG="$RES_ORG"; DIRECT_REGION_STATUS="$RES_REGION_STATUS"; DIRECT_ASN_TYPE="$RES_ASN_TYPE"
-
-  if [ -n "$ENV_RAW_PRIMARY" ]; then
-    probe_egress_v4 "$ENV_RAW_PRIMARY"
-    ENV_OK=$RES_OK; ENV_IP="$RES_IP"; ENV_CC="$RES_CC"; ENV_COLO="$RES_COLO"; ENV_ASN="$RES_ASN"; ENV_ORG="$RES_ORG"; ENV_REGION_STATUS="$RES_REGION_STATUS"; ENV_ASN_TYPE="$RES_ASN_TYPE"
-  fi
-
-  if [ -n "$SYS_PROXY_URL" ]; then
-    if [ "$SYS_PROXY_URL" = "$ENV_RAW_PRIMARY" ]; then
-      SYS_OK=$ENV_OK; SYS_IP="$ENV_IP"; SYS_CC="$ENV_CC"; SYS_COLO="$ENV_COLO"; SYS_ASN="$ENV_ASN"; SYS_ORG="$ENV_ORG"; SYS_REGION_STATUS="$ENV_REGION_STATUS"; SYS_ASN_TYPE="$ENV_ASN_TYPE"
-    else
-      probe_egress_v4 "$SYS_PROXY_URL"
-      SYS_OK=$RES_OK; SYS_IP="$RES_IP"; SYS_CC="$RES_CC"; SYS_COLO="$RES_COLO"; SYS_ASN="$RES_ASN"; SYS_ORG="$RES_ORG"; SYS_REGION_STATUS="$RES_REGION_STATUS"; SYS_ASN_TYPE="$RES_ASN_TYPE"
-    fi
-  fi
-
-  if [ -n "$ENV_RAW_PRIMARY" ] && [ "$ENV_OK" -eq 1 ]; then
-    ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"
-    ACTIVE_OK=$ENV_OK; ACTIVE_IP="$ENV_IP"; ACTIVE_CC="$ENV_CC"; ACTIVE_COLO="$ENV_COLO"; ACTIVE_ASN="$ENV_ASN"; ACTIVE_ORG="$ENV_ORG"; ACTIVE_REGION_STATUS="$ENV_REGION_STATUS"; ACTIVE_ASN_TYPE="$ENV_ASN_TYPE"
-  elif [ -n "$SYS_PROXY_URL" ] && [ "$SYS_OK" -eq 1 ]; then
-    ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"
-    ACTIVE_OK=$SYS_OK; ACTIVE_IP="$SYS_IP"; ACTIVE_CC="$SYS_CC"; ACTIVE_COLO="$SYS_COLO"; ACTIVE_ASN="$SYS_ASN"; ACTIVE_ORG="$SYS_ORG"; ACTIVE_REGION_STATUS="$SYS_REGION_STATUS"; ACTIVE_ASN_TYPE="$SYS_ASN_TYPE"
-  elif [ -n "$ENV_RAW_PRIMARY" ]; then
-    ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"
-    ACTIVE_OK=$ENV_OK
-  elif [ -n "$SYS_PROXY_URL" ]; then
-    ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"
-    ACTIVE_OK=$SYS_OK
-  else
-    ACTIVE_SOURCE="direct"; ACTIVE_PROXY_URL=""
-    ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"
-  fi
-
-  # Probe api.anthropic.com/cdn-cgi/trace to catch Web vs API split under rule-based proxies
-  if [ "$ACTIVE_OK" -eq 1 ]; then
-    if [ -n "$ACTIVE_PROXY_URL" ]; then
-      api_body="$(curl -fsS --max-time 4 -x "$ACTIVE_PROXY_URL" "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null || true)"
-    else
-      api_body="$(curl -4 --noproxy '*' -fsS --max-time 4 "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null || true)"
-    fi
-    if [ -n "$api_body" ]; then
-      API_TRACE_IP="$(printf '%s\n' "$api_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
-      API_TRACE_CC="$(to_upper "$(printf '%s\n' "$api_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
-      if [ -n "$ACTIVE_CC" ] && [ -n "$API_TRACE_CC" ] && [ "$ACTIVE_CC" != "$API_TRACE_CC" ]; then
-        WEB_API_SPLIT_STATUS="fail"
-        WEB_API_SPLIT_CODE="region_split"
-      elif [ -n "$ACTIVE_IP" ] && [ -n "$API_TRACE_IP" ] && [ "$ACTIVE_IP" != "$API_TRACE_IP" ]; then
-        WEB_API_SPLIT_STATUS="warn"
-        WEB_API_SPLIT_CODE="ip_split"
-      fi
-    fi
-  fi
-
-  if [ "$ACTIVE_OK" -ne 1 ]; then
-    EGRESS_STATUS="warn"
-  elif [ "$ACTIVE_REGION_STATUS" = "unsupported" ] || [ "$WEB_API_SPLIT_STATUS" = "fail" ]; then
-    EGRESS_STATUS="fail"
-  elif [ "$ACTIVE_REGION_STATUS" = "unknown" ] || [ "$ACTIVE_ASN_TYPE" = "datacenter" ] || [ "$ACTIVE_ASN_TYPE" = "vpn" ] || [ "$WEB_API_SPLIT_STATUS" = "warn" ]; then
-    EGRESS_STATUS="warn"
-  else
-    EGRESS_STATUS="pass"
-  fi
-fi
-
-# --- 3. Evaluate Proxy Split ---
-
-PROXY_STATUS="pass"
-PROXY_CODE="direct_or_tun"
-
-if [ "$NO_PROXY_BYPASSED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
-  PROXY_STATUS="fail"
-  PROXY_CODE="no_proxy_bypass"
-elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -ne 1 ]; then
-  if [ "$DIRECT_REGION_STATUS" = "unsupported" ] || { [ -n "$DIRECT_CC" ] && [ -n "$SYS_CC" ] && [ "$DIRECT_CC" != "$SYS_CC" ]; }; then
-    PROXY_STATUS="fail"
-    PROXY_CODE="system_on_env_empty_split"
-  elif [ -n "$DIRECT_IP" ] && [ -n "$SYS_IP" ] && [ "$DIRECT_IP" = "$SYS_IP" ]; then
-    PROXY_STATUS="warn"
-    PROXY_CODE="system_on_env_empty_tun_masked"
-  else
-    PROXY_STATUS="warn"
-    PROXY_CODE="system_on_env_empty_unverified"
-  fi
-elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
-  if [ -n "$ENV_CC" ] && [ -n "$SYS_CC" ] && [ "$ENV_CC" != "$SYS_CC" ]; then
-    PROXY_STATUS="warn"
-    PROXY_CODE="system_env_region_mismatch"
-  else
-    PROXY_STATUS="pass"
-    PROXY_CODE="aligned_both_enabled"
-  fi
-elif [ "$SYS_PROXY_ENABLED" -ne 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
-  if [ "$DIRECT_REGION_STATUS" = "unsupported" ]; then
-    PROXY_STATUS="warn"
-    PROXY_CODE="env_on_system_off_direct_unsupported"
-  else
-    PROXY_STATUS="pass"
-    PROXY_CODE="env_only_clean"
-  fi
-fi
-
-# --- 4. Direct IPv6 Leak Check ---
-
-IPV6_STATUS="info"
-IPV6_CODE="offline"
-IPV6_REACHABLE=0
-IPV6_IP=""
-IPV6_CC=""
-
-if [ "$OFFLINE_MODE" -ne 1 ]; then
-  v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
-  if [ -n "$v6_body" ]; then
-    v6_ip="$(printf '%s\n' "$v6_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
-    case "$v6_ip" in
-      *:*)
-        IPV6_REACHABLE=1
-        IPV6_IP="$v6_ip"
-        IPV6_CC="$(to_upper "$(printf '%s\n' "$v6_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
-        ;;
-    esac
-  fi
-
-  if [ "$IPV6_REACHABLE" -ne 1 ]; then
-    v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://api6.ip.sb/geoip" 2>/dev/null || true)"
-    if [ -n "$v6_body" ]; then
-      v6_ip="$(json_get_path "$v6_body" "ip")"
-      case "$v6_ip" in
-        *:*)
-          IPV6_REACHABLE=1
-          IPV6_IP="$v6_ip"
-          IPV6_CC="$(to_upper "$(json_get_path "$v6_body" "country_code")")"
-          ;;
-      esac
-    fi
-  fi
-
-  if [ "$IPV6_REACHABLE" -ne 1 ]; then
-    v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://cloudflare.com/cdn-cgi/trace" 2>/dev/null || true)"
-    if [ -n "$v6_body" ]; then
-      v6_ip="$(printf '%s\n' "$v6_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
-      case "$v6_ip" in
-        *:*)
-          IPV6_REACHABLE=1
-          IPV6_IP="$v6_ip"
-          IPV6_CC="$(to_upper "$(printf '%s\n' "$v6_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
-          ;;
-      esac
-    fi
-  fi
-
-  if [ "$IPV6_REACHABLE" -ne 1 ]; then
-    v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://api6.ipify.org?format=json" 2>/dev/null || true)"
-    if [ -n "$v6_body" ]; then
-      v6_ip="$(json_get_path "$v6_body" "ip")"
-      case "$v6_ip" in
-        *:*)
-          IPV6_REACHABLE=1
-          IPV6_IP="$v6_ip"
-          IPV6_CC=""
-          ;;
-      esac
-    fi
-  fi
-
-  if [ "$IPV6_REACHABLE" -ne 1 ]; then
-    IPV6_STATUS="pass"
-    IPV6_CODE="ipv6_unreachable"
-  else
-    v6_reg="$(classify_region "$IPV6_CC")"
-    if [ "$v6_reg" = "unsupported" ]; then
-      IPV6_STATUS="fail"
-      IPV6_CODE="ipv6_unsupported_leak"
-    elif [ -n "$ACTIVE_CC" ] && [ -n "$IPV6_CC" ] && [ "$ACTIVE_CC" != "$IPV6_CC" ]; then
-      IPV6_STATUS="warn"
-      IPV6_CODE="ipv6_region_split"
-    else
-      IPV6_STATUS="pass"
-      IPV6_CODE="ipv6_aligned"
-    fi
-  fi
-fi
-
-# --- 5. DNS & Connectivity Check ---
-
-classify_resolved_ip() {
-  local ip="$1"
-  case "$ip" in
-    127.*|"::1") printf 'loopback' ;;
-    0.0.0.0|"::") printf 'unspecified' ;;
-    198.18.*|198.19.*) printf 'fake_ip' ;;
-    10.*|192.168.*|169.254.*) printf 'private' ;;
-    172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) printf 'private' ;;
-    fe80:*|fc*|fd*) printf 'private' ;;
-    *) printf 'public' ;;
-  esac
-}
-
-resolve_host_ips() {
-  local host="$1"
-  if command -v dscacheutil >/dev/null 2>&1; then
-    dscacheutil -q host -a name "$host" 2>/dev/null | awk '/^(ip_address|ipv6_address):/ {print $2}'
-  elif command -v getent >/dev/null 2>&1; then
-    getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u
-  elif command -v nslookup >/dev/null 2>&1; then
-    nslookup "$host" 2>/dev/null | awk '/^Address: / && NR>2 {print $2}'
-  fi
-}
-
-DNS_STATUS="info"
-DNS_HAS_HIJACK=0
-DNS_HAS_FAKE_IP=0
-DNS_HAS_TLS_ERR=0
-DNS_UNREACHABLE_HOSTS=""
-DNS_MAX_RTT=0
-CLAUDE_AI_SUMMARY=""
-API_ANTHROPIC_SUMMARY=""
-
-probe_endpoint() {
-  local host="$1"
-  local short_name="$2"
-  local ips
-  ips="$(resolve_host_ips "$host" || true)"
-  local hijack=0
-  local fake=0
-  for ip in $ips; do
-    local cls
-    cls="$(classify_resolved_ip "$ip")"
-    if [ "$cls" = "loopback" ] || [ "$cls" = "unspecified" ] || [ "$cls" = "private" ]; then
-      hijack=1
-    elif [ "$cls" = "fake_ip" ]; then
-      fake=1
-    fi
-  done
-
-  [ "$hijack" -eq 1 ] && DNS_HAS_HIJACK=1
-  [ "$fake" -eq 1 ] && DNS_HAS_FAKE_IP=1
-
-  local curl_out=""
-  local curl_rc=0
-  if [ -n "$ACTIVE_PROXY_URL" ]; then
-    curl_out="$(curl -sS -I --max-time "$TIMEOUT_SEC" -x "$ACTIVE_PROXY_URL" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
-  else
-    curl_out="$(curl -sS -I --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
-  fi
-
-  local code="000"
-  local rtt_ms="0"
-  if [ "$curl_rc" -eq 0 ]; then
-    code="$(printf '%s' "$curl_out" | awk '{print $1}')"
-    rtt_ms="$(printf '%s' "$curl_out" | awk '{printf "%d", $2 * 1000}')"
-    if [ "$code" = "405" ]; then
-      if [ -n "$ACTIVE_PROXY_URL" ]; then
-        curl_out="$(curl -sS --max-time "$TIMEOUT_SEC" -x "$ACTIVE_PROXY_URL" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
-      else
-        curl_out="$(curl -sS --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
-      fi
-      if [ "$curl_rc" -eq 0 ]; then
-        code="$(printf '%s' "$curl_out" | awk '{print $1}')"
-        rtt_ms="$(printf '%s' "$curl_out" | awk '{printf "%d", $2 * 1000}')"
-      fi
-    fi
-  fi
-
-  local ep_summary=""
-  if [ "$hijack" -eq 1 ]; then
-    ep_summary="${short_name}:hijack"
-  elif [ "$curl_rc" -eq 35 ] || [ "$curl_rc" -eq 51 ] || [ "$curl_rc" -eq 60 ] || [ "$curl_rc" -eq 77 ]; then
-    DNS_HAS_TLS_ERR=1
-    ep_summary="${short_name}:tls_err"
-  elif [ "$curl_rc" -ne 0 ] || [ "$code" = "000" ] || [ "$code" = "451" ]; then
-    DNS_UNREACHABLE_HOSTS="${DNS_UNREACHABLE_HOSTS:+$DNS_UNREACHABLE_HOSTS, }${host}"
-    ep_summary="${short_name}:err"
-  else
-    ep_summary="${short_name}:${rtt_ms}ms"
-    if [ "$rtt_ms" -gt "$DNS_MAX_RTT" ]; then
-      DNS_MAX_RTT="$rtt_ms"
-    fi
-  fi
-
-  if [ "$short_name" = "claude.ai" ]; then
-    CLAUDE_AI_SUMMARY="$ep_summary"
-  else
-    API_ANTHROPIC_SUMMARY="$ep_summary"
-  fi
-}
-
-if [ "$OFFLINE_MODE" -ne 1 ]; then
-  probe_endpoint "claude.ai" "claude.ai"
-  probe_endpoint "api.anthropic.com" "api"
-
-  if [ "$DNS_HAS_HIJACK" -eq 1 ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ]; then
-    DNS_STATUS="fail"
-  elif [ "$DNS_MAX_RTT" -gt 2000 ]; then
-    DNS_STATUS="warn"
-  else
-    DNS_STATUS="pass"
-  fi
-
-  if [ "$ACTIVE_SOURCE" = "direct" ] && [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
-    ACTIVE_SOURCE="tun_proxy"
-  fi
-fi
-
-# --- 6. Environment Consistency & Safe ~/.claude/settings.json Check ---
-
-LOCAL_TZ=""
-if [ -n "${TZ:-}" ]; then
-  LOCAL_TZ="$TZ"
-elif [ -L /etc/localtime ]; then
-  LOCAL_TZ="$(readlink /etc/localtime 2>/dev/null | sed -E 's#^.*/zoneinfo/##' || true)"
-elif command -v timedatectl >/dev/null 2>&1; then
-  LOCAL_TZ="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
-fi
-[ -z "$LOCAL_TZ" ] && LOCAL_TZ="$(date +%Z 2>/dev/null || echo unknown)"
-
-LOCAL_LOCALE="${LC_ALL:-${LANG:-en-US}}"
-LOCAL_LOCALE="$(printf '%s' "$LOCAL_LOCALE" | sed -E 's/\..*$//; s/_/-/g')"
-[ -z "$LOCAL_LOCALE" ] && LOCAL_LOCALE="unknown"
-
-infer_country_from_tz() {
-  case "$1" in
-    Asia/Shanghai|Asia/Chongqing|Asia/Urumqi|CST) printf 'CN' ;;
-    Asia/Hong_Kong|HKT) printf 'HK' ;;
-    Asia/Macau) printf 'MO' ;;
-    Asia/Tokyo|JST) printf 'JP' ;;
-    Asia/Singapore) printf 'SG' ;;
-    Asia/Seoul|KST) printf 'KR' ;;
-    Asia/Taipei) printf 'TW' ;;
-    Europe/London) printf 'GB' ;;
-    Europe/Berlin) printf 'DE' ;;
-    Europe/Paris) printf 'FR' ;;
-    Europe/Amsterdam) printf 'NL' ;;
-    Australia/Sydney|Australia/Melbourne) printf 'AU' ;;
-    America/Toronto|America/Vancouver) printf 'CA' ;;
-    America/*|EST|EDT|PST|PDT|CST6CDT) printf 'US' ;;
-    *) printf '' ;;
-  esac
-}
-
-TZ_COUNTRY="$(infer_country_from_tz "$LOCAL_TZ")"
-TZ_MISMATCH=0
-if [ -n "$TZ_COUNTRY" ] && [ -n "$ACTIVE_CC" ] && [ "$TZ_COUNTRY" != "$ACTIVE_CC" ]; then
-  TZ_MISMATCH=1
-fi
-
-classify_base_url() {
-  local u="$1"
-  if [ -z "$u" ]; then
-    printf ''
-    return
-  fi
-  local host
-  host="$(printf '%s' "$u" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^\[([^]]+)\].*#\1#; s#[:/?#].*$##' | tr '[:upper:]' '[:lower:]')"
-  case "$host" in
-    api.anthropic.com) printf 'official' ;;
-    127.0.0.1|localhost|::1|0.0.0.0) printf 'local_gateway' ;;
-    *) printf 'remote_gateway' ;;
-  esac
-}
-
-ENV_BASE_URL="$(redact_base_url "${ANTHROPIC_BASE_URL:-}")"
-SETTINGS_BASE_URL=""
-SETTINGS_PROXY=""
-SETTINGS_NO_PROXY=""
-SETTINGS_PATH="${HOME}/.claude/settings.json"
-
-# Allowlist-only read of non-secret network fields from ~/.claude/settings.json
-if [ -f "$SETTINGS_PATH" ]; then
-  SETTINGS_RAW="$(cat "$SETTINGS_PATH" 2>/dev/null || true)"
-  if [ -n "$SETTINGS_RAW" ]; then
-    RAW_S_BASE="$(json_get_path "$SETTINGS_RAW" "env.ANTHROPIC_BASE_URL")"
-    [ -n "$RAW_S_BASE" ] && SETTINGS_BASE_URL="$(redact_base_url "$RAW_S_BASE")"
-
-    RAW_S_PROXY="$(json_get_path "$SETTINGS_RAW" "env.HTTPS_PROXY")"
-    [ -z "$RAW_S_PROXY" ] && RAW_S_PROXY="$(json_get_path "$SETTINGS_RAW" "env.https_proxy")"
-    [ -z "$RAW_S_PROXY" ] && RAW_S_PROXY="$(json_get_path "$SETTINGS_RAW" "env.HTTP_PROXY")"
-    [ -z "$RAW_S_PROXY" ] && RAW_S_PROXY="$(json_get_path "$SETTINGS_RAW" "env.http_proxy")"
-    [ -z "$RAW_S_PROXY" ] && RAW_S_PROXY="$(json_get_path "$SETTINGS_RAW" "env.ALL_PROXY")"
-    [ -z "$RAW_S_PROXY" ] && RAW_S_PROXY="$(json_get_path "$SETTINGS_RAW" "env.all_proxy")"
-    [ -n "$RAW_S_PROXY" ] && SETTINGS_PROXY="$(redact_proxy_url "$RAW_S_PROXY")"
-
-    SETTINGS_NO_PROXY="$(json_get_path "$SETTINGS_RAW" "env.NO_PROXY")"
-    [ -z "$SETTINGS_NO_PROXY" ] && SETTINGS_NO_PROXY="$(json_get_path "$SETTINGS_RAW" "env.no_proxy")"
-  fi
-fi
-
-SETTINGS_NO_PROXY_BYPASS=0
-if [ -n "$SETTINGS_NO_PROXY" ]; then
-  saved_bypass="$NO_PROXY_BYPASSED"
-  saved_matched="$NO_PROXY_MATCHED"
-  check_no_proxy_risk "$SETTINGS_NO_PROXY"
-  SETTINGS_NO_PROXY_BYPASS=$NO_PROXY_BYPASSED
-  NO_PROXY_BYPASSED="$saved_bypass"
-  NO_PROXY_MATCHED="$saved_matched"
-fi
-
-SETTINGS_PROXY_CONFLICT=0
-if [ -n "$SETTINGS_PROXY" ] && [ -n "$ENV_PRIMARY_SAFE" ] && [ "$SETTINGS_PROXY" != "$ENV_PRIMARY_SAFE" ]; then
-  SETTINGS_PROXY_CONFLICT=1
-fi
-
-ACTIVE_BASE_URL="${SETTINGS_BASE_URL:-$ENV_BASE_URL}"
-BASE_URL_SOURCE=""
-if [ -n "$SETTINGS_BASE_URL" ]; then
-  BASE_URL_SOURCE="~/.claude/settings.json"
-elif [ -n "$ENV_BASE_URL" ]; then
-  BASE_URL_SOURCE="env"
-fi
-BASE_URL_KIND="$(classify_base_url "$ACTIVE_BASE_URL")"
-
-ENV_STATUS="pass"
-if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
-  ENV_STATUS="warn"
-elif [ "$TZ_MISMATCH" -eq 1 ] || { [ -n "$BASE_URL_KIND" ] && [ "$BASE_URL_KIND" != "official" ]; }; then
-  ENV_STATUS="info"
-fi
-
-# --- 7. Scoring & Findings Accumulation ---
-
-SCORE=100
-HAS_FAIL=0
-HAS_WARN_OR_FAIL=0
-FINDINGS_RAW=""
-
 US_SEP="$(printf '\037')"
 
-add_finding() {
-  local id="$1"
-  local sev="$2"
-  local pts="$3"
-  local title="$4"
-  local detail="$5"
-  local fix="$6"
-  if [ "$pts" -gt 0 ]; then
-    SCORE=$((SCORE - pts))
-  fi
-  [ "$sev" = "fail" ] && HAS_FAIL=1
-  if [ "$sev" = "warn" ] || [ "$sev" = "fail" ]; then
-    HAS_WARN_OR_FAIL=1
-  fi
-  FINDINGS_RAW="${FINDINGS_RAW}${id}${US_SEP}${sev}${US_SEP}${pts}${US_SEP}${title}${US_SEP}${detail}${US_SEP}${fix}
-"
-}
-
-if [ "$OFFLINE_MODE" -ne 1 ]; then
-  if [ "$ACTIVE_OK" -ne 1 ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "egress_probe_failed" "warn" 25 \
-        "Could not determine public egress IP" \
-        "All public IP lookup providers failed or timed out. Verify proxy reachability or raise --timeout." \
-        "--timeout 8000"
-    else
-      add_finding "egress_probe_failed" "warn" 25 \
-        "无法探测当前出口 IP" \
-        "所有公网 IP 查询源均超时或失败，请检查代理端口是否存活或放宽 --timeout。" \
-        "--timeout 8000"
-    fi
-  else
-    if [ "$ACTIVE_REGION_STATUS" = "unsupported" ]; then
-      if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_unsupported_region" "fail" 45 \
-          "Egress country is unsupported by Anthropic" \
-          "Active egress is in ${ACTIVE_CC:-unknown}, which triggers region blocks or account bans." \
-          "Switch your proxy node to a supported country (e.g., US, JP, SG, GB)."
-      else
-        add_finding "egress_unsupported_region" "fail" 45 \
-          "出口地区不在 Anthropic 支持列表内" \
-          "当前主出口地区为 ${ACTIVE_CC:-未知}，直接访问会触发风控拦截或封号。" \
-          "请将代理切换至 US / JP / SG / GB 等受支持地区节点。"
-      fi
-    elif [ "$ACTIVE_REGION_STATUS" = "unknown" ]; then
-      if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_unknown_region" "warn" 10 \
-          "Egress country could not be verified" \
-          "Reported country code \"${ACTIVE_CC:-unknown}\". Confirm node exit location manually." ""
-      else
-        add_finding "egress_unknown_region" "warn" 10 \
-          "出口地区未能明确识别" \
-          "探测到的地区代码为 ${ACTIVE_CC:-未知}，请核实节点实际落地位置。" ""
-      fi
-    fi
-
-    if [ "$ACTIVE_ASN_TYPE" = "datacenter" ]; then
-      if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_datacenter_asn" "warn" 20 \
-          "Exit IP belongs to a Datacenter / VPS ASN" \
-          "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs." ""
-      else
-        add_finding "egress_datacenter_asn" "warn" 20 \
-          "当前出口为常见机房 / VPS ASN" \
-          "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
-      fi
-    elif [ "$ACTIVE_ASN_TYPE" = "vpn" ]; then
-      if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_vpn_asn" "warn" 20 \
-          "Exit IP belongs to a commercial VPN ASN" \
-          "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared public VPN exits face higher abuse/risk scoring." ""
-      else
-        add_finding "egress_vpn_asn" "warn" 20 \
-          "当前出口为商业 VPN 公共出口" \
-          "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。公共 VPN 出口并发混杂度高，更容易遇到风控校验。" ""
-      fi
-    elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
-      if [ "$LANG_MODE" = "en" ]; then
-        if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
-          add_finding "egress_unknown_asn" "info" 0 \
-            "Egress ASN not yet in built-in list" \
-            "Reported owner: ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}. Not matched as residential or datacenter; verify your line type manually." ""
-        else
-          add_finding "egress_unknown_asn" "info" 0 \
-            "Egress ASN not yet in built-in list" \
-            "IP provider did not return ASN or org metadata." ""
-        fi
-      else
-        if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
-          add_finding "egress_unknown_asn" "info" 0 \
-            "出口 ASN 暂未收录于内置规则库" \
-            "探测归属为 ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}，暂无法自动判定住宅或机房性质，请结合线路来源自行确认。" ""
-        else
-          add_finding "egress_unknown_asn" "info" 0 \
-            "出口 ASN 暂未收录于内置规则库" \
-            "当前查询源未返回 ASN 与组织信息，请结合实际线路自行确认。" ""
-        fi
-      fi
-    fi
-  fi
-
-  if [ "$WEB_API_SPLIT_CODE" = "region_split" ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "anthropic_web_api_region_split" "fail" 25 \
-        "claude.ai and api.anthropic.com exit in different countries" \
-        "claude.ai exits in ${ACTIVE_CC:-?} while api.anthropic.com exits in ${API_TRACE_CC:-?}. Often caused by rules matching claude.ai but missing anthropic.com." \
-        "Route both claude.ai and anthropic.com to the same proxy group/region."
-    else
-      add_finding "anthropic_web_api_region_split" "fail" 25 \
-        "claude.ai 与 api.anthropic.com 出口地区分裂" \
-        "网页端出口在 ${ACTIVE_CC:-?}，但 API 接口出口在 ${API_TRACE_CC:-?}；常见于分流规则只配了 claude.ai 而漏了 api.anthropic.com。" \
-        "请将 DOMAIN-SUFFIX,anthropic.com 与 DOMAIN-SUFFIX,claude.ai 统一指向同一地区策略组。"
-    fi
-  elif [ "$WEB_API_SPLIT_CODE" = "ip_split" ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "anthropic_web_api_ip_split" "warn" 10 \
-        "claude.ai and api.anthropic.com use different exit IPs" \
-        "Both resolve to the same country but hit different exit IPs; verify both domains share one proxy node." ""
-    else
-      add_finding "anthropic_web_api_ip_split" "warn" 10 \
-        "claude.ai 与 api.anthropic.com 出口 IP 不一致" \
-        "网页端与 API 接口虽然同国但落在了不同出口 IP，建议检查分流策略是否指向同一节点。" ""
-    fi
-  fi
-
-  if [ "$IPV6_CODE" = "ipv6_unsupported_leak" ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "ipv6_unsupported_leak" "fail" 30 \
-        "Direct IPv6 leak into unsupported region" \
-        "Direct IPv6 resolves from ${IPV6_CC:-unsupported region} while your proxy only covers IPv4." \
-        "Disable IPv6 on the active interface or route IPv6 through your proxy/TUN."
-    else
-      add_finding "ipv6_unsupported_leak" "fail" 30 \
-        "检测到 IPv6 裸连泄露（高危）" \
-        "直连 IPv6 出口落在 ${IPV6_CC:-不受支持地区}，而代理仅接管了 IPv4；双栈请求可能直接暴露真实地区。" \
-        "macOS 排查命令: networksetup -setv6off \"Wi-Fi\"  (或在代理中开启 IPv6 接管)"
-    fi
-  elif [ "$IPV6_CODE" = "ipv6_region_split" ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "ipv6_region_split" "warn" 15 \
-        "IPv4 and IPv6 egress countries differ" \
-        "IPv4 exits in ${ACTIVE_CC:-?} while direct IPv6 exits in ${IPV6_CC:-?}." \
-        "Disable local IPv6 or ensure IPv6 uses the same exit region as IPv4."
-    else
-      add_finding "ipv6_region_split" "warn" 15 \
-        "IPv4 与 IPv6 出口地区不一致" \
-        "IPv4 出口在 ${ACTIVE_CC:-?}，但直连 IPv6 出口在 ${IPV6_CC:-?}，双栈切换易触发会话异常。" \
-        "建议关闭系统 IPv6 或确保代理同时接管 IPv6 流量。"
-    fi
-  fi
-fi
-
-case "$PROXY_CODE" in
-  no_proxy_bypass)
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "no_proxy_bypass" "fail" 25 \
-        "NO_PROXY bypasses Anthropic domains" \
-        "Matched pattern(s): ${NO_PROXY_MATCHED}. Terminal tools will bypass your proxy." \
-        "Remove * and anthropic.com / claude.ai from NO_PROXY."
-    else
-      add_finding "no_proxy_bypass" "fail" 25 \
-        "NO_PROXY 规则绕过了 Anthropic 域名" \
-        "命中规则: ${NO_PROXY_MATCHED}。这会导致 Claude Code 终端无视代理直接裸连。" \
-        "请从 NO_PROXY 中移除 * 或 anthropic.com / claude.ai。"
-    fi
-    ;;
-  system_on_env_empty_split)
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_split_system_vs_terminal" "fail" 25 \
-        "Proxy split: Browser proxied, terminal direct" \
-        "System proxy is ON (${SYS_CC:-?}) while terminal proxy env is empty (direct ${DIRECT_CC:-?}). Claude Web works, but Claude Code leaks direct." \
-        "export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>"
-    else
-      add_finding "proxy_split_system_vs_terminal" "fail" 25 \
-        "浏览器走了代理，但终端直连（分流分裂）" \
-        "系统代理已开启（出口 ${SYS_CC:-?}），但终端未设置 HTTP(S)_PROXY（直连出口 ${DIRECT_CC:-?}）。Claude 网页版正常，Claude Code 会直接裸连封号。" \
-        "export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>"
-    fi
-    ;;
-  system_on_env_empty_tun_masked|system_on_env_empty_unverified)
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_env_missing_tun_masked" "warn" 10 \
-        "System proxy ON, terminal env vars unset" \
-        "Direct IP matches system proxy (likely masked by TUN mode) or unverified offline. Disabling TUN would expose Claude Code." \
-        "Also export HTTPS_PROXY / ALL_PROXY in your shell profile as a safeguard."
-    else
-      add_finding "proxy_env_missing_tun_masked" "warn" 10 \
-        "系统代理已开但终端环境变量为空" \
-        "当前直连与系统代理同出口（可能开启了 TUN 模式）或离线未联网核对。若关闭 TUN，Claude Code 将直接裸连。" \
-        "建议同时在 ~/.zshrc 配置 HTTPS_PROXY / ALL_PROXY，或确保 TUN 始终开启。"
-    fi
-    ;;
-  system_env_region_mismatch)
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_system_env_mismatch" "warn" 10 \
-        "System proxy and terminal proxy exit in different countries" \
-        "System proxy exits in ${SYS_CC:-?}, terminal env exits in ${ENV_CC:-?}." \
-        "Point both OS system proxy and terminal env vars to the same local proxy port."
-    else
-      add_finding "proxy_system_env_mismatch" "warn" 10 \
-        "系统代理与终端代理出口地区不一致" \
-        "系统代理出口为 ${SYS_CC:-?}，终端环境变量出口为 ${ENV_CC:-?}，网页与 Claude Code 同号双地登录易触发风控。" \
-        "请统一浏览器系统代理与终端环境变量指向同一本地代理端口。"
-    fi
-    ;;
-  env_on_system_off_direct_unsupported)
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_env_only_browser_risk" "warn" 10 \
-        "Terminal proxy ON, OS system proxy OFF" \
-        "Direct IPv4 is in ${DIRECT_CC:-?} (unsupported). Claude Web/Desktop may leak unless TUN or browser extension is active." \
-        "Enable OS system proxy or TUN mode before opening Claude Web or Desktop."
-    else
-      add_finding "proxy_env_only_browser_risk" "warn" 10 \
-        "仅终端设置了代理，系统代理未开启" \
-        "裸连出口为 ${DIRECT_CC:-?}（非支持区）。若未开启 TUN 或浏览器插件代理，网页端与桌面端会裸连。" \
-        "使用网页端或桌面端前，请确认系统代理或 TUN 模式已开启。"
-    fi
-    ;;
-esac
-
-if [ "$OFFLINE_MODE" -ne 1 ]; then
-  if [ "$DNS_HAS_HIJACK" -eq 1 ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "dns_hijack" "fail" 25 \
-        "Anthropic DNS resolves to loopback or private IP" \
-        "claude.ai or api.anthropic.com resolved to a local/private address (possible hosts override or DNS hijack)." \
-        "grep -E \"claude|anthropic\" /etc/hosts"
-    else
-      add_finding "dns_hijack" "fail" 25 \
-        "Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）" \
-        "claude.ai 或 api.anthropic.com 被解析到了本地回环/私网地址，请检查本机 hosts 或 DNS 设置。" \
-        "检查命令: grep -E \"claude|anthropic\" /etc/hosts"
-    fi
-  elif [ "$DNS_HAS_TLS_ERR" -eq 1 ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "tls_verification_failed" "fail" 25 \
-        "TLS certificate verification failed" \
-        "TLS validation failed when connecting to Anthropic endpoints (possible MITM or broken proxy CA)." ""
-    else
-      add_finding "tls_verification_failed" "fail" 25 \
-        "HTTPS 证书校验失败" \
-        "连接 Anthropic 时 TLS 证书不可信，可能存在中间人拦截、代理证书问题或链路劫持。" ""
-    fi
-  elif [ -n "$DNS_UNREACHABLE_HOSTS" ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "endpoint_unreachable" "fail" 20 \
-        "Anthropic endpoint unreachable" \
-        "Failed to reach: ${DNS_UNREACHABLE_HOSTS} (timeout, reset, or HTTP 451)." \
-        "Verify your active proxy node can reach https://claude.ai and https://api.anthropic.com."
-    else
-      add_finding "endpoint_unreachable" "fail" 20 \
-        "Anthropic 核心域名不可达" \
-        "无法建立安全连接: ${DNS_UNREACHABLE_HOSTS}（可能超时、被重置或返回 451）。" \
-        "请确认当前代理节点可正常访问 https://claude.ai 与 https://api.anthropic.com。"
-    fi
-  elif [ "$DNS_MAX_RTT" -gt 2000 ]; then
-    if [ "$LANG_MODE" = "en" ]; then
-      add_finding "endpoint_high_latency" "warn" 5 \
-        "High round-trip latency to Anthropic" \
-        "Peak RTT was ${DNS_MAX_RTT} ms, which may slow down streaming responses." ""
-    else
-      add_finding "endpoint_high_latency" "warn" 5 \
-        "Anthropic 接口往返延迟偏高" \
-        "探测最高往返耗时 ${DNS_MAX_RTT} ms，日常对话或 Claude Code 流式输出可能卡顿。" ""
-    fi
-  fi
-fi
-
-if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ]; then
+# Reusable 74-column CJK-accurate Unicode box renderer (reads US_SEP-delimited instructions from stdin)
+render_box_stream() {
+  local b_pass="正常" b_warn="注意" b_fail="高危" b_info="提示"
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
-      "NO_PROXY in ~/.claude/settings.json bypasses Anthropic" \
-      "env.NO_PROXY inside Claude Code settings will force direct connections." \
-      "Remove Anthropic/wildcard entries from env.NO_PROXY in ~/.claude/settings.json."
-  else
-    add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
-      "~/.claude/settings.json 中的 NO_PROXY 绕过了 Anthropic" \
-      "Claude Code 配置文件内的 env.NO_PROXY 会覆盖直连策略导致裸连。" \
-      "请检查 ~/.claude/settings.json 中的 env.NO_PROXY 字段（无需改任何密钥）。"
+    b_pass="PASS"; b_warn="WARN"; b_fail="FAIL"; b_info="INFO"
   fi
-fi
-
-if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
-  if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_settings_proxy_conflict" "warn" 5 \
-      "~/.claude/settings.json proxy differs from shell proxy" \
-      "settings.json sets ${SETTINGS_PROXY}, which differs from your active shell proxy." ""
-  else
-    add_finding "claude_settings_proxy_conflict" "warn" 5 \
-      "~/.claude/settings.json 代理配置与终端不一致" \
-      "settings.json 指定了 ${SETTINGS_PROXY}，与当前终端代理不一致。" ""
-  fi
-fi
-
-if [ "$BASE_URL_KIND" = "local_gateway" ]; then
-  if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_local_gateway" "info" 0 \
-      "Local loopback gateway configured (ANTHROPIC_BASE_URL)" \
-      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch/local routers); upstream may still use official API depending on that service's proxy." ""
-  else
-    add_finding "claude_local_gateway" "info" 0 \
-      "检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)" \
-      "当前指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}，常见于 cc-switch 等工具），上游仍可能走官方接口，实际出口取决于该服务自身代理配置。" ""
-  fi
-elif [ "$BASE_URL_KIND" = "remote_gateway" ]; then
-  if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_custom_base_url" "info" 0 \
-      "Remote custom gateway configured (ANTHROPIC_BASE_URL)" \
-      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}). Claude Code routes via that remote endpoint rather than your local egress." ""
-  else
-    add_finding "claude_custom_base_url" "info" 0 \
-      "检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)" \
-      "当前指向 ${ACTIVE_BASE_URL}（来自 ${BASE_URL_SOURCE}），Claude Code 请求将经由该远端中转，本机出口检测对远端上游不直接生效。" ""
-  fi
-fi
-
-if [ "$TZ_MISMATCH" -eq 1 ]; then
-  if [ "$LANG_MODE" = "en" ]; then
-    add_finding "timezone_mismatch_harmless" "info" 0 \
-      "Local timezone differs from egress region (Harmless)" \
-      "Local TZ is ${LOCAL_TZ}, exit is ${ACTIVE_CC}. No need to change OS time or \"warm up\" accounts." ""
-  else
-    add_finding "timezone_mismatch_harmless" "info" 0 \
-      "本地时区与出口地区不同（无需处理）" \
-      "本机时区 ${LOCAL_TZ}，出口 ${ACTIVE_CC}。这不会导致封号，不需要修改系统时间或“养号”。" ""
-  fi
-fi
-
-[ "$SCORE" -lt 0 ] && SCORE=0
-[ "$SCORE" -gt 100 ] && SCORE=100
-
-GRADE="low_risk"
-if [ "$SCORE" -lt 60 ]; then
-  GRADE="high_risk"
-elif [ "$SCORE" -lt 85 ]; then
-  GRADE="medium_risk"
-fi
-
-ACTIVE_IP_OUT="$(mask_ip_addr "$ACTIVE_IP")"
-DIRECT_IP_OUT="$(mask_ip_addr "$DIRECT_IP")"
-IPV6_IP_OUT="$(mask_ip_addr "$IPV6_IP")"
-
-# --- 8. JSON Output Mode ---
-
-if [ "$JSON_MODE" -eq 1 ]; then
-  TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
-  printf '{\n'
-  printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
-  printf '  "timestamp": "%s",\n' "$(json_escape "$TIMESTAMP")"
-  printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
-  printf '  "runtime": "bash",\n'
-  printf '  "offline": %s,\n' "$([ "$OFFLINE_MODE" -eq 1 ] && echo true || echo false)"
-  printf '  "masked": %s,\n' "$([ "$MASK_IP_MODE" -eq 1 ] && echo true || echo false)"
-  printf '  "score": %d,\n' "$SCORE"
-  printf '  "grade": "%s",\n' "$GRADE"
-  printf '  "checks": {\n'
-  printf '    "egress": {\n'
-  printf '      "offline": %s,\n' "$([ "$OFFLINE_MODE" -eq 1 ] && echo true || echo false)"
-  printf '      "activeSource": "%s",\n' "$(json_escape "$ACTIVE_SOURCE")"
-  printf '      "status": "%s",\n' "$EGRESS_STATUS"
-  printf '      "active": { "ok": %s, "ip": "%s", "countryCode": "%s", "asn": "%s", "org": "%s", "regionStatus": "%s", "asnType": "%s" },\n' \
-    "$([ "$ACTIVE_OK" -eq 1 ] && echo true || echo false)" \
-    "$(json_escape "$ACTIVE_IP_OUT")" "$(json_escape "$ACTIVE_CC")" "$(json_escape "$ACTIVE_ASN")" \
-    "$(json_escape "$ACTIVE_ORG")" "$ACTIVE_REGION_STATUS" "$ACTIVE_ASN_TYPE"
-  printf '      "direct": { "ok": %s, "ip": "%s", "countryCode": "%s", "regionStatus": "%s" }\n' \
-    "$([ "$DIRECT_OK" -eq 1 ] && echo true || echo false)" \
-    "$(json_escape "$DIRECT_IP_OUT")" "$(json_escape "$DIRECT_CC")" "$DIRECT_REGION_STATUS"
-  printf '    },\n'
-  printf '    "ipv6": { "reachable": %s, "ip": "%s", "countryCode": "%s", "status": "%s", "code": "%s" },\n' \
-    "$([ "$IPV6_REACHABLE" -eq 1 ] && echo true || echo false)" \
-    "$(json_escape "$IPV6_IP_OUT")" "$(json_escape "$IPV6_CC")" "$IPV6_STATUS" "$IPV6_CODE"
-  printf '    "proxy": {\n'
-  printf '      "status": "%s", "code": "%s",\n' "$PROXY_STATUS" "$PROXY_CODE"
-  printf '      "system": { "enabled": %s, "url": "%s", "pacEnabled": %s },\n' \
-    "$([ "$SYS_PROXY_ENABLED" -eq 1 ] && echo true || echo false)" "$(json_escape "$SYS_URL_SAFE")" "$([ "$SYS_PROXY_PAC" -eq 1 ] && echo true || echo false)"
-  printf '      "env": { "enabled": %s, "primary": "%s" }\n' \
-    "$([ "$ENV_PROXY_ENABLED" -eq 1 ] && echo true || echo false)" "$(json_escape "$ENV_PRIMARY_SAFE")"
-  printf '    },\n'
-  printf '    "dns": { "status": "%s", "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d },\n' \
-    "$DNS_STATUS" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT"
-  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "status": "%s" }\n' \
-    "$(json_escape "$LOCAL_TZ")" "$(json_escape "$LOCAL_LOCALE")" "$([ "$TZ_MISMATCH" -eq 1 ] && echo true || echo false)" "$ENV_STATUS"
-  printf '  },\n'
-  printf '  "findings": ['
-  first_f=1
-  OLD_IFS="$IFS"
-  IFS='
-'
-  for row in $FINDINGS_RAW; do
-    [ -z "$row" ] && continue
-    fid="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $1}')"
-    fsev="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $2}')"
-    fpts="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $3}')"
-    ftitle="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $4}')"
-    if [ "$first_f" -eq 1 ]; then
-      printf '\n'
-      first_f=0
-    else
-      printf ',\n'
-    fi
-    printf '    { "id": "%s", "severity": "%s", "deduction": %s, "title": "%s" }' \
-      "$(json_escape "$fid")" "$(json_escape "$fsev")" "$fpts" "$(json_escape "$ftitle")"
-  done
-  IFS="$OLD_IFS"
-  if [ "$first_f" -eq 0 ]; then
-    printf '\n  '
-  fi
-  printf ']\n}\n'
-
-  if [ "$STRICT_MODE" -eq 1 ] && { [ "$GRADE" = "high_risk" ] || [ "$HAS_FAIL" -eq 1 ]; }; then
-    exit 1
-  fi
-  exit 0
-fi
-
-# --- 9. 74-Column CJK-Accurate Terminal Report Renderer (LC_ALL=C awk) ---
-
-if [ "$LANG_MODE" = "en" ]; then
-  T_TITLE="Claude Environment & Network Check"
-  T_SUBTITLE="Read-only local check · Zero credentials or history accessed"
-  T_SCORE_LABEL="Health Score"
-  case "$GRADE" in
-    low_risk) T_GRADE="Low Risk (Clean)" ;;
-    medium_risk) T_GRADE="Medium Risk (Review)" ;;
-    *) T_GRADE="High Risk (Action Needed)" ;;
-  esac
-  case "$ACTIVE_ASN_TYPE" in
-    residential) T_ASN="Residential ISP" ;;
-    datacenter) T_ASN="Datacenter / VPS" ;;
-    vpn) T_ASN="Commercial VPN" ;;
-    *) T_ASN="Unknown ASN" ;;
-  esac
-  case "$ACTIVE_SOURCE" in
-    env_proxy) T_SRC="Env Proxy" ;;
-    system_proxy) T_SRC="System Proxy" ;;
-    tun_proxy) T_SRC="TUN Proxy" ;;
-    direct) T_SRC="Direct" ;;
-    *) T_SRC="Offline" ;;
-  esac
-  T_SEC_CHECKS="Check Breakdown"
-  T_SEC_FINDINGS="Findings & Fixes"
-  T_SEC_MYTH="Reality Check"
-  T_ANTI_MYTH="OS timezone/locale differences are normal and do NOT require changing your system clock or \"warming up\" an account for 2-3 days. Focus on avoiding unsupported direct traffic, proxy splits, and IPv6 leaks."
-  T_FOOTER="100% read-only · IP masked by default · --zh | --show-ip | --json"
-  L_EGRESS="Egress IP & ASN"
-  L_IPV6="IPv6 Leak Guard"
-  L_PROXY="Proxy Split Check"
-  L_DNS="DNS & Connectivity"
-  L_ENV="Env Consistency"
-  L_ACTIVE="Active Exit"
-  L_PROXY_MODE="Proxy State"
-  L_TUN_ACTIVE="TUN transparent proxy"
-  L_OFFLINE="Offline local checks only"
-  L_ON="ON"; L_OFF="OFF"
-  L_UNREACH="Unreachable (Safe)"
-  B_PASS="PASS"; B_WARN="WARN"; B_FAIL="FAIL"; B_INFO="INFO"
-else
-  T_TITLE="Claude 环境与网络健康体检"
-  T_SUBTITLE="仅本地只读检测 · 不读写凭证与历史记录"
-  T_SCORE_LABEL="健康评分"
-  case "$GRADE" in
-    low_risk) T_GRADE="低风险（环境健康）" ;;
-    medium_risk) T_GRADE="中风险（建议排查）" ;;
-    *) T_GRADE="高风险（存在封号雷区）" ;;
-  esac
-  case "$ACTIVE_ASN_TYPE" in
-    residential) T_ASN="住宅/消费级宽带" ;;
-    datacenter) T_ASN="机房/VPS 节点" ;;
-    vpn) T_ASN="商业 VPN 节点" ;;
-    *) T_ASN="未知网络归属" ;;
-  esac
-  case "$ACTIVE_SOURCE" in
-    env_proxy) T_SRC="环境变量代理" ;;
-    system_proxy) T_SRC="系统代理" ;;
-    tun_proxy) T_SRC="TUN 透明代理" ;;
-    direct) T_SRC="直连出口" ;;
-    *) T_SRC="离线模式" ;;
-  esac
-  T_SEC_CHECKS="分项体检结果"
-  T_SEC_FINDINGS="风险与建议"
-  T_SEC_MYTH="客观说明"
-  T_ANTI_MYTH="本地系统时区/语言与出口不一致属正常现象，无需修改电脑时间，也无需所谓“养号 2-3 天”。核心在于避免不受支持地区直连、代理分流漏流量与 IPv6 裸连。"
-  T_FOOTER="全程只读 · 默认遮罩IP · --en 英文 | --show-ip 完整IP | --json"
-  L_EGRESS="出口地区与归属"
-  L_IPV6="IPv6 裸连泄露"
-  L_PROXY="代理分流一致性"
-  L_DNS="DNS 与链路可达"
-  L_ENV="本地环境一致性"
-  L_ACTIVE="当前主出口"
-  L_PROXY_MODE="代理状态"
-  L_TUN_ACTIVE="TUN 透明代理接管"
-  L_OFFLINE="离线仅本地检查"
-  L_ON="已开启"; L_OFF="未设置"
-  L_UNREACH="不可达（无泄露）"
-  B_PASS="正常"; B_WARN="注意"; B_FAIL="高危"; B_INFO="提示"
-fi
-
-if [ "$OFFLINE_MODE" -eq 1 ]; then
-  V_ACTIVE="$L_OFFLINE"
-  V_EGRESS="$L_OFFLINE"
-  V_IPV6="$L_OFFLINE"
-  V_DNS="$L_OFFLINE"
-else
-  if [ "$ACTIVE_OK" -eq 1 ]; then
-    LOC_TAG="${ACTIVE_CC:-?}"
-    [ -n "$ACTIVE_COLO" ] && LOC_TAG="${LOC_TAG}·${ACTIVE_COLO}"
-    V_ACTIVE="${ACTIVE_IP_OUT} (${LOC_TAG}) · ${T_ASN} · ${T_SRC}"
-    V_EGRESS="${ACTIVE_CC:-?} · ${ACTIVE_ASN:+${ACTIVE_ASN} }${T_ASN}"
-  else
-    V_ACTIVE="$T_SRC"
-    V_EGRESS="Lookup failed"
-  fi
-  if [ "$IPV6_REACHABLE" -eq 1 ]; then
-    V_IPV6="${IPV6_IP_OUT} (${IPV6_CC:-?})"
-  else
-    V_IPV6="$L_UNREACH"
-  fi
-  V_DNS="${CLAUDE_AI_SUMMARY} · ${API_ANTHROPIC_SUMMARY}"
-  [ "$DNS_HAS_FAKE_IP" -eq 1 ] && V_DNS="${V_DNS} (Fake-IP)"
-fi
-
-if [ "$SYS_PROXY_ENABLED" -eq 1 ]; then
-  SYS_TAG="${L_ON} (${SYS_URL_SAFE:-PAC})"
-else
-  SYS_TAG="$L_OFF"
-fi
-if [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
-  ENV_TAG="${L_ON} (${ENV_PRIMARY_SAFE})"
-else
-  ENV_TAG="$L_OFF"
-fi
-V_PROXY_LINE="${L_PROXY_MODE}: OS=${SYS_TAG} | ENV=${ENV_TAG}"
-if [ "$ACTIVE_SOURCE" = "tun_proxy" ]; then
-  V_PROXY_LINE="${V_PROXY_LINE} (${T_SRC})"
-fi
-
-EFF_PROXY_STATUS="$PROXY_STATUS"
-if [ "$WEB_API_SPLIT_STATUS" = "fail" ]; then
-  EFF_PROXY_STATUS="fail"
-elif [ "$WEB_API_SPLIT_STATUS" = "warn" ] && [ "$EFF_PROXY_STATUS" = "pass" ]; then
-  EFF_PROXY_STATUS="warn"
-fi
-
-if [ "$EFF_PROXY_STATUS" = "pass" ]; then
-  if [ "$ACTIVE_SOURCE" = "tun_proxy" ]; then
-    V_PROXY="$L_TUN_ACTIVE"
-  else
-    V_PROXY="${L_PROXY_MODE} OK"
-  fi
-elif [ "$WEB_API_SPLIT_CODE" = "region_split" ]; then
-  [ "$LANG_MODE" = "en" ] && V_PROXY="claude.ai and api.anthropic.com exit in different countries" || V_PROXY="claude.ai 与 api.anthropic.com 出口地区分裂"
-elif [ "$WEB_API_SPLIT_CODE" = "ip_split" ]; then
-  [ "$LANG_MODE" = "en" ] && V_PROXY="claude.ai and api.anthropic.com use different exit IPs" || V_PROXY="claude.ai 与 api.anthropic.com 出口 IP 不一致"
-else
-  case "$PROXY_CODE" in
-    no_proxy_bypass) [ "$LANG_MODE" = "en" ] && V_PROXY="NO_PROXY bypasses Anthropic domains" || V_PROXY="NO_PROXY 规则绕过了 Anthropic 域名" ;;
-    system_on_env_empty_split) [ "$LANG_MODE" = "en" ] && V_PROXY="Proxy split: Browser proxied, terminal direct" || V_PROXY="浏览器走了代理，但终端直连（分流分裂）" ;;
-    system_env_region_mismatch) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy and terminal proxy exit in different countries" || V_PROXY="系统代理与终端代理出口地区不一致" ;;
-    env_on_system_off_direct_unsupported) [ "$LANG_MODE" = "en" ] && V_PROXY="Terminal proxy ON, OS system proxy OFF" || V_PROXY="仅终端设置了代理，系统代理未开启" ;;
-    *) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy ON, terminal env vars unset" || V_PROXY="系统代理已开但终端环境变量为空" ;;
-  esac
-fi
-
-V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
-
-# Feed structured lines to LC_ALL=C awk box renderer using ASCII Unit Separator (\037)
-{
-  printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$T_TITLE" "$US_SEP" "$VERSION"
-  printf 'DIM%s%s\n' "$US_SEP" "$T_SUBTITLE"
-  printf 'SEP\n'
-  printf 'SCORE%s%s%s%d%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE" "$US_SEP" "$GRADE" "$US_SEP" "$T_GRADE"
-  printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
-  printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
-  printf 'SEP\n'
-  printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_CHECKS"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EGRESS_STATUS" "$US_SEP" "$L_EGRESS" "$US_SEP" "$V_EGRESS"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$IPV6_STATUS" "$US_SEP" "$L_IPV6" "$US_SEP" "$V_IPV6"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EFF_PROXY_STATUS" "$US_SEP" "$L_PROXY" "$US_SEP" "$V_PROXY"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$DNS_STATUS" "$US_SEP" "$L_DNS" "$US_SEP" "$V_DNS"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$ENV_STATUS" "$US_SEP" "$L_ENV" "$US_SEP" "$V_ENV"
-  if [ -n "$FINDINGS_RAW" ]; then
-    printf 'SEP\n'
-    printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_FINDINGS"
-    OLD_IFS="$IFS"
-    IFS='
-'
-    for row in $FINDINGS_RAW; do
-      [ -z "$row" ] && continue
-      printf 'FINDING%s%s\n' "$US_SEP" "$row"
-    done
-    IFS="$OLD_IFS"
-  fi
-  if [ "$TZ_MISMATCH" -eq 1 ] || [ "$HAS_WARN_OR_FAIL" -eq 1 ]; then
-    printf 'SEP\n'
-    printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_MYTH"
-    printf 'WRAP_DIM%s%s\n' "$US_SEP" "$T_ANTI_MYTH"
-  fi
-  printf 'SEP\n'
-  printf 'DIM%s%s\n' "$US_SEP" "$T_FOOTER"
-} | LC_ALL=C awk \
-  -v use_color="$([ "$NO_COLOR_MODE" -eq 1 ] && echo 0 || echo 1)" \
-  -v b_pass="$B_PASS" -v b_warn="$B_WARN" -v b_fail="$B_FAIL" -v b_info="$B_INFO" '
+  LC_ALL=C awk \
+    -v use_color="$([ "$NO_COLOR_MODE" -eq 1 ] && echo 0 || echo 1)" \
+    -v b_pass="$b_pass" -v b_warn="$b_warn" -v b_fail="$b_fail" -v b_info="$b_info" '
 BEGIN {
   BOX_W = 74
   INNER_W = 70
@@ -1729,7 +691,6 @@ function is_zero_w(cp) {
   return ((cp >= 768 && cp <= 879) || (cp >= 8203 && cp <= 8205) || cp == 65038 || cp == 65039)
 }
 
-# Measure visual width of raw UTF-8 string (strips ANSI SGR first)
 function disp_w(s,   clean, n, i, b, cp, w, b2, b3, b4) {
   clean = s
   gsub(/\033\[[0-9;]*m/, "", clean)
@@ -1921,6 +882,20 @@ function sev_badge(st) {
     push_line(C_DIM trunc_w(f[2], INNER_W) C_RST)
   } else if (kind == "BOLD") {
     push_line(C_BOLD f[2] C_RST)
+  } else if (kind == "STATUS_LINE") {
+    st = f[2]; msg = f[3]
+    sc = sev_color(st); gl = sev_glyph(st)
+    max_m = INNER_W - disp_w(gl " ")
+    push_line(sc gl C_RST " " sc C_BOLD trunc_w(msg, max_m) C_RST)
+  } else if (kind == "GLYPH_LINE") {
+    st = f[2]; msg = f[3]
+    sc = sev_color(st); gl = sev_glyph(st)
+    wrap_emit(msg, INNER_W - 2, sc gl C_RST " ", "", "")
+  } else if (kind == "TAG_ROW") {
+    st = f[2]; tag = "[" f[3] "]"; path_txt = f[4]
+    sc = sev_color(st)
+    max_p = INNER_W - disp_w(tag " ")
+    push_line(sc tag C_RST " " trunc_w(path_txt, max_p))
   } else if (kind == "META") {
     split(f[2], m, ": ")
     prefix_plain = m[1] ": "
@@ -1950,7 +925,6 @@ function sev_badge(st) {
     val_t = trunc_w(val, INNER_W - prefix_w)
     push_line(sc gl C_RST " " sc bd C_RST "  " lbl_p "  " val_t)
   } else if (kind == "FINDING") {
-    # id|sev|pts|title|detail|fix -> fields f[2]..f[7]
     f_sev = f[3]; f_pts = f[4] + 0; f_title = f[5]; f_detail = f[6]; f_fix = f[7]
     sc = sev_color(f_sev)
     gl = sev_glyph(f_sev)
@@ -1974,6 +948,1977 @@ END {
   print BOT_BORDER
 }
 '
+}
+
+run_cleanup_check() {
+  local procs_list="" proc_count=0
+  if command -v ps >/dev/null 2>&1; then
+    procs_list="$(ps -eo pid=,comm= 2>/dev/null | LC_ALL=C awk -v self="$$" '
+      {
+        pid = $1 + 0
+        if (pid == self) next
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", $0)
+        if ($0 ~ /(claude-env-check|check\.sh|cleanup-audit)/) next
+        n = split($0, parts, "/")
+        base = parts[n]
+        if (base ~ /^claude$/ || $0 ~ /Claude\.app|AnthropicClaude|claudefordesktop/) {
+          if (base != "" && !seen[base]++) {
+            out = (out == "" ? base : out ", " base)
+          }
+        }
+      }
+      END { printf "%s", out }
+    ' || true)"
+  fi
+  if [ -n "$procs_list" ]; then
+    proc_count="$(printf '%s' "$procs_list" | awk -F', ' '{print NF}')"
+  fi
+
+  local cand_paths=""
+  cand_paths="${HOME}/.claude
+${HOME}/.claude.json
+${HOME}/.config/claude-code"
+
+  if [ "$PLATFORM" = "darwin" ]; then
+    cand_paths="${cand_paths}
+${HOME}/Library/Application Support/Claude"
+    local found_cache=0
+    for cp in "${HOME}"/Library/Caches/com.anthropic.claudefordesktop*; do
+      if [ -e "$cp" ]; then
+        cand_paths="${cand_paths}
+${cp}"
+        found_cache=1
+      fi
+    done
+    [ "$found_cache" -eq 0 ] && cand_paths="${cand_paths}
+${HOME}/Library/Caches/com.anthropic.claudefordesktop"
+    cand_paths="${cand_paths}
+${HOME}/Library/Preferences/com.anthropic.claudefordesktop.plist
+${HOME}/Library/Saved Application State/com.anthropic.claudefordesktop.savedState"
+  else
+    cand_paths="${cand_paths}
+${HOME}/.config/Claude
+${HOME}/.cache/Claude"
+  fi
+
+  local existing_path_count=0
+  local path_rows=""
+  local old_ifs="$IFS"
+  IFS='
+'
+  for p in $cand_paths; do
+    [ -z "$p" ] && continue
+    local disp_p="${p}"
+    case "$p" in
+      "${HOME}"*) disp_p="~${p#"${HOME}"}" ;;
+    esac
+    if [ -e "$p" ]; then
+      existing_path_count=$((existing_path_count + 1))
+      path_rows="${path_rows}1${US_SEP}${disp_p}
+"
+    else
+      path_rows="${path_rows}0${US_SEP}${disp_p}
+"
+    fi
+  done
+  IFS="$old_ifs"
+
+  local backup_rows=""
+  for bp in "${HOME}/.claude/CLAUDE.md" "${HOME}/.claude/skills" "${HOME}/.claude/settings.json" "${HOME}/.claude/mcp.json"; do
+    if [ -e "$bp" ]; then
+      local disp_b="~${bp#"${HOME}"}"
+      backup_rows="${backup_rows}${disp_b}
+"
+    fi
+  done
+
+  # Env var NAMES ONLY — values are NEVER captured or printed
+  local env_names="" env_count=0
+  env_names="$(env | awk -F= '
+    /^(ANTHROPIC_|CLAUDE_|anthropic_|claude_)/ && $1 != "CLAUDE_ENV_CHECK_ARGS" && $2 != "" {
+      if (!seen[$1]++) print $1
+    }
+  ' | sort || true)"
+  if [ -n "$env_names" ]; then
+    env_count="$(printf '%s\n' "$env_names" | awk 'END {print NR}')"
+  fi
+
+  local residue_count=$((proc_count + existing_path_count + env_count))
+  local is_clean=0
+  [ "$residue_count" -eq 0 ] && is_clean=1
+
+  if [ "$JSON_MODE" -eq 1 ]; then
+    local ts
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
+    printf '{\n'
+    printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
+    printf '  "timestamp": "%s",\n' "$(json_escape "$ts")"
+    printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
+    printf '  "runtime": "bash",\n'
+    printf '  "clean": %s,\n' "$([ "$is_clean" -eq 1 ] && echo true || echo false)"
+    printf '  "residueCount": %d,\n' "$residue_count"
+    printf '  "processes": "%s",\n' "$(json_escape "$procs_list")"
+    printf '  "paths": [\n'
+    local first_p=1
+    IFS='
+'
+    for row in $path_rows; do
+      [ -z "$row" ] && continue
+      local ex="${row%%${US_SEP}*}"
+      local dp="${row#*${US_SEP}}"
+      [ "$first_p" -eq 1 ] && first_p=0 || printf ',\n'
+      printf '    { "path": "%s", "exists": %s }' "$(json_escape "$dp")" "$([ "$ex" -eq 1 ] && echo true || echo false)"
+    done
+    printf '\n  ],\n'
+    printf '  "envVarNames": ['
+    local first_e=1
+    for en in $env_names; do
+      [ -z "$en" ] && continue
+      [ "$first_e" -eq 1 ] && first_e=0 || printf ', '
+      printf '"%s"' "$(json_escape "$en")"
+    done
+    IFS="$old_ifs"
+    printf ']\n}\n'
+    [ "$STRICT_MODE" -eq 1 ] && [ "$is_clean" -ne 1 ] && exit 1
+    exit 0
+  fi
+
+  local c_title c_sub c_stat c_sec_proc c_sec_paths c_sec_bak c_sec_env c_sec_man
+  local c_no_proc c_found_proc c_exists c_clean c_no_env c_footer
+  if [ "$LANG_MODE" = "en" ]; then
+    c_title="Claude Pre-Login / Post-Ban Residue Audit (Read-Only)"
+    c_sub="100% read-only · checks existence & var names only, never reads secrets"
+    if [ "$is_clean" -eq 1 ]; then
+      c_stat="Local Claude Code / Desktop paths and processes are clean"
+    else
+      c_stat="Found ${residue_count} local residue item(s) or running Claude process(es)"
+    fi
+    c_sec_proc="Running Claude Processes"
+    c_sec_paths="Local Config & Cache Paths"
+    c_sec_bak="Back up these personal files before wiping"
+    c_sec_env="Shell Env Var Names Found (values never read)"
+    c_sec_man="Manual Checklist (not touched by this tool)"
+    c_no_proc="No running Claude Desktop / Claude Code processes detected"
+    c_found_proc="Found ${proc_count} active process(es) — quit completely first: ${procs_list}"
+    c_exists="EXISTS"; c_clean="CLEAN"
+    c_no_env="No leftover ANTHROPIC_* / CLAUDE_* env vars found"
+    c_footer="100% read-only · Use --zh for Chinese · Use --json for structured JSON"
+  else
+    c_title="Claude 换号前本地残留只读审计"
+    c_sub="100% 只读·仅检测路径与变量名是否存在，绝不读取凭证或删文件"
+    if [ "$is_clean" -eq 1 ]; then
+      c_stat="本地 Claude Code / Desktop 相关路径与进程均已清空"
+    else
+      c_stat="发现 ${residue_count} 项本地残留或运行中进程（换新号前建议先清场）"
+    fi
+    c_sec_proc="运行中 Claude 进程"
+    c_sec_paths="本地配置文件与缓存路径"
+    c_sec_bak="清理前建议先备份以下个人配置"
+    c_sec_env="Shell 残留环境变量名（不读取值）"
+    c_sec_man="必须手动核对的高风险痕迹（本工具不触碰）"
+    c_no_proc="未检测到运行中的 Claude Desktop / Claude Code 进程"
+    c_found_proc="发现 ${proc_count} 个相关进程，请先完全退出: ${procs_list}"
+    c_exists="存在"; c_clean="已清"
+    c_no_env="未检测到残留 ANTHROPIC_* / CLAUDE_* 变量"
+    c_footer="100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json"
+  fi
+
+  {
+    printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$c_title" "$US_SEP" "$VERSION"
+    printf 'DIM%s%s\n' "$US_SEP" "$c_sub"
+    printf 'SEP\n'
+    if [ "$is_clean" -eq 1 ]; then
+      printf 'STATUS_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_stat"
+    else
+      printf 'STATUS_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_stat"
+    fi
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_proc"
+    if [ "$proc_count" -eq 0 ]; then
+      printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_proc"
+    else
+      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_proc"
+    fi
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_paths"
+    IFS='
+'
+    for row in $path_rows; do
+      [ -z "$row" ] && continue
+      local ex="${row%%${US_SEP}*}"
+      local dp="${row#*${US_SEP}}"
+      if [ "$ex" -eq 1 ]; then
+        printf 'TAG_ROW%swarn%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$dp"
+      else
+        printf 'TAG_ROW%spass%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$dp"
+      fi
+    done
+    if [ -n "$backup_rows" ]; then
+      printf 'SEP\n'
+      printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_bak"
+      for bp in $backup_rows; do
+        [ -z "$bp" ] && continue
+        printf 'GLYPH_LINE%sinfo%s%s\n' "$US_SEP" "$US_SEP" "$bp"
+      done
+    fi
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_env"
+    if [ -z "$env_names" ]; then
+      printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_env"
+    else
+      local env_csv
+      env_csv="$(printf '%s\n' "$env_names" | paste -sd ', ' - 2>/dev/null || printf '%s' "$env_names" | tr '\n' ' ')"
+      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$env_csv"
+    fi
+    IFS="$old_ifs"
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_man"
+    if [ "$LANG_MODE" = "en" ]; then
+      printf 'WRAP_DIM%s• Credentials: Search "claude" & "anthropic" in macOS Keychain Access or Windows Credential Manager and delete old entries.\n' "$US_SEP"
+      printf 'WRAP_DIM%s• Browser isolation: Create a fresh Browser Profile (signing out alone leaves LocalStorage/IndexedDB) and avoid anti-detect browsers.\n' "$US_SEP"
+      printf 'WRAP_DIM%s• Site data: If reusing a profile, clear site data for claude.ai, anthropic.com, and stripe.com (including Stripe Link).\n' "$US_SEP"
+      printf 'WRAP_DIM%s• Exit IP: If banned on a datacenter IP, swap to a clean residential exit too — local cleanup alone will not save a flagged IP.\n' "$US_SEP"
+    else
+      printf 'WRAP_DIM%s• 系统凭据：macOS「钥匙串访问」或 Windows「凭据管理器」搜 claude / anthropic 删除旧条目。\n' "$US_SEP"
+      printf 'WRAP_DIM%s• 浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。\n' "$US_SEP"
+      printf 'WRAP_DIM%s• 彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。\n' "$US_SEP"
+      printf 'WRAP_DIM%s• 出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。\n' "$US_SEP"
+    fi
+    printf 'SEP\n'
+    printf 'DIM%s%s\n' "$US_SEP" "$c_footer"
+  } | render_box_stream
+
+  if [ "$STRICT_MODE" -eq 1 ] && [ "$is_clean" -ne 1 ]; then
+    exit 1
+  fi
+  exit 0
+}
+
+run_watch_mode() {
+  local w_proxy="" w_mode="Direct / TUN"
+  if [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
+    w_proxy="$ENV_RAW_PRIMARY"; w_mode="ENV Proxy"
+  elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ -n "$SYS_PROXY_URL" ]; then
+    w_proxy="$SYS_PROXY_URL"; w_mode="System Proxy"
+  elif [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+    w_mode="TUN (${TUN_IFACE})"
+  fi
+
+  local w_timeout
+  w_timeout="$(LC_ALL=C awk "BEGIN { t = $TIMEOUT_MS / 1000; if (t > 4) t = 4; printf \"%.2f\", t }")"
+
+  local c_rst="" c_bold="" c_dim="" c_red="" c_grn="" c_ylw="" c_cyn=""
+  if [ "$NO_COLOR_MODE" -ne 1 ]; then
+    c_rst="$(printf '\033[0m')"
+    c_bold="$(printf '\033[1m')"
+    c_dim="$(printf '\033[2m')"
+    c_red="$(printf '\033[31m')"
+    c_grn="$(printf '\033[32m')"
+    c_ylw="$(printf '\033[33m')"
+    c_cyn="$(printf '\033[36m')"
+  fi
+
+  local w_banner w_ok_msg w_drift_msg w_leak_msg w_blk_msg w_err_msg
+  if [ "$LANG_MODE" = "en" ]; then
+    w_banner="Live Kill Switch & Egress Drift Monitor · Ctrl+C to stop"
+    w_ok_msg="Exit stable"; w_drift_msg="Egress drifted"; w_leak_msg="DIRECT LEAK! Kill Switch failed"
+    w_blk_msg="Kill Switch OK (blocked, no direct fallback)"; w_err_msg="Timeout / unreachable (no baseline)"
+  else
+    w_banner="实时断网保护 (Kill Switch) 与出口漂移监测 · 按 Ctrl+C 结束"
+    w_ok_msg="出口稳定"; w_drift_msg="出口漂移"; w_leak_msg="裸连泄露！断网保护未生效"
+    w_blk_msg="断网保护生效（请求已阻断，未回落直连）"; w_err_msg="请求超时/不可达（无基线）"
+  fi
+
+  if [ "$JSON_MODE" -ne 1 ]; then
+    printf '%s%s%s\n' "$c_bold" "$w_banner" "$c_rst"
+    printf '%sProbe mode: %s%s\n' "$c_dim" "$w_mode" "$c_rst"
+  fi
+
+  WATCH_STOP=0
+  trap 'WATCH_STOP=1' INT TERM
+
+  local base_ip="" base_cc="" ticks=0 drifts=0 leaks=0 blocked=0
+  while [ "$WATCH_STOP" -eq 0 ]; do
+    if [ "$WATCH_COUNT" -gt 0 ] && [ "$ticks" -ge "$WATCH_COUNT" ]; then
+      break
+    fi
+
+    local ts clk trace_raw t_rc=0 t_out="" t_ip="" t_cc="" t_colo="" t_ms=""
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
+    clk="$(date +%H:%M:%S 2>/dev/null || echo "--:--:--")"
+
+    if [ -n "$w_proxy" ]; then
+      t_out="$(curl -fsS --max-time "$w_timeout" -x "$w_proxy" -w '\n__TIME__=%{time_total}' "https://claude.ai/cdn-cgi/trace" 2>/dev/null)" || t_rc=$?
+    else
+      t_out="$(curl -4 --noproxy '*' -fsS --max-time "$w_timeout" -w '\n__TIME__=%{time_total}' "https://claude.ai/cdn-cgi/trace" 2>/dev/null)" || t_rc=$?
+    fi
+
+    if [ "$t_rc" -eq 0 ] && [ -n "$t_out" ]; then
+      t_ip="$(printf '%s\n' "$t_out" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
+      t_cc="$(to_upper "$(printf '%s\n' "$t_out" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+      t_colo="$(to_upper "$(printf '%s\n' "$t_out" | awk -F= '$1=="colo" {print $2; exit}' | tr -d '\r')")"
+      t_ms="$(printf '%s\n' "$t_out" | awk -F= '$1=="__TIME__" {printf "%d", $2 * 1000; exit}')"
+    fi
+
+    local st="ok" reg="unknown" ip_out=""
+    ticks=$((ticks + 1))
+    if [ -n "$t_ip" ]; then
+      reg="$(classify_region "$t_cc")"
+      ip_out="$(mask_ip_addr "$t_ip")"
+      if [ "$reg" = "unsupported" ]; then
+        st="leak"; leaks=$((leaks + 1))
+      elif [ -n "$base_ip" ] && { [ "$t_ip" != "$base_ip" ] || { [ -n "$base_cc" ] && [ -n "$t_cc" ] && [ "$t_cc" != "$base_cc" ]; }; }; then
+        st="drift"; drifts=$((drifts + 1))
+      else
+        [ -z "$base_ip" ] && { base_ip="$t_ip"; base_cc="$t_cc"; }
+      fi
+    else
+      if [ -n "$base_ip" ]; then
+        st="blocked"; blocked=$((blocked + 1))
+      else
+        st="error"
+      fi
+    fi
+
+    if [ "$JSON_MODE" -eq 1 ]; then
+      printf '{"timestamp":"%s","state":"%s","ip":"%s","countryCode":"%s","colo":"%s","timingMs":%s}\n' \
+        "$(json_escape "$ts")" "$st" "$(json_escape "$ip_out")" "$(json_escape "$t_cc")" "$(json_escape "$t_colo")" "${t_ms:-null}"
+    else
+      local loc="${t_cc:-?}"
+      [ -n "$t_colo" ] && loc="${loc}·${t_colo}"
+      case "$st" in
+        ok) printf '%s%s%s  %s● OK     %s  %s (%s)  %s%s (%sms)%s\n' "$c_dim" "$clk" "$c_rst" "$c_grn" "$c_rst" "$ip_out" "$loc" "$c_dim" "$w_ok_msg" "${t_ms:-?}" "$c_rst" ;;
+        drift) printf '%s%s%s  %s▲ DRIFT  %s  %s (%s)  %s%s%s\n' "$c_dim" "$clk" "$c_rst" "$c_ylw" "$c_rst" "$ip_out" "$loc" "$c_ylw" "$w_drift_msg" "$c_rst" ;;
+        leak)
+          printf '%s%s%s  %s✖ LEAK   %s  %s (%s)  %s%s%s' "$c_dim" "$clk" "$c_rst" "$c_red" "$c_rst" "$ip_out" "$loc" "$c_red" "$w_leak_msg" "$c_rst"
+          [ -t 1 ] && [ "$NO_COLOR_MODE" -ne 1 ] && printf '\007'
+          printf '\n'
+          ;;
+        blocked) printf '%s%s%s  %s■ BLOCKED%s  ---  %s%s%s\n' "$c_dim" "$clk" "$c_rst" "$c_cyn" "$c_rst" "$c_cyn" "$w_blk_msg" "$c_rst" ;;
+        *) printf '%s%s%s  %s▲ ERROR  %s  ---  %s%s%s\n' "$c_dim" "$clk" "$c_rst" "$c_ylw" "$c_rst" "$c_dim" "$w_err_msg" "$c_rst" ;;
+      esac
+    fi
+
+    if [ "$WATCH_COUNT" -gt 0 ] && [ "$ticks" -ge "$WATCH_COUNT" ]; then
+      break
+    fi
+    [ "$WATCH_STOP" -eq 0 ] && sleep "$WATCH_INTERVAL" || break
+  done
+
+  trap - INT TERM
+  if [ "$JSON_MODE" -ne 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      printf '%sStopped · %d ticks | drifts %d | leaks %d | blocked %d%s\n' "$c_dim" "$ticks" "$drifts" "$leaks" "$blocked" "$c_rst"
+    else
+      printf '%s监测结束 · 共 %d 次 | 漂移 %d | 裸连泄露 %d | 断网阻断 %d%s\n' "$c_dim" "$ticks" "$drifts" "$leaks" "$blocked" "$c_rst"
+    fi
+  fi
+  [ "$STRICT_MODE" -eq 1 ] && [ "$leaks" -gt 0 ] && exit 1
+  exit 0
+}
+
+[ "$CLEANUP_MODE" -eq 1 ] && run_cleanup_check
+[ "$WATCH_MODE" -eq 1 ] && run_watch_mode
+
+# --- 2. Egress IPv4 Probes (claude.ai trace primary + IP enrichment + fallback) ---
+
+enrich_ip_meta() {
+  local target_ip="$1"
+  local proxy_arg="$2"
+  local e_body=""
+  if [ -n "$proxy_arg" ]; then
+    e_body="$(curl -fsS --max-time 4 -x "$proxy_arg" "https://ipwho.is/${target_ip}" 2>/dev/null || true)"
+  else
+    e_body="$(curl -4 --noproxy '*' -fsS --max-time 4 "https://ipwho.is/${target_ip}" 2>/dev/null || true)"
+  fi
+  if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+    local asn_raw
+    asn_raw="$(json_get_path "$e_body" "connection.asn")"
+    [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
+    RES_ORG="$(json_get_path "$e_body" "connection.org")"
+    RES_ISP="$(json_get_path "$e_body" "connection.isp")"
+    RES_TZ="$(json_get_path "$e_body" "timezone.id")"
+    [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country_code")")"
+    return 0
+  fi
+
+  if [ -n "$proxy_arg" ]; then
+    e_body="$(curl -fsS --max-time 4 -x "$proxy_arg" "https://ipinfo.io/${target_ip}/json" 2>/dev/null || true)"
+  else
+    e_body="$(curl -4 --noproxy '*' -fsS --max-time 4 "https://ipinfo.io/${target_ip}/json" 2>/dev/null || true)"
+  fi
+  if [ -n "$e_body" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+    local org_full
+    org_full="$(json_get_path "$e_body" "org")"
+    RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
+    RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
+    [ -z "$RES_ORG" ] && RES_ORG="$org_full"
+    RES_TZ="$(json_get_path "$e_body" "timezone")"
+    [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country")")"
+    return 0
+  fi
+  return 1
+}
+
+probe_egress_v4() {
+  local proxy_arg="$1"
+  RES_OK=0
+  RES_IP=""
+  RES_CC=""
+  RES_COLO=""
+  RES_WARP=""
+  RES_ASN=""
+  RES_ORG=""
+  RES_ISP=""
+  RES_TZ=""
+  RES_REGION_STATUS="unknown"
+  RES_ASN_TYPE="unknown"
+
+  local body=""
+  # 0) Primary: claude.ai/cdn-cgi/trace (true Anthropic-facing exit under rule mode)
+  if [ -n "$proxy_arg" ]; then
+    body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
+  else
+    body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
+  fi
+  if [ -n "$body" ]; then
+    RES_IP="$(printf '%s\n' "$body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
+    if [ -n "$RES_IP" ]; then
+      RES_OK=1
+      RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+      RES_COLO="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="colo" {print $2; exit}' | tr -d '\r')")"
+      RES_WARP="$(to_lower "$(printf '%s\n' "$body" | awk -F= '$1=="warp" {print $2; exit}' | tr -d '\r')")"
+      enrich_ip_meta "$RES_IP" "$proxy_arg" || true
+    fi
+  fi
+
+  # 1) ipwho.is fallback
+  if [ "$RES_OK" -ne 1 ]; then
+    if [ -n "$proxy_arg" ]; then
+      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://ipwho.is/" 2>/dev/null || true)"
+    else
+      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://ipwho.is/" 2>/dev/null || true)"
+    fi
+    if [ -n "$body" ] && [ "$(json_get_path "$body" "success")" != "false" ]; then
+      RES_IP="$(json_get_path "$body" "ip")"
+      if [ -n "$RES_IP" ]; then
+        RES_OK=1
+        RES_CC="$(to_upper "$(json_get_path "$body" "country_code")")"
+        local asn_raw
+        asn_raw="$(json_get_path "$body" "connection.asn")"
+        [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
+        RES_ORG="$(json_get_path "$body" "connection.org")"
+        RES_ISP="$(json_get_path "$body" "connection.isp")"
+        RES_TZ="$(json_get_path "$body" "timezone.id")"
+      fi
+    fi
+  fi
+
+  # 2) ipinfo.io
+  if [ "$RES_OK" -ne 1 ]; then
+    if [ -n "$proxy_arg" ]; then
+      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://ipinfo.io/json" 2>/dev/null || true)"
+    else
+      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://ipinfo.io/json" 2>/dev/null || true)"
+    fi
+    if [ -n "$body" ]; then
+      RES_IP="$(json_get_path "$body" "ip")"
+      if [ -n "$RES_IP" ]; then
+        RES_OK=1
+        RES_CC="$(to_upper "$(json_get_path "$body" "country")")"
+        local org_full
+        org_full="$(json_get_path "$body" "org")"
+        RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
+        RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
+        [ -z "$RES_ORG" ] && RES_ORG="$org_full"
+        RES_TZ="$(json_get_path "$body" "timezone")"
+      fi
+    fi
+  fi
+
+  # 3) ipapi.co
+  if [ "$RES_OK" -ne 1 ]; then
+    if [ -n "$proxy_arg" ]; then
+      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://ipapi.co/json/" 2>/dev/null || true)"
+    else
+      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://ipapi.co/json/" 2>/dev/null || true)"
+    fi
+    if [ -n "$body" ] && [ -z "$(json_get_path "$body" "error")" ]; then
+      RES_IP="$(json_get_path "$body" "ip")"
+      if [ -n "$RES_IP" ]; then
+        RES_OK=1
+        RES_CC="$(to_upper "$(json_get_path "$body" "country_code")")"
+        RES_ASN="$(to_upper "$(json_get_path "$body" "asn")")"
+        RES_ORG="$(json_get_path "$body" "org")"
+        RES_ISP="$RES_ORG"
+        RES_TZ="$(json_get_path "$body" "timezone")"
+      fi
+    fi
+  fi
+
+  # 4) cloudflare trace
+  if [ "$RES_OK" -ne 1 ]; then
+    if [ -n "$proxy_arg" ]; then
+      body="$(curl -fsS --max-time "$TIMEOUT_SEC" -x "$proxy_arg" "https://cloudflare.com/cdn-cgi/trace" 2>/dev/null || true)"
+    else
+      body="$(curl -4 --noproxy '*' -fsS --max-time "$TIMEOUT_SEC" "https://cloudflare.com/cdn-cgi/trace" 2>/dev/null || true)"
+    fi
+    if [ -n "$body" ]; then
+      RES_IP="$(printf '%s\n' "$body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
+      if [ -n "$RES_IP" ]; then
+        RES_OK=1
+        RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+      fi
+    fi
+  fi
+
+  if [ "$RES_OK" -eq 1 ]; then
+    RES_REGION_STATUS="$(classify_region "$RES_CC")"
+    if [ "$RES_WARP" = "on" ] || [ "$RES_WARP" = "plus" ]; then
+      RES_ASN_TYPE="vpn"
+    else
+      RES_ASN_TYPE="$(classify_asn "$RES_ASN" "$RES_ORG" "$RES_ISP")"
+    fi
+  fi
+}
+
+DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"
+ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_ASN=""; ENV_ORG=""; ENV_REGION_STATUS="unknown"; ENV_ASN_TYPE="unknown"
+SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_ASN=""; SYS_ORG=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"
+
+ACTIVE_OK=0; ACTIVE_IP=""; ACTIVE_CC=""; ACTIVE_COLO=""; ACTIVE_ASN=""; ACTIVE_ORG=""; ACTIVE_REGION_STATUS="unknown"; ACTIVE_ASN_TYPE="unknown"; ACTIVE_IS_RELAY_VPS=0
+ACTIVE_SOURCE="offline"
+ACTIVE_PROXY_URL=""
+EGRESS_STATUS="info"
+API_TRACE_IP=""
+API_TRACE_CC=""
+WEB_API_SPLIT_STATUS="pass"
+WEB_API_SPLIT_CODE="aligned"
+
+if [ "$OFFLINE_MODE" -ne 1 ]; then
+  probe_egress_v4 ""
+  DIRECT_OK=$RES_OK; DIRECT_IP="$RES_IP"; DIRECT_CC="$RES_CC"; DIRECT_COLO="$RES_COLO"; DIRECT_ASN="$RES_ASN"; DIRECT_ORG="$RES_ORG"; DIRECT_REGION_STATUS="$RES_REGION_STATUS"; DIRECT_ASN_TYPE="$RES_ASN_TYPE"
+
+  if [ -n "$ENV_RAW_PRIMARY" ]; then
+    probe_egress_v4 "$ENV_RAW_PRIMARY"
+    ENV_OK=$RES_OK; ENV_IP="$RES_IP"; ENV_CC="$RES_CC"; ENV_COLO="$RES_COLO"; ENV_ASN="$RES_ASN"; ENV_ORG="$RES_ORG"; ENV_REGION_STATUS="$RES_REGION_STATUS"; ENV_ASN_TYPE="$RES_ASN_TYPE"
+  fi
+
+  if [ -n "$SYS_PROXY_URL" ]; then
+    if [ "$SYS_PROXY_URL" = "$ENV_RAW_PRIMARY" ]; then
+      SYS_OK=$ENV_OK; SYS_IP="$ENV_IP"; SYS_CC="$ENV_CC"; SYS_COLO="$ENV_COLO"; SYS_ASN="$ENV_ASN"; SYS_ORG="$ENV_ORG"; SYS_REGION_STATUS="$ENV_REGION_STATUS"; SYS_ASN_TYPE="$ENV_ASN_TYPE"
+    else
+      probe_egress_v4 "$SYS_PROXY_URL"
+      SYS_OK=$RES_OK; SYS_IP="$RES_IP"; SYS_CC="$RES_CC"; SYS_COLO="$RES_COLO"; SYS_ASN="$RES_ASN"; SYS_ORG="$RES_ORG"; SYS_REGION_STATUS="$RES_REGION_STATUS"; SYS_ASN_TYPE="$RES_ASN_TYPE"
+    fi
+  fi
+
+  if [ -n "$ENV_RAW_PRIMARY" ] && [ "$ENV_OK" -eq 1 ]; then
+    ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"
+    ACTIVE_OK=$ENV_OK; ACTIVE_IP="$ENV_IP"; ACTIVE_CC="$ENV_CC"; ACTIVE_COLO="$ENV_COLO"; ACTIVE_ASN="$ENV_ASN"; ACTIVE_ORG="$ENV_ORG"; ACTIVE_REGION_STATUS="$ENV_REGION_STATUS"; ACTIVE_ASN_TYPE="$ENV_ASN_TYPE"
+  elif [ -n "$SYS_PROXY_URL" ] && [ "$SYS_OK" -eq 1 ]; then
+    ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"
+    ACTIVE_OK=$SYS_OK; ACTIVE_IP="$SYS_IP"; ACTIVE_CC="$SYS_CC"; ACTIVE_COLO="$SYS_COLO"; ACTIVE_ASN="$SYS_ASN"; ACTIVE_ORG="$SYS_ORG"; ACTIVE_REGION_STATUS="$SYS_REGION_STATUS"; ACTIVE_ASN_TYPE="$SYS_ASN_TYPE"
+  elif [ -n "$ENV_RAW_PRIMARY" ]; then
+    ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"
+    ACTIVE_OK=$ENV_OK
+  elif [ -n "$SYS_PROXY_URL" ]; then
+    ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"
+    ACTIVE_OK=$SYS_OK
+  else
+    ACTIVE_SOURCE="direct"; ACTIVE_PROXY_URL=""
+    ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"
+  fi
+
+  # Probe api.anthropic.com/cdn-cgi/trace to catch Web vs API split under rule-based proxies
+  if [ "$ACTIVE_OK" -eq 1 ]; then
+    if [ -n "$ACTIVE_PROXY_URL" ]; then
+      api_body="$(curl -fsS --max-time 4 -x "$ACTIVE_PROXY_URL" "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null || true)"
+    else
+      api_body="$(curl -4 --noproxy '*' -fsS --max-time 4 "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null || true)"
+    fi
+    if [ -n "$api_body" ]; then
+      API_TRACE_IP="$(printf '%s\n' "$api_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
+      API_TRACE_CC="$(to_upper "$(printf '%s\n' "$api_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+      if [ -n "$ACTIVE_CC" ] && [ -n "$API_TRACE_CC" ] && [ "$ACTIVE_CC" != "$API_TRACE_CC" ]; then
+        WEB_API_SPLIT_STATUS="fail"
+        WEB_API_SPLIT_CODE="region_split"
+      elif [ -n "$ACTIVE_IP" ] && [ -n "$API_TRACE_IP" ] && [ "$ACTIVE_IP" != "$API_TRACE_IP" ]; then
+        WEB_API_SPLIT_STATUS="warn"
+        WEB_API_SPLIT_CODE="ip_split"
+      fi
+    fi
+  fi
+
+  ACTIVE_IS_RELAY_VPS=0
+  if [ "$ACTIVE_OK" -eq 1 ] && [ "$ACTIVE_ASN_TYPE" = "datacenter" ] && is_relay_vps_asn "$ACTIVE_ASN"; then
+    ACTIVE_IS_RELAY_VPS=1
+  fi
+
+  if [ "$ACTIVE_OK" -ne 1 ]; then
+    EGRESS_STATUS="warn"
+  elif [ "$ACTIVE_REGION_STATUS" = "unsupported" ] || [ "$WEB_API_SPLIT_STATUS" = "fail" ]; then
+    EGRESS_STATUS="fail"
+  elif [ "$ACTIVE_REGION_STATUS" = "unknown" ] || [ "$ACTIVE_ASN_TYPE" = "datacenter" ] || [ "$ACTIVE_ASN_TYPE" = "transit" ] || [ "$ACTIVE_ASN_TYPE" = "vpn" ] || [ "$WEB_API_SPLIT_STATUS" = "warn" ]; then
+    EGRESS_STATUS="warn"
+  else
+    EGRESS_STATUS="pass"
+  fi
+fi
+
+# --- 3. Evaluate Proxy Split ---
+
+PROXY_STATUS="pass"
+PROXY_CODE="direct_or_tun"
+
+if [ "$NO_PROXY_BYPASSED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
+  PROXY_STATUS="fail"
+  PROXY_CODE="no_proxy_bypass"
+elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -ne 1 ]; then
+  if [ "$DIRECT_REGION_STATUS" = "unsupported" ] || { [ -n "$DIRECT_CC" ] && [ -n "$SYS_CC" ] && [ "$DIRECT_CC" != "$SYS_CC" ]; }; then
+    PROXY_STATUS="fail"
+    PROXY_CODE="system_on_env_empty_split"
+  elif [ -n "$DIRECT_IP" ] && [ -n "$SYS_IP" ] && [ "$DIRECT_IP" = "$SYS_IP" ]; then
+    PROXY_STATUS="warn"
+    PROXY_CODE="system_on_env_empty_tun_masked"
+  else
+    PROXY_STATUS="warn"
+    PROXY_CODE="system_on_env_empty_unverified"
+  fi
+elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
+  if [ -n "$ENV_CC" ] && [ -n "$SYS_CC" ] && [ "$ENV_CC" != "$SYS_CC" ]; then
+    PROXY_STATUS="warn"
+    PROXY_CODE="system_env_region_mismatch"
+  else
+    PROXY_STATUS="pass"
+    PROXY_CODE="aligned_both_enabled"
+  fi
+elif [ "$SYS_PROXY_ENABLED" -ne 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
+  if [ "$DIRECT_REGION_STATUS" = "unsupported" ]; then
+    PROXY_STATUS="warn"
+    PROXY_CODE="env_on_system_off_direct_unsupported"
+  else
+    PROXY_STATUS="pass"
+    PROXY_CODE="env_only_clean"
+  fi
+fi
+
+# --- 4. Direct IPv6 Leak Check ---
+
+IPV6_STATUS="info"
+IPV6_CODE="offline"
+IPV6_REACHABLE=0
+IPV6_IP=""
+IPV6_CC=""
+HAS_LOCAL_GLOBAL_V6=0
+HAS_CN_GLOBAL_V6=0
+
+inspect_local_ipv6_flags() {
+  local iface_out=""
+  if [ "$PLATFORM" = "darwin" ] && command -v ifconfig >/dev/null 2>&1; then
+    iface_out="$(ifconfig 2>/dev/null || true)"
+  elif command -v ip >/dev/null 2>&1; then
+    iface_out="$(ip -6 addr show scope global 2>/dev/null || true)"
+  fi
+  [ -z "$iface_out" ] && return 0
+
+  # Boolean-only scan: never store or print local IPv6 addresses or MAC identifiers
+  local v6_flags
+  v6_flags="$(printf '%s\n' "$iface_out" | awk '
+    BEGIN { g=0; cn=0 }
+    /inet6 / {
+      addr=$2
+      sub(/%.*/, "", addr)
+      sub(/\/.*/, "", addr)
+      lc=tolower(addr)
+      if (lc ~ /^[23][0-9a-f]{0,3}:/) {
+        g=1
+        if (lc ~ /^(240[89e]:|2400:da00:)/) cn=1
+      }
+    }
+    END { printf "%d %d\n", g, cn }
+  ')"
+  HAS_LOCAL_GLOBAL_V6="${v6_flags%% *}"
+  HAS_CN_GLOBAL_V6="${v6_flags##* }"
+}
+
+if [ "$OFFLINE_MODE" -ne 1 ]; then
+  v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
+  if [ -n "$v6_body" ]; then
+    v6_ip="$(printf '%s\n' "$v6_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
+    case "$v6_ip" in
+      *:*)
+        IPV6_REACHABLE=1
+        IPV6_IP="$v6_ip"
+        IPV6_CC="$(to_upper "$(printf '%s\n' "$v6_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+        ;;
+    esac
+  fi
+
+  if [ "$IPV6_REACHABLE" -ne 1 ]; then
+    v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://api6.ip.sb/geoip" 2>/dev/null || true)"
+    if [ -n "$v6_body" ]; then
+      v6_ip="$(json_get_path "$v6_body" "ip")"
+      case "$v6_ip" in
+        *:*)
+          IPV6_REACHABLE=1
+          IPV6_IP="$v6_ip"
+          IPV6_CC="$(to_upper "$(json_get_path "$v6_body" "country_code")")"
+          ;;
+      esac
+    fi
+  fi
+
+  if [ "$IPV6_REACHABLE" -ne 1 ]; then
+    v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://cloudflare.com/cdn-cgi/trace" 2>/dev/null || true)"
+    if [ -n "$v6_body" ]; then
+      v6_ip="$(printf '%s\n' "$v6_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
+      case "$v6_ip" in
+        *:*)
+          IPV6_REACHABLE=1
+          IPV6_IP="$v6_ip"
+          IPV6_CC="$(to_upper "$(printf '%s\n' "$v6_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+          ;;
+      esac
+    fi
+  fi
+
+  if [ "$IPV6_REACHABLE" -ne 1 ]; then
+    v6_body="$(curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://api6.ipify.org?format=json" 2>/dev/null || true)"
+    if [ -n "$v6_body" ]; then
+      v6_ip="$(json_get_path "$v6_body" "ip")"
+      case "$v6_ip" in
+        *:*)
+          IPV6_REACHABLE=1
+          IPV6_IP="$v6_ip"
+          IPV6_CC=""
+          ;;
+      esac
+    fi
+  fi
+
+  if [ "$IPV6_REACHABLE" -ne 1 ]; then
+    inspect_local_ipv6_flags
+    if [ "$HAS_LOCAL_GLOBAL_V6" -eq 1 ]; then
+      IPV6_STATUS="warn"
+      IPV6_CODE="ipv6_local_enabled"
+    else
+      IPV6_STATUS="pass"
+      IPV6_CODE="ipv6_unreachable"
+    fi
+  else
+    v6_reg="$(classify_region "$IPV6_CC")"
+    if [ "$v6_reg" = "unsupported" ]; then
+      IPV6_STATUS="fail"
+      IPV6_CODE="ipv6_unsupported_leak"
+    elif [ -n "$ACTIVE_CC" ] && [ -n "$IPV6_CC" ] && [ "$ACTIVE_CC" != "$IPV6_CC" ]; then
+      IPV6_STATUS="warn"
+      IPV6_CODE="ipv6_region_split"
+    else
+      IPV6_STATUS="pass"
+      IPV6_CODE="ipv6_aligned"
+    fi
+  fi
+fi
+
+# --- 5. DNS & Connectivity Check ---
+
+classify_resolved_ip() {
+  local ip="$1"
+  case "$ip" in
+    127.*|"::1") printf 'loopback' ;;
+    0.0.0.0|"::") printf 'unspecified' ;;
+    198.18.*|198.19.*) printf 'fake_ip' ;;
+    10.*|192.168.*|169.254.*) printf 'private' ;;
+    172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) printf 'private' ;;
+    fe80:*|fc*|fd*) printf 'private' ;;
+    *) printf 'public' ;;
+  esac
+}
+
+resolve_host_ips() {
+  local host="$1"
+  if command -v dscacheutil >/dev/null 2>&1; then
+    dscacheutil -q host -a name "$host" 2>/dev/null | awk '/^(ip_address|ipv6_address):/ {print $2}'
+  elif command -v getent >/dev/null 2>&1; then
+    getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u
+  elif command -v nslookup >/dev/null 2>&1; then
+    nslookup "$host" 2>/dev/null | awk '/^Address: / && NR>2 {print $2}'
+  fi
+}
+
+DNS_STATUS="info"
+DNS_HAS_HIJACK=0
+DNS_HAS_FAKE_IP=0
+DNS_HAS_TLS_ERR=0
+DNS_UNREACHABLE_HOSTS=""
+DNS_MAX_RTT=0
+CLAUDE_AI_SUMMARY=""
+API_ANTHROPIC_SUMMARY=""
+OS_DNS_SERVERS=""
+OS_DNS_HAS_DOMESTIC=0
+DNS_RESOLVER_IP=""
+DNS_RESOLVER_CC=""
+DNS_LEAK_STATUS="clean"
+TUN_ACTIVE=0
+MISSING_TUN_WARN=0
+
+classify_dns_server() {
+  case "$1" in
+    114.114.114.114|114.114.115.115|223.5.5.5|223.6.6.6|119.29.29.29|182.254.116.116|180.76.76.76|101.226.4.6|218.30.118.6|123.125.81.6|1.2.4.8|210.2.4.8|180.184.1.1|180.184.2.2|117.50.10.10|117.50.20.20)
+      printf 'domestic'
+      ;;
+    127.*|"::1"|10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|198.18.*|198.19.*)
+      printf 'local'
+      ;;
+    *)
+      printf 'public'
+      ;;
+  esac
+}
+
+detect_system_dns() {
+  local raw_ips=""
+  if [ "$PLATFORM" = "darwin" ] && command -v scutil >/dev/null 2>&1; then
+    raw_ips="$(scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\][[:space:]]*:/ {print $3}' | awk '!seen[$0]++' | head -n 6)"
+  elif [ -r /etc/resolv.conf ]; then
+    raw_ips="$(awk '/^nameserver[[:space:]]+/ {print $2}' /etc/resolv.conf 2>/dev/null | awk '!seen[$0]++' | head -n 6)"
+  fi
+  local srv
+  for srv in $raw_ips; do
+    [ -z "$srv" ] && continue
+    OS_DNS_SERVERS="${OS_DNS_SERVERS:+$OS_DNS_SERVERS, }${srv}"
+    if [ "$(classify_dns_server "$srv")" = "domestic" ]; then
+      OS_DNS_HAS_DOMESTIC=1
+    fi
+  done
+}
+
+probe_dns_egress() {
+  local txt_out=""
+  if command -v dig >/dev/null 2>&1; then
+    txt_out="$(dig +short +time=2 +tries=1 TXT whoami.ds.akahelp.net 2>/dev/null || true)"
+  elif command -v nslookup >/dev/null 2>&1; then
+    txt_out="$(nslookup -timeout=2 -type=txt whoami.ds.akahelp.net 2>/dev/null || true)"
+  fi
+  [ -z "$txt_out" ] && return 0
+
+  DNS_RESOLVER_IP="$(printf '%s\n' "$txt_out" | awk '
+    /"ns"/ {
+      for (i=1; i<=NF; i++) {
+        gsub(/"/, "", $i)
+        if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || $i ~ /:/) {
+          if ($i != "ns") { print $i; exit }
+        }
+      }
+    }
+  ')"
+  [ -z "$DNS_RESOLVER_IP" ] && return 0
+
+  local e_body=""
+  if [ -n "$ACTIVE_PROXY_URL" ]; then
+    e_body="$(curl -fsS --max-time 3 -x "$ACTIVE_PROXY_URL" "https://ipwho.is/${DNS_RESOLVER_IP}" 2>/dev/null || true)"
+  else
+    e_body="$(curl -4 --noproxy '*' -fsS --max-time 3 "https://ipwho.is/${DNS_RESOLVER_IP}" 2>/dev/null || true)"
+  fi
+  if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+    DNS_RESOLVER_CC="$(to_upper "$(json_get_path "$e_body" "country_code")")"
+    return 0
+  fi
+
+  if [ -n "$ACTIVE_PROXY_URL" ]; then
+    e_body="$(curl -fsS --max-time 3 -x "$ACTIVE_PROXY_URL" "https://ipinfo.io/${DNS_RESOLVER_IP}/json" 2>/dev/null || true)"
+  else
+    e_body="$(curl -4 --noproxy '*' -fsS --max-time 3 "https://ipinfo.io/${DNS_RESOLVER_IP}/json" 2>/dev/null || true)"
+  fi
+  if [ -n "$e_body" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+    DNS_RESOLVER_CC="$(to_upper "$(json_get_path "$e_body" "country")")"
+  fi
+}
+
+detect_system_dns
+
+probe_endpoint() {
+  local host="$1"
+  local short_name="$2"
+  local ips
+  ips="$(resolve_host_ips "$host" || true)"
+  local hijack=0
+  local fake=0
+  for ip in $ips; do
+    local cls
+    cls="$(classify_resolved_ip "$ip")"
+    if [ "$cls" = "loopback" ] || [ "$cls" = "unspecified" ] || [ "$cls" = "private" ]; then
+      hijack=1
+    elif [ "$cls" = "fake_ip" ]; then
+      fake=1
+    fi
+  done
+
+  [ "$hijack" -eq 1 ] && DNS_HAS_HIJACK=1
+  [ "$fake" -eq 1 ] && DNS_HAS_FAKE_IP=1
+
+  local curl_out=""
+  local curl_rc=0
+  if [ -n "$ACTIVE_PROXY_URL" ]; then
+    curl_out="$(curl -sS -I --max-time "$TIMEOUT_SEC" -x "$ACTIVE_PROXY_URL" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
+  else
+    curl_out="$(curl -sS -I --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
+  fi
+
+  local code="000"
+  local rtt_ms="0"
+  if [ "$curl_rc" -eq 0 ]; then
+    code="$(printf '%s' "$curl_out" | awk '{print $1}')"
+    rtt_ms="$(printf '%s' "$curl_out" | awk '{printf "%d", $2 * 1000}')"
+    if [ "$code" = "405" ]; then
+      if [ -n "$ACTIVE_PROXY_URL" ]; then
+        curl_out="$(curl -sS --max-time "$TIMEOUT_SEC" -x "$ACTIVE_PROXY_URL" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
+      else
+        curl_out="$(curl -sS --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
+      fi
+      if [ "$curl_rc" -eq 0 ]; then
+        code="$(printf '%s' "$curl_out" | awk '{print $1}')"
+        rtt_ms="$(printf '%s' "$curl_out" | awk '{printf "%d", $2 * 1000}')"
+      fi
+    fi
+  fi
+
+  local ep_summary=""
+  if [ "$hijack" -eq 1 ]; then
+    ep_summary="${short_name}:hijack"
+  elif [ "$curl_rc" -eq 35 ] || [ "$curl_rc" -eq 51 ] || [ "$curl_rc" -eq 60 ] || [ "$curl_rc" -eq 77 ]; then
+    DNS_HAS_TLS_ERR=1
+    ep_summary="${short_name}:tls_err"
+  elif [ "$curl_rc" -ne 0 ] || [ "$code" = "000" ] || [ "$code" = "451" ]; then
+    DNS_UNREACHABLE_HOSTS="${DNS_UNREACHABLE_HOSTS:+$DNS_UNREACHABLE_HOSTS, }${host}"
+    ep_summary="${short_name}:err"
+  else
+    ep_summary="${short_name}:${rtt_ms}ms"
+    if [ "$rtt_ms" -gt "$DNS_MAX_RTT" ]; then
+      DNS_MAX_RTT="$rtt_ms"
+    fi
+  fi
+
+  if [ "$short_name" = "claude.ai" ]; then
+    CLAUDE_AI_SUMMARY="$ep_summary"
+  else
+    API_ANTHROPIC_SUMMARY="$ep_summary"
+  fi
+}
+
+if [ "$OFFLINE_MODE" -ne 1 ]; then
+  probe_endpoint "claude.ai" "claude.ai"
+  probe_endpoint "api.anthropic.com" "api"
+  probe_dns_egress
+
+  dns_res_cls="public"
+  [ -n "$DNS_RESOLVER_IP" ] && dns_res_cls="$(classify_dns_server "$DNS_RESOLVER_IP")"
+  dns_res_reg="unknown"
+  [ -n "$DNS_RESOLVER_CC" ] && dns_res_reg="$(classify_region "$DNS_RESOLVER_CC")"
+
+  if [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
+    if [ "$dns_res_reg" = "unsupported" ] || [ "$dns_res_cls" = "domestic" ] || [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
+      DNS_LEAK_STATUS="fakeip_domestic_underlying"
+    fi
+  else
+    if [ "$dns_res_reg" = "unsupported" ]; then
+      DNS_LEAK_STATUS="leak_unsupported"
+    elif [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ] || [ "$dns_res_cls" = "domestic" ]; then
+      DNS_LEAK_STATUS="domestic_resolver"
+    elif [ -n "$DNS_RESOLVER_CC" ] && [ -n "$ACTIVE_CC" ] && [ "$DNS_RESOLVER_CC" != "$ACTIVE_CC" ]; then
+      DNS_LEAK_STATUS="leak_mismatch"
+    fi
+  fi
+
+  if [ "$DNS_HAS_HIJACK" -eq 1 ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ] || [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
+    DNS_STATUS="fail"
+  elif [ "$DNS_MAX_RTT" -gt 2000 ] || [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
+    DNS_STATUS="warn"
+  else
+    DNS_STATUS="pass"
+  fi
+fi
+
+if [ "$TUN_ROUTE_ACTIVE" -eq 1 ] || [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
+  TUN_ACTIVE=1
+fi
+if [ "$ACTIVE_SOURCE" = "direct" ] && [ "$TUN_ACTIVE" -eq 1 ]; then
+  ACTIVE_SOURCE="tun_proxy"
+fi
+if { [ "$SYS_PROXY_ENABLED" -eq 1 ] || [ "$ENV_PROXY_ENABLED" -eq 1 ]; } && [ "$TUN_ACTIVE" -eq 0 ]; then
+  MISSING_TUN_WARN=1
+fi
+
+# --- 6. Environment Consistency & Safe ~/.claude/settings.json Check ---
+
+LOCAL_TZ=""
+if [ -n "${TZ:-}" ]; then
+  LOCAL_TZ="$TZ"
+elif [ -L /etc/localtime ]; then
+  LOCAL_TZ="$(readlink /etc/localtime 2>/dev/null | sed -E 's#^.*/zoneinfo/##' || true)"
+elif command -v timedatectl >/dev/null 2>&1; then
+  LOCAL_TZ="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+fi
+[ -z "$LOCAL_TZ" ] && LOCAL_TZ="$(date +%Z 2>/dev/null || echo unknown)"
+
+LOCAL_LOCALE="${LC_ALL:-${LANG:-en-US}}"
+LOCAL_LOCALE="$(printf '%s' "$LOCAL_LOCALE" | sed -E 's/\..*$//; s/_/-/g')"
+[ -z "$LOCAL_LOCALE" ] && LOCAL_LOCALE="unknown"
+
+infer_country_from_tz() {
+  case "$1" in
+    Asia/Shanghai|Asia/Chongqing|Asia/Urumqi|CST) printf 'CN' ;;
+    Asia/Hong_Kong|HKT) printf 'HK' ;;
+    Asia/Macau) printf 'MO' ;;
+    Asia/Tokyo|JST) printf 'JP' ;;
+    Asia/Singapore) printf 'SG' ;;
+    Asia/Seoul|KST) printf 'KR' ;;
+    Asia/Taipei) printf 'TW' ;;
+    Europe/London) printf 'GB' ;;
+    Europe/Berlin) printf 'DE' ;;
+    Europe/Paris) printf 'FR' ;;
+    Europe/Amsterdam) printf 'NL' ;;
+    Australia/Sydney|Australia/Melbourne) printf 'AU' ;;
+    America/Toronto|America/Vancouver) printf 'CA' ;;
+    America/*|EST|EDT|PST|PDT|CST6CDT) printf 'US' ;;
+    *) printf '' ;;
+  esac
+}
+
+TZ_COUNTRY="$(infer_country_from_tz "$LOCAL_TZ")"
+TZ_MISMATCH=0
+if [ -n "$TZ_COUNTRY" ] && [ -n "$ACTIVE_CC" ] && [ "$TZ_COUNTRY" != "$ACTIVE_CC" ]; then
+  TZ_MISMATCH=1
+fi
+
+classify_base_url() {
+  local u="$1"
+  if [ -z "$u" ]; then
+    printf ''
+    return
+  fi
+  local host
+  host="$(printf '%s' "$u" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^\[([^]]+)\].*#\1#; s#[:/?#].*$##' | tr '[:upper:]' '[:lower:]')"
+  case "$host" in
+    api.anthropic.com) printf 'official' ;;
+    127.0.0.1|localhost|::1|0.0.0.0) printf 'local_gateway' ;;
+    *) printf 'remote_gateway' ;;
+  esac
+}
+
+ENV_BASE_URL="$(redact_base_url "${ANTHROPIC_BASE_URL:-}")"
+SETTINGS_BASE_URL=""
+SETTINGS_PROXY=""
+SETTINGS_NO_PROXY=""
+SETTINGS_PATH="${HOME}/.claude/settings.json"
+SETTINGS_LOCAL_PATH="${HOME}/.claude/settings.local.json"
+SETTINGS_LOCAL_FOUND=0
+BASE_URL_SOURCE=""
+TLS_VERIF_DISABLED=0
+HAS_API_KEY_SET=0
+HAS_AUTH_TOKEN_SET=0
+AUTH_ENV_CONFLICT=0
+CLOUD_OVERRIDE_KEYS=""
+
+[ "${NODE_TLS_REJECT_UNAUTHORIZED:-}" = "0" ] && TLS_VERIF_DISABLED=1
+[ -n "${ANTHROPIC_API_KEY:-}" ] && HAS_API_KEY_SET=1
+[ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && HAS_AUTH_TOKEN_SET=1
+
+for ck in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
+  eval "cval=\"\${${ck}:-}\""
+  if [ -n "$cval" ] && [ "$cval" != "0" ] && [ "$cval" != "false" ]; then
+    CLOUD_OVERRIDE_KEYS="${CLOUD_OVERRIDE_KEYS:+$CLOUD_OVERRIDE_KEYS, }${ck}"
+  fi
+done
+
+read_safe_claude_settings() {
+  local sfile="$1"
+  local slabel="$2"
+  [ -f "$sfile" ] || return 0
+  local sraw=""
+  sraw="$(cat "$sfile" 2>/dev/null || true)"
+  [ -z "$sraw" ] && return 0
+
+  if [ "$slabel" = "~/.claude/settings.local.json" ]; then
+    SETTINGS_LOCAL_FOUND=1
+  fi
+
+  local r_base r_proxy r_noproxy r_tls r_ck
+  r_base="$(json_get_path "$sraw" "env.ANTHROPIC_BASE_URL")"
+  if [ -n "$r_base" ]; then
+    SETTINGS_BASE_URL="$(redact_base_url "$r_base")"
+    BASE_URL_SOURCE="$slabel"
+  fi
+
+  r_proxy="$(json_get_path "$sraw" "env.HTTPS_PROXY")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.https_proxy")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.HTTP_PROXY")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.http_proxy")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.ALL_PROXY")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.all_proxy")"
+  [ -n "$r_proxy" ] && SETTINGS_PROXY="$(redact_proxy_url "$r_proxy")"
+
+  r_noproxy="$(json_get_path "$sraw" "env.NO_PROXY")"
+  [ -z "$r_noproxy" ] && r_noproxy="$(json_get_path "$sraw" "env.no_proxy")"
+  [ -n "$r_noproxy" ] && SETTINGS_NO_PROXY="$r_noproxy"
+
+  r_tls="$(json_get_path "$sraw" "env.NODE_TLS_REJECT_UNAUTHORIZED")"
+  [ "$r_tls" = "0" ] && TLS_VERIF_DISABLED=1
+
+  # Key-presence check ONLY: never capture or print secret values
+  if printf '%s' "$sraw" | grep -qE '"ANTHROPIC_API_KEY"[[:space:]]*:[[:space:]]*"[^"]+"'; then
+    HAS_API_KEY_SET=1
+  fi
+  if printf '%s' "$sraw" | grep -qE '"ANTHROPIC_AUTH_TOKEN"[[:space:]]*:[[:space:]]*"[^"]+"'; then
+    HAS_AUTH_TOKEN_SET=1
+  fi
+
+  for ck in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
+    r_ck="$(json_get_path "$sraw" "env.${ck}")"
+    if [ -n "$r_ck" ] && [ "$r_ck" != "0" ] && [ "$r_ck" != "false" ]; then
+      case ", $CLOUD_OVERRIDE_KEYS, " in
+        *", $ck, "*) ;;
+        *) CLOUD_OVERRIDE_KEYS="${CLOUD_OVERRIDE_KEYS:+$CLOUD_OVERRIDE_KEYS, }${ck}" ;;
+      esac
+    fi
+  done
+}
+
+# Allowlist-only read of non-secret network fields from ~/.claude/settings.json and settings.local.json
+read_safe_claude_settings "$SETTINGS_PATH" "~/.claude/settings.json"
+read_safe_claude_settings "$SETTINGS_LOCAL_PATH" "~/.claude/settings.local.json"
+
+if [ "$HAS_API_KEY_SET" -eq 1 ] && [ "$HAS_AUTH_TOKEN_SET" -eq 1 ]; then
+  AUTH_ENV_CONFLICT=1
+fi
+
+SETTINGS_NO_PROXY_BYPASS=0
+if [ -n "$SETTINGS_NO_PROXY" ]; then
+  saved_bypass="$NO_PROXY_BYPASSED"
+  saved_matched="$NO_PROXY_MATCHED"
+  check_no_proxy_risk "$SETTINGS_NO_PROXY"
+  SETTINGS_NO_PROXY_BYPASS=$NO_PROXY_BYPASSED
+  NO_PROXY_BYPASSED="$saved_bypass"
+  NO_PROXY_MATCHED="$saved_matched"
+fi
+
+SETTINGS_PROXY_CONFLICT=0
+if [ -n "$SETTINGS_PROXY" ] && [ -n "$ENV_PRIMARY_SAFE" ] && [ "$SETTINGS_PROXY" != "$ENV_PRIMARY_SAFE" ]; then
+  SETTINGS_PROXY_CONFLICT=1
+fi
+
+ACTIVE_BASE_URL="${SETTINGS_BASE_URL:-$ENV_BASE_URL}"
+if [ -z "$BASE_URL_SOURCE" ] && [ -n "$ENV_BASE_URL" ]; then
+  BASE_URL_SOURCE="env"
+fi
+BASE_URL_KIND="$(classify_base_url "$ACTIVE_BASE_URL")"
+
+ENV_STATUS="pass"
+if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || [ "$TLS_VERIF_DISABLED" -eq 1 ] || [ "$AUTH_ENV_CONFLICT" -eq 1 ]; then
+  ENV_STATUS="warn"
+elif [ "$TZ_MISMATCH" -eq 1 ] || { [ -n "$BASE_URL_KIND" ] && [ "$BASE_URL_KIND" != "official" ]; } || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then
+  ENV_STATUS="info"
+fi
+
+# --- 7. Scoring & Findings Accumulation ---
+
+SCORE=100
+HAS_FAIL=0
+HAS_WARN_OR_FAIL=0
+FINDINGS_RAW=""
+
+add_finding() {
+  local id="$1"
+  local sev="$2"
+  local pts="$3"
+  local title="$4"
+  local detail="$5"
+  local fix="$6"
+  if [ "$pts" -gt 0 ]; then
+    SCORE=$((SCORE - pts))
+  fi
+  [ "$sev" = "fail" ] && HAS_FAIL=1
+  if [ "$sev" = "warn" ] || [ "$sev" = "fail" ]; then
+    HAS_WARN_OR_FAIL=1
+  fi
+  FINDINGS_RAW="${FINDINGS_RAW}${id}${US_SEP}${sev}${US_SEP}${pts}${US_SEP}${title}${US_SEP}${detail}${US_SEP}${fix}
+"
+}
+
+if [ "$OFFLINE_MODE" -ne 1 ]; then
+  if [ "$ACTIVE_OK" -ne 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "egress_probe_failed" "warn" 25 \
+        "Could not determine public egress IP" \
+        "All public IP lookup providers failed or timed out. Verify proxy reachability or raise --timeout." \
+        "--timeout 8000"
+    else
+      add_finding "egress_probe_failed" "warn" 25 \
+        "无法探测当前出口 IP" \
+        "所有公网 IP 查询源均超时或失败，请检查代理端口是否存活或放宽 --timeout。" \
+        "--timeout 8000"
+    fi
+  else
+    if [ "$ACTIVE_REGION_STATUS" = "unsupported" ]; then
+      if [ "$LANG_MODE" = "en" ]; then
+        add_finding "egress_unsupported_region" "fail" 45 \
+          "Egress country is unsupported by Anthropic" \
+          "Active egress is in ${ACTIVE_CC:-unknown}, which triggers region blocks or account bans." \
+          "Switch your proxy node to a supported country (e.g., US, JP, SG, GB)."
+      else
+        add_finding "egress_unsupported_region" "fail" 45 \
+          "出口地区不在 Anthropic 支持列表内" \
+          "当前主出口地区为 ${ACTIVE_CC:-未知}，直接访问会触发风控拦截或封号。" \
+          "请将代理切换至 US / JP / SG / GB 等受支持地区节点。"
+      fi
+    elif [ "$ACTIVE_REGION_STATUS" = "unknown" ]; then
+      if [ "$LANG_MODE" = "en" ]; then
+        add_finding "egress_unknown_region" "warn" 10 \
+          "Egress country could not be verified" \
+          "Reported country code \"${ACTIVE_CC:-unknown}\". Confirm node exit location manually." ""
+      else
+        add_finding "egress_unknown_region" "warn" 10 \
+          "出口地区未能明确识别" \
+          "探测到的地区代码为 ${ACTIVE_CC:-未知}，请核实节点实际落地位置。" ""
+      fi
+    fi
+
+    if [ "$ACTIVE_ASN_TYPE" = "datacenter" ]; then
+      if [ "$ACTIVE_IS_RELAY_VPS" -eq 1 ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          add_finding "egress_datacenter_asn" "warn" 20 \
+            "Exit IP belongs to a Datacenter / VPS ASN" \
+            "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Common shared/relay VPS ASN (medium-high risk); prefer residential or dedicated clean ISP." ""
+        else
+          add_finding "egress_datacenter_asn" "warn" 20 \
+            "当前出口为常见机房 / VPS ASN" \
+            "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}（常见中转/机房 ASN，中高风险）。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
+        fi
+      else
+        if [ "$LANG_MODE" = "en" ]; then
+          add_finding "egress_datacenter_asn" "warn" 20 \
+            "Exit IP belongs to a Datacenter / VPS ASN" \
+            "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs." ""
+        else
+          add_finding "egress_datacenter_asn" "warn" 20 \
+            "当前出口为常见机房 / VPS ASN" \
+            "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
+        fi
+      fi
+    elif [ "$ACTIVE_ASN_TYPE" = "transit" ]; then
+      if [ "$LANG_MODE" = "en" ]; then
+        add_finding "egress_transit_asn" "warn" 10 \
+          "Exit IP belongs to an upstream backbone / transit ASN" \
+          "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Not a consumer residential ISP (often shared datacenter or multi-tenant relay); confirm IP cleanliness." ""
+      else
+        add_finding "egress_transit_asn" "warn" 10 \
+          "当前出口为骨干转接/托管商 ASN" \
+          "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。不属于终端家庭宽带（多见于机房上游或多人共用线路），建议确认出口纯净度。" ""
+      fi
+    elif [ "$ACTIVE_ASN_TYPE" = "vpn" ]; then
+      if [ "$LANG_MODE" = "en" ]; then
+        add_finding "egress_vpn_asn" "warn" 20 \
+          "Exit IP belongs to a commercial VPN ASN" \
+          "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared public VPN exits face higher abuse/risk scoring." ""
+      else
+        add_finding "egress_vpn_asn" "warn" 20 \
+          "当前出口为商业 VPN 公共出口" \
+          "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。公共 VPN 出口并发混杂度高，更容易遇到风控校验。" ""
+      fi
+    elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
+      if [ "$LANG_MODE" = "en" ]; then
+        if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
+          add_finding "egress_unknown_asn" "info" 0 \
+            "Egress ASN not yet in built-in list" \
+            "Reported owner: ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}. Not matched as residential or datacenter; verify your line type manually." ""
+        else
+          add_finding "egress_unknown_asn" "info" 0 \
+            "Egress ASN not yet in built-in list" \
+            "IP provider did not return ASN or org metadata." ""
+        fi
+      else
+        if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
+          add_finding "egress_unknown_asn" "info" 0 \
+            "出口 ASN 暂未收录于内置规则库" \
+            "探测归属为 ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}，暂无法自动判定住宅或机房性质，请结合线路来源自行确认。" ""
+        else
+          add_finding "egress_unknown_asn" "info" 0 \
+            "出口 ASN 暂未收录于内置规则库" \
+            "当前查询源未返回 ASN 与组织信息，请结合实际线路自行确认。" ""
+        fi
+      fi
+    fi
+  fi
+
+  if [ "$WEB_API_SPLIT_CODE" = "region_split" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "anthropic_web_api_region_split" "fail" 25 \
+        "claude.ai and api.anthropic.com exit in different countries" \
+        "claude.ai exits in ${ACTIVE_CC:-?} while api.anthropic.com exits in ${API_TRACE_CC:-?}. Often caused by rules matching claude.ai but missing anthropic.com." \
+        "Route both claude.ai and anthropic.com to the same proxy group/region."
+    else
+      add_finding "anthropic_web_api_region_split" "fail" 25 \
+        "claude.ai 与 api.anthropic.com 出口地区分裂" \
+        "网页端出口在 ${ACTIVE_CC:-?}，但 API 接口出口在 ${API_TRACE_CC:-?}；常见于分流规则只配了 claude.ai 而漏了 api.anthropic.com。" \
+        "请将 DOMAIN-SUFFIX,anthropic.com 与 DOMAIN-SUFFIX,claude.ai 统一指向同一地区策略组。"
+    fi
+  elif [ "$WEB_API_SPLIT_CODE" = "ip_split" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "anthropic_web_api_ip_split" "warn" 10 \
+        "claude.ai and api.anthropic.com use different exit IPs" \
+        "Both resolve to the same country but hit different exit IPs; verify both domains share one proxy node." ""
+    else
+      add_finding "anthropic_web_api_ip_split" "warn" 10 \
+        "claude.ai 与 api.anthropic.com 出口 IP 不一致" \
+        "网页端与 API 接口虽然同国但落在了不同出口 IP，建议检查分流策略是否指向同一节点。" ""
+    fi
+  fi
+
+  if [ "$IPV6_CODE" = "ipv6_unsupported_leak" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "ipv6_unsupported_leak" "fail" 30 \
+        "Direct IPv6 leak into unsupported region" \
+        "Direct IPv6 resolves from ${IPV6_CC:-unsupported region} while your proxy only covers IPv4." \
+        "Disable IPv6 on the active interface or route IPv6 through your proxy/TUN."
+    else
+      add_finding "ipv6_unsupported_leak" "fail" 30 \
+        "检测到 IPv6 裸连泄露（高危）" \
+        "直连 IPv6 出口落在 ${IPV6_CC:-不受支持地区}，而代理仅接管了 IPv4；双栈请求可能直接暴露真实地区。" \
+        "macOS 排查命令: networksetup -setv6off \"Wi-Fi\"  (或在代理中开启 IPv6 接管)"
+    fi
+  elif [ "$IPV6_CODE" = "ipv6_region_split" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "ipv6_region_split" "warn" 15 \
+        "IPv4 and IPv6 egress countries differ" \
+        "IPv4 exits in ${ACTIVE_CC:-?} while direct IPv6 exits in ${IPV6_CC:-?}." \
+        "Disable local IPv6 or ensure IPv6 uses the same exit region as IPv4."
+    else
+      add_finding "ipv6_region_split" "warn" 15 \
+        "IPv4 与 IPv6 出口地区不一致" \
+        "IPv4 出口在 ${ACTIVE_CC:-?}，但直连 IPv6 出口在 ${IPV6_CC:-?}，双栈切换易触发会话异常。" \
+        "建议关闭系统 IPv6 或确保代理同时接管 IPv6 流量。"
+    fi
+  elif [ "$IPV6_CODE" = "ipv6_local_enabled" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      if [ "$HAS_CN_GLOBAL_V6" -eq 1 ]; then
+        add_finding "ipv6_local_enabled" "warn" 5 \
+          "Local interface still has global IPv6 enabled" \
+          "Direct IPv6 probe timed out, but a global IPv6 address (domestic ISP prefix) is bound locally. Switching networks or dropping TUN could leak IPv6." \
+          "Disable IPv6 on Wi-Fi/Ethernet or enable IPv6 handling in your proxy."
+      else
+        add_finding "ipv6_local_enabled" "warn" 5 \
+          "Local interface still has global IPv6 enabled" \
+          "Direct IPv6 probe timed out, but a global IPv6 address is bound locally. Switching networks or dropping TUN could leak IPv6." \
+          "Disable IPv6 on Wi-Fi/Ethernet or enable IPv6 handling in your proxy."
+      fi
+    else
+      if [ "$HAS_CN_GLOBAL_V6" -eq 1 ]; then
+        add_finding "ipv6_local_enabled" "warn" 5 \
+          "本地网卡仍启用全局 IPv6（存在回退泄露隐患）" \
+          "当前直连 IPv6 探测超时，但本机网卡仍绑定全局 IPv6 地址（含国内运营商前缀）。若网络切换或短暂断开 TUN，请求可能从本地 IPv6 裸连。" \
+          "macOS 可用: networksetup -setv6off \"Wi-Fi\"（或确认代理已接管 IPv6）。"
+      else
+        add_finding "ipv6_local_enabled" "warn" 5 \
+          "本地网卡仍启用全局 IPv6（存在回退泄露隐患）" \
+          "当前直连 IPv6 探测超时，但本机网卡仍绑定全局 IPv6 地址。若网络切换或短暂断开 TUN，请求可能从本地 IPv6 裸连。" \
+          "macOS 可用: networksetup -setv6off \"Wi-Fi\"（或确认代理已接管 IPv6）。"
+      fi
+    fi
+  fi
+fi
+
+case "$PROXY_CODE" in
+  no_proxy_bypass)
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "no_proxy_bypass" "fail" 25 \
+        "NO_PROXY bypasses Anthropic domains" \
+        "Matched pattern(s): ${NO_PROXY_MATCHED}. Terminal tools will bypass your proxy." \
+        "Remove * and anthropic.com / claude.ai from NO_PROXY."
+    else
+      add_finding "no_proxy_bypass" "fail" 25 \
+        "NO_PROXY 规则绕过了 Anthropic 域名" \
+        "命中规则: ${NO_PROXY_MATCHED}。这会导致 Claude Code 终端无视代理直接裸连。" \
+        "请从 NO_PROXY 中移除 * 或 anthropic.com / claude.ai。"
+    fi
+    ;;
+  system_on_env_empty_split)
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "proxy_split_system_vs_terminal" "fail" 25 \
+        "Proxy split: Browser proxied, terminal direct" \
+        "System proxy is ON (${SYS_CC:-?}) while terminal proxy env is empty (direct ${DIRECT_CC:-?}). Claude Web works, but Claude Code leaks direct." \
+        "export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>"
+    else
+      add_finding "proxy_split_system_vs_terminal" "fail" 25 \
+        "浏览器走了代理，但终端直连（分流分裂）" \
+        "系统代理已开启（出口 ${SYS_CC:-?}），但终端未设置 HTTP(S)_PROXY（直连出口 ${DIRECT_CC:-?}）。Claude 网页版正常，Claude Code 会直接裸连封号。" \
+        "export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>"
+    fi
+    ;;
+  system_on_env_empty_tun_masked|system_on_env_empty_unverified)
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "proxy_env_missing_tun_masked" "warn" 10 \
+        "System proxy ON, terminal env vars unset" \
+        "Direct IP matches system proxy (likely masked by TUN mode) or unverified offline. Disabling TUN would expose Claude Code." \
+        "Also export HTTPS_PROXY / ALL_PROXY in your shell profile as a safeguard."
+    else
+      add_finding "proxy_env_missing_tun_masked" "warn" 10 \
+        "系统代理已开但终端环境变量为空" \
+        "当前直连与系统代理同出口（可能开启了 TUN 模式）或离线未联网核对。若关闭 TUN，Claude Code 将直接裸连。" \
+        "建议同时在 ~/.zshrc 配置 HTTPS_PROXY / ALL_PROXY，或确保 TUN 始终开启。"
+    fi
+    ;;
+  system_env_region_mismatch)
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "proxy_system_env_mismatch" "warn" 10 \
+        "System proxy and terminal proxy exit in different countries" \
+        "System proxy exits in ${SYS_CC:-?}, terminal env exits in ${ENV_CC:-?}." \
+        "Point both OS system proxy and terminal env vars to the same local proxy port."
+    else
+      add_finding "proxy_system_env_mismatch" "warn" 10 \
+        "系统代理与终端代理出口地区不一致" \
+        "系统代理出口为 ${SYS_CC:-?}，终端环境变量出口为 ${ENV_CC:-?}，网页与 Claude Code 同号双地登录易触发风控。" \
+        "请统一浏览器系统代理与终端环境变量指向同一本地代理端口。"
+    fi
+    ;;
+  env_on_system_off_direct_unsupported)
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "proxy_env_only_browser_risk" "warn" 10 \
+        "Terminal proxy ON, OS system proxy OFF" \
+        "Direct IPv4 is in ${DIRECT_CC:-?} (unsupported). Claude Web/Desktop may leak unless TUN or browser extension is active." \
+        "Enable OS system proxy or TUN mode before opening Claude Web or Desktop."
+    else
+      add_finding "proxy_env_only_browser_risk" "warn" 10 \
+        "仅终端设置了代理，系统代理未开启" \
+        "裸连出口为 ${DIRECT_CC:-?}（非支持区）。若未开启 TUN 或浏览器插件代理，网页端与桌面端会裸连。" \
+        "使用网页端或桌面端前，请确认系统代理或 TUN 模式已开启。"
+    fi
+    ;;
+esac
+
+if [ "$MISSING_TUN_WARN" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "tun_not_active" "warn" 5 \
+      "System/Env proxy enabled without TUN takeover" \
+      "No TUN virtual NIC or Fake-IP route was detected. Electron desktop apps, WebRTC, or Go/Node child tools may ignore OS proxy." \
+      "Enable TUN (enhanced) mode in Clash / Mihomo / Surge."
+  else
+    add_finding "tun_not_active" "warn" 5 \
+      "已开系统/终端代理，但未检测到 TUN 接管" \
+      "当前未检测到活跃 TUN 虚拟网卡或 Fake-IP 接管。Electron 桌面端、浏览器 WebRTC 或部分子进程可能绕过系统代理。" \
+      "建议开启 Clash / Mihomo / Surge 的 TUN 模式（增强模式）。"
+  fi
+fi
+
+if [ "$LOOPBACK_MISSING" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "proxy_missing_localhost_bypass" "warn" 5 \
+      "Proxy bypass list omits localhost / 127.0.0.1" \
+      "Source (${LOOPBACK_SOURCES}) is missing ${LOOPBACK_MISSING_ITEMS}. Claude Code OAuth login (localhost callback) or cc-switch may route through the proxy and fail." \
+      "Add localhost,127.0.0.1,::1 to system proxy bypass / NO_PROXY."
+  else
+    add_finding "proxy_missing_localhost_bypass" "warn" 5 \
+      "代理绕过列表缺少 localhost / 127.0.0.1" \
+      "当前配置 (${LOOPBACK_SOURCES}) 缺少 ${LOOPBACK_MISSING_ITEMS}，可能导致 Claude Code OAuth 回调或 cc-switch 本地网关被错误走代理而失败。" \
+      "请将 localhost,127.0.0.1,::1 加入系统忽略列表与 NO_PROXY。"
+  fi
+fi
+
+if [ -n "$ENV_CONFLICTS" ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "proxy_env_var_conflict" "warn" 5 \
+      "Conflicting proxy environment variables detected" \
+      "Conflicting pairs: ${ENV_CONFLICTS}. Different runtimes read uppercase vs lowercase or ALL_PROXY vs HTTPS_PROXY." \
+      "Align HTTP_PROXY / HTTPS_PROXY / ALL_PROXY and their lowercase variants to the same proxy port."
+  else
+    add_finding "proxy_env_var_conflict" "warn" 5 \
+      "代理环境变量大小写/协议端口冲突" \
+      "检测到冲突组合: ${ENV_CONFLICTS}。不同 CLI/SDK 优先读取不同变量，易导致部分请求走错端口或失败。" \
+      "建议统一 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 及其小写变量为同一本地代理。"
+  fi
+fi
+
+if [ "$OFFLINE_MODE" -ne 1 ]; then
+  if [ "$DNS_HAS_HIJACK" -eq 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "dns_hijack" "fail" 25 \
+        "Anthropic DNS resolves to loopback or private IP" \
+        "claude.ai or api.anthropic.com resolved to a local/private address (possible hosts override or DNS hijack)." \
+        "grep -E \"claude|anthropic\" /etc/hosts"
+    else
+      add_finding "dns_hijack" "fail" 25 \
+        "Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）" \
+        "claude.ai 或 api.anthropic.com 被解析到了本地回环/私网地址，请检查本机 hosts 或 DNS 设置。" \
+        "检查命令: grep -E \"claude|anthropic\" /etc/hosts"
+    fi
+  elif [ "$DNS_HAS_TLS_ERR" -eq 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "tls_verification_failed" "fail" 25 \
+        "TLS certificate verification failed" \
+        "TLS validation failed when connecting to Anthropic endpoints (possible MITM or broken proxy CA)." ""
+    else
+      add_finding "tls_verification_failed" "fail" 25 \
+        "HTTPS 证书校验失败" \
+        "连接 Anthropic 时 TLS 证书不可信，可能存在中间人拦截、代理证书问题或链路劫持。" ""
+    fi
+  elif [ -n "$DNS_UNREACHABLE_HOSTS" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "endpoint_unreachable" "fail" 20 \
+        "Anthropic endpoint unreachable" \
+        "Failed to reach: ${DNS_UNREACHABLE_HOSTS} (timeout, reset, or HTTP 451)." \
+        "Verify your active proxy node can reach https://claude.ai and https://api.anthropic.com."
+    else
+      add_finding "endpoint_unreachable" "fail" 20 \
+        "Anthropic 核心域名不可达" \
+        "无法建立安全连接: ${DNS_UNREACHABLE_HOSTS}（可能超时、被重置或返回 451）。" \
+        "请确认当前代理节点可正常访问 https://claude.ai 与 https://api.anthropic.com。"
+    fi
+  elif [ "$DNS_MAX_RTT" -gt 2000 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "endpoint_high_latency" "warn" 5 \
+        "High round-trip latency to Anthropic" \
+        "Peak RTT was ${DNS_MAX_RTT} ms, which may slow down streaming responses." ""
+    else
+      add_finding "endpoint_high_latency" "warn" 5 \
+        "Anthropic 接口往返延迟偏高" \
+        "探测最高往返耗时 ${DNS_MAX_RTT} ms，日常对话或 Claude Code 流式输出可能卡顿。" ""
+    fi
+  fi
+
+  DNS_RESOLVER_IP_OUT="$(mask_ip_addr "$DNS_RESOLVER_IP")"
+  if [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "dns_leak_unsupported" "fail" 20 \
+        "DNS queries leak to an unsupported region" \
+        "DNS resolver exited in ${DNS_RESOLVER_CC:-unsupported region} (${DNS_RESOLVER_IP_OUT:-unknown}) without Fake-IP protection." \
+        "Enable TUN + Fake-IP DNS or DoH via proxy instead of domestic ISP DNS."
+    else
+      add_finding "dns_leak_unsupported" "fail" 20 \
+        "DNS 解析出口泄露至不受支持地区" \
+        "上游 DNS 出口落在 ${DNS_RESOLVER_CC:-不受支持地区}（${DNS_RESOLVER_IP_OUT:-未知}），未使用 Fake-IP 接管且非代理本地解析。" \
+        "建议开启 TUN + Fake-IP（或代理远程 DoH 解析），避免使用 114/223.5 等国内 DNS 直连。"
+    fi
+  elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "dns_domestic_resolver" "warn" 10 \
+        "OS DNS / upstream resolver does not match proxy region" \
+        "OS DNS or resolver (${DNS_RESOLVER_CC:-local}, ${DNS_RESOLVER_IP_OUT:-system}) differs from egress (${ACTIVE_CC:-?})." \
+        "Use TUN Fake-IP or 1.1.1.1 / 8.8.8.8 DoH over proxy to prevent DNS-exit splits."
+    else
+      add_finding "dns_domestic_resolver" "warn" 10 \
+        "本机 DNS 或上游解析与代理地区不一致" \
+        "检测到国内系统 DNS 或 DNS 出口（${DNS_RESOLVER_CC:-本地}${DNS_RESOLVER_IP_OUT:+ · $DNS_RESOLVER_IP_OUT}）与主出口（${ACTIVE_CC:-?}）不匹配。" \
+        "建议开启 TUN Fake-IP 或将代理 DNS 切至海外 DoH（如 1.1.1.1 / 8.8.8.8）。"
+    fi
+  elif [ "$DNS_LEAK_STATUS" = "fakeip_domestic_underlying" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "dns_leak_under_fakeip" "info" 0 \
+        "Underlying domestic DNS detected (Safe under Fake-IP)" \
+        "Local UDP DNS still queries domestic resolver (${DNS_RESOLVER_IP_OUT:-local}), while Anthropic domains are intercepted cleanly by TUN Fake-IP (198.18.0.0/15)." ""
+    else
+      add_finding "dns_leak_under_fakeip" "info" 0 \
+        "底层存在国内 DNS，但已由 Fake-IP 接管（安全）" \
+        "普通 UDP 探测返回本地底层 DNS（${DNS_RESOLVER_IP_OUT:-系统}），但 Anthropic 核心域名均命中 Fake-IP (198.18.0.0/15) 由代理远端解析，不会直连泄露。" ""
+    fi
+  fi
+fi
+
+if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
+      "NO_PROXY in ~/.claude/settings.json bypasses Anthropic" \
+      "env.NO_PROXY inside Claude Code settings will force direct connections." \
+      "Remove Anthropic/wildcard entries from env.NO_PROXY in ~/.claude/settings.json."
+  else
+    add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
+      "~/.claude/settings.json 中的 NO_PROXY 绕过了 Anthropic" \
+      "Claude Code 配置文件内的 env.NO_PROXY 会覆盖直连策略导致裸连。" \
+      "请检查 ~/.claude/settings.json 中的 env.NO_PROXY 字段（无需改任何密钥）。"
+  fi
+fi
+
+if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_settings_proxy_conflict" "warn" 5 \
+      "~/.claude/settings.json proxy differs from shell proxy" \
+      "settings.json sets ${SETTINGS_PROXY}, which differs from your active shell proxy." ""
+  else
+    add_finding "claude_settings_proxy_conflict" "warn" 5 \
+      "~/.claude/settings.json 代理配置与终端不一致" \
+      "settings.json 指定了 ${SETTINGS_PROXY}，与当前终端代理不一致。" ""
+  fi
+fi
+
+if [ "$TLS_VERIF_DISABLED" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "tls_reject_unauthorized_disabled" "warn" 10 \
+      "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification" \
+      "Disabling TLS certificate checks globally exposes Claude Code / Node requests to MITM interception." \
+      "Unset NODE_TLS_REJECT_UNAUTHORIZED or fix the proxy CA certificate properly."
+  else
+    add_finding "tls_reject_unauthorized_disabled" "warn" 10 \
+      "检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（跳过证书校验）" \
+      "全局关闭 Node.js TLS 证书验证会使 Claude Code 失去证书防篡改保护，容易遭遇劫持。" \
+      "建议移除 NODE_TLS_REJECT_UNAUTHORIZED=0，并修复代理软件的正常网络通路。"
+  fi
+fi
+
+if [ "$AUTH_ENV_CONFLICT" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_auth_env_conflict" "warn" 5 \
+      "Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set" \
+      "Only presence of both variable names was detected (values never read). Simultaneous definitions often trigger Claude Code auth failures." \
+      "Keep only the single auth variable required by your login or router setup."
+  else
+    add_finding "claude_auth_env_conflict" "warn" 5 \
+      "同时定义了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN" \
+      "仅检测到两个鉴权变量名同时存在（绝不读取或打印密钥值），混用易导致 Claude Code 401/鉴权冲突。" \
+      "按当前登录或中转方式保留其中一个即可。"
+  fi
+fi
+
+if [ -n "$CLOUD_OVERRIDE_KEYS" ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_cloud_provider_override" "info" 0 \
+      "Cloud provider override enabled (${CLOUD_OVERRIDE_KEYS})" \
+      "Claude Code is configured to use a cloud backend instead of direct claude.ai OAuth." ""
+  else
+    add_finding "claude_cloud_provider_override" "info" 0 \
+      "检测到云厂商托管开关（${CLOUD_OVERRIDE_KEYS}）" \
+      "当前通过第三方云平台后端接入模型，不走直连官网 OAuth 账号风控链路。" ""
+  fi
+fi
+
+if [ "$BASE_URL_KIND" = "local_gateway" ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_local_gateway" "info" 0 \
+      "Local loopback gateway configured (ANTHROPIC_BASE_URL)" \
+      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch/local routers); upstream may still use official API depending on that service's proxy." ""
+  else
+    add_finding "claude_local_gateway" "info" 0 \
+      "检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)" \
+      "当前指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}，常见于 cc-switch 等工具），上游仍可能走官方接口，实际出口取决于该服务自身代理配置。" ""
+  fi
+elif [ "$BASE_URL_KIND" = "remote_gateway" ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_custom_base_url" "info" 0 \
+      "Remote custom gateway configured (ANTHROPIC_BASE_URL)" \
+      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}). Claude Code routes via that remote endpoint rather than your local egress." ""
+  else
+    add_finding "claude_custom_base_url" "info" 0 \
+      "检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)" \
+      "当前指向 ${ACTIVE_BASE_URL}（来自 ${BASE_URL_SOURCE}），Claude Code 请求将经由该远端中转，本机出口检测对远端上游不直接生效。" ""
+  fi
+fi
+
+if [ "$TZ_MISMATCH" -eq 1 ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "timezone_mismatch_harmless" "info" 0 \
+      "Local timezone differs from egress region (Harmless)" \
+      "Local TZ is ${LOCAL_TZ}, exit is ${ACTIVE_CC}. No need to change OS time or \"warm up\" accounts." ""
+  else
+    add_finding "timezone_mismatch_harmless" "info" 0 \
+      "本地时区与出口地区不同（无需处理）" \
+      "本机时区 ${LOCAL_TZ}，出口 ${ACTIVE_CC}。这不会导致封号，不需要修改系统时间或“养号”。" ""
+  fi
+fi
+
+[ "$SCORE" -lt 0 ] && SCORE=0
+[ "$SCORE" -gt 100 ] && SCORE=100
+
+GRADE="low_risk"
+if [ "$SCORE" -lt 60 ]; then
+  GRADE="high_risk"
+elif [ "$SCORE" -lt 85 ]; then
+  GRADE="medium_risk"
+fi
+
+ACTIVE_IP_OUT="$(mask_ip_addr "$ACTIVE_IP")"
+DIRECT_IP_OUT="$(mask_ip_addr "$DIRECT_IP")"
+IPV6_IP_OUT="$(mask_ip_addr "$IPV6_IP")"
+DNS_RESOLVER_IP_OUT="$(mask_ip_addr "${DNS_RESOLVER_IP:-}")"
+
+# --- 8. JSON Output Mode ---
+
+if [ "$JSON_MODE" -eq 1 ]; then
+  TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
+  printf '{\n'
+  printf '  "version": "%s",\n' "$(json_escape "$VERSION")"
+  printf '  "timestamp": "%s",\n' "$(json_escape "$TIMESTAMP")"
+  printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
+  printf '  "runtime": "bash",\n'
+  printf '  "offline": %s,\n' "$([ "$OFFLINE_MODE" -eq 1 ] && echo true || echo false)"
+  printf '  "masked": %s,\n' "$([ "$MASK_IP_MODE" -eq 1 ] && echo true || echo false)"
+  printf '  "score": %d,\n' "$SCORE"
+  printf '  "grade": "%s",\n' "$GRADE"
+  printf '  "checks": {\n'
+  printf '    "egress": {\n'
+  printf '      "offline": %s,\n' "$([ "$OFFLINE_MODE" -eq 1 ] && echo true || echo false)"
+  printf '      "activeSource": "%s",\n' "$(json_escape "$ACTIVE_SOURCE")"
+  printf '      "status": "%s",\n' "$EGRESS_STATUS"
+  printf '      "active": { "ok": %s, "ip": "%s", "countryCode": "%s", "asn": "%s", "org": "%s", "regionStatus": "%s", "asnType": "%s", "isRelayVps": %s },\n' \
+    "$([ "$ACTIVE_OK" -eq 1 ] && echo true || echo false)" \
+    "$(json_escape "$ACTIVE_IP_OUT")" "$(json_escape "$ACTIVE_CC")" "$(json_escape "$ACTIVE_ASN")" \
+    "$(json_escape "$ACTIVE_ORG")" "$ACTIVE_REGION_STATUS" "$ACTIVE_ASN_TYPE" "$([ "$ACTIVE_IS_RELAY_VPS" -eq 1 ] && echo true || echo false)"
+  printf '      "direct": { "ok": %s, "ip": "%s", "countryCode": "%s", "regionStatus": "%s" }\n' \
+    "$([ "$DIRECT_OK" -eq 1 ] && echo true || echo false)" \
+    "$(json_escape "$DIRECT_IP_OUT")" "$(json_escape "$DIRECT_CC")" "$DIRECT_REGION_STATUS"
+  printf '    },\n'
+  printf '    "ipv6": { "reachable": %s, "ip": "%s", "countryCode": "%s", "status": "%s", "code": "%s", "localGlobalEnabled": %s, "hasCnGlobalPrefix": %s },\n' \
+    "$([ "$IPV6_REACHABLE" -eq 1 ] && echo true || echo false)" \
+    "$(json_escape "$IPV6_IP_OUT")" "$(json_escape "$IPV6_CC")" "$IPV6_STATUS" "$IPV6_CODE" \
+    "$([ "$HAS_LOCAL_GLOBAL_V6" -eq 1 ] && echo true || echo false)" "$([ "$HAS_CN_GLOBAL_V6" -eq 1 ] && echo true || echo false)"
+  printf '    "proxy": {\n'
+  printf '      "status": "%s", "code": "%s",\n' "$PROXY_STATUS" "$PROXY_CODE"
+  printf '      "tunActive": %s, "tunIface": "%s", "missingTunWarning": %s,\n' \
+    "$([ "$TUN_ACTIVE" -eq 1 ] && echo true || echo false)" "$(json_escape "$TUN_IFACE")" "$([ "$MISSING_TUN_WARN" -eq 1 ] && echo true || echo false)"
+  printf '      "loopbackMissing": %s, "envConflicts": "%s",\n' \
+    "$([ "$LOOPBACK_MISSING" -eq 1 ] && echo true || echo false)" "$(json_escape "$ENV_CONFLICTS")"
+  printf '      "system": { "enabled": %s, "url": "%s", "pacEnabled": %s },\n' \
+    "$([ "$SYS_PROXY_ENABLED" -eq 1 ] && echo true || echo false)" "$(json_escape "$SYS_URL_SAFE")" "$([ "$SYS_PROXY_PAC" -eq 1 ] && echo true || echo false)"
+  printf '      "env": { "enabled": %s, "primary": "%s" }\n' \
+    "$([ "$ENV_PROXY_ENABLED" -eq 1 ] && echo true || echo false)" "$(json_escape "$ENV_PRIMARY_SAFE")"
+  printf '    },\n'
+  printf '    "dns": { "status": "%s", "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
+    "$DNS_STATUS" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
+    "$DNS_LEAK_STATUS" "$(json_escape "$DNS_RESOLVER_IP_OUT")" "$(json_escape "$DNS_RESOLVER_CC")" "$([ "$OS_DNS_HAS_DOMESTIC" -eq 1 ] && echo true || echo false)"
+  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": "%s", "status": "%s" }\n' \
+    "$(json_escape "$LOCAL_TZ")" "$(json_escape "$LOCAL_LOCALE")" "$([ "$TZ_MISMATCH" -eq 1 ] && echo true || echo false)" \
+    "$([ "$SETTINGS_LOCAL_FOUND" -eq 1 ] && echo true || echo false)" "$([ "$TLS_VERIF_DISABLED" -eq 1 ] && echo true || echo false)" \
+    "$([ "$AUTH_ENV_CONFLICT" -eq 1 ] && echo true || echo false)" "$(json_escape "$CLOUD_OVERRIDE_KEYS")" "$ENV_STATUS"
+  printf '  },\n'
+  printf '  "findings": ['
+  first_f=1
+  OLD_IFS="$IFS"
+  IFS='
+'
+  for row in $FINDINGS_RAW; do
+    [ -z "$row" ] && continue
+    fid="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $1}')"
+    fsev="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $2}')"
+    fpts="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $3}')"
+    ftitle="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $4}')"
+    if [ "$first_f" -eq 1 ]; then
+      printf '\n'
+      first_f=0
+    else
+      printf ',\n'
+    fi
+    printf '    { "id": "%s", "severity": "%s", "deduction": %s, "title": "%s" }' \
+      "$(json_escape "$fid")" "$(json_escape "$fsev")" "$fpts" "$(json_escape "$ftitle")"
+  done
+  IFS="$OLD_IFS"
+  if [ "$first_f" -eq 0 ]; then
+    printf '\n  '
+  fi
+  printf ']\n}\n'
+
+  if [ "$STRICT_MODE" -eq 1 ] && { [ "$GRADE" = "high_risk" ] || [ "$HAS_FAIL" -eq 1 ]; }; then
+    exit 1
+  fi
+  exit 0
+fi
+
+# --- 9. 74-Column CJK-Accurate Terminal Report Renderer ---
+
+if [ "$LANG_MODE" = "en" ]; then
+  T_TITLE="Claude Environment & Network Check"
+  T_SUBTITLE="Read-only local check · Zero credentials or history accessed"
+  T_SCORE_LABEL="Health Score"
+  case "$GRADE" in
+    low_risk) T_GRADE="Low Risk (Clean)" ;;
+    medium_risk) T_GRADE="Medium Risk (Review)" ;;
+    *) T_GRADE="High Risk (Action Needed)" ;;
+  esac
+  case "$ACTIVE_ASN_TYPE" in
+    residential) T_ASN="Residential ISP" ;;
+    datacenter) T_ASN="Datacenter / VPS" ;;
+    transit) T_ASN="Transit / Backbone" ;;
+    vpn) T_ASN="Commercial VPN" ;;
+    *) T_ASN="Unknown ASN" ;;
+  esac
+  case "$ACTIVE_SOURCE" in
+    env_proxy) T_SRC="Env Proxy" ;;
+    system_proxy) T_SRC="System Proxy" ;;
+    tun_proxy) T_SRC="TUN Proxy" ;;
+    direct) T_SRC="Direct" ;;
+    *) T_SRC="Offline" ;;
+  esac
+  T_SEC_CHECKS="Check Breakdown"
+  T_SEC_FINDINGS="Findings & Fixes"
+  T_SEC_MYTH="Reality Check"
+  T_ANTI_MYTH="OS timezone/locale differences are normal and do NOT require changing your clock or anti-detect browsers (they often break TLS/cookies). Focus on preventing region/IPv6/DNS leaks, keeping browser & terminal on the same proxy, and never sharing Cookies or Org IDs."
+  T_FOOTER="Read-only · Masked IP · --watch | --cleanup-check | --en | --json"
+  L_EGRESS="Egress IP & ASN"
+  L_IPV6="IPv6 Leak Guard"
+  L_PROXY="Proxy Split Check"
+  L_DNS="DNS & Connectivity"
+  L_ENV="Env Consistency"
+  L_ACTIVE="Active Exit"
+  L_PROXY_MODE="Proxy State"
+  L_TUN_ACTIVE="TUN transparent proxy"
+  L_OFFLINE="Offline local checks only"
+  L_ON="ON"; L_OFF="OFF"
+  L_UNREACH="Unreachable (Safe)"
+else
+  T_TITLE="Claude 环境与网络健康体检"
+  T_SUBTITLE="仅本地只读检测 · 不读写凭证与历史记录"
+  T_SCORE_LABEL="健康评分"
+  case "$GRADE" in
+    low_risk) T_GRADE="低风险（环境健康）" ;;
+    medium_risk) T_GRADE="中风险（建议排查）" ;;
+    *) T_GRADE="高风险（存在封号雷区）" ;;
+  esac
+  case "$ACTIVE_ASN_TYPE" in
+    residential) T_ASN="住宅/消费级宽带" ;;
+    datacenter) T_ASN="机房/VPS 节点" ;;
+    transit) T_ASN="骨干转接网络" ;;
+    vpn) T_ASN="商业 VPN 节点" ;;
+    *) T_ASN="未知网络归属" ;;
+  esac
+  case "$ACTIVE_SOURCE" in
+    env_proxy) T_SRC="环境变量代理" ;;
+    system_proxy) T_SRC="系统代理" ;;
+    tun_proxy) T_SRC="TUN 透明代理" ;;
+    direct) T_SRC="直连出口" ;;
+    *) T_SRC="离线模式" ;;
+  esac
+  T_SEC_CHECKS="分项体检结果"
+  T_SEC_FINDINGS="风险与建议"
+  T_SEC_MYTH="客观说明"
+  T_ANTI_MYTH="时区/语言差异属正常现象，无需改时间或所谓“养号”，也不要迷信指纹浏览器（反而易破坏 TLS/Cookie 一致性）。重点防地区/IPv6/DNS 泄露与分流分裂，切勿把 Cookie 或 Org ID 发给任何第三方站点。"
+  T_FOOTER="只读零采集 · --watch | --cleanup-check | --en | --show-ip | --json"
+  L_EGRESS="出口地区与归属"
+  L_IPV6="IPv6 裸连泄露"
+  L_PROXY="代理分流一致性"
+  L_DNS="DNS 与链路可达"
+  L_ENV="本地环境一致性"
+  L_ACTIVE="当前主出口"
+  L_PROXY_MODE="代理状态"
+  L_TUN_ACTIVE="TUN 透明代理接管"
+  L_OFFLINE="离线仅本地检查"
+  L_ON="已开启"; L_OFF="未设置"
+  L_UNREACH="不可达（无泄露）"
+fi
+
+if [ "$OFFLINE_MODE" -eq 1 ]; then
+  V_ACTIVE="$L_OFFLINE"
+  V_EGRESS="$L_OFFLINE"
+  V_IPV6="$L_OFFLINE"
+  V_DNS="$L_OFFLINE"
+else
+  if [ "$ACTIVE_OK" -eq 1 ]; then
+    LOC_TAG="${ACTIVE_CC:-?}"
+    [ -n "$ACTIVE_COLO" ] && LOC_TAG="${LOC_TAG}·${ACTIVE_COLO}"
+    V_ACTIVE="${ACTIVE_IP_OUT} (${LOC_TAG}) · ${T_ASN} · ${T_SRC}"
+    V_EGRESS="${ACTIVE_CC:-?} · ${ACTIVE_ASN:+${ACTIVE_ASN} }${T_ASN}"
+  else
+    V_ACTIVE="$T_SRC"
+    V_EGRESS="Lookup failed"
+  fi
+  if [ "$IPV6_REACHABLE" -eq 1 ]; then
+    V_IPV6="${IPV6_IP_OUT} (${IPV6_CC:-?})"
+  elif [ "$IPV6_CODE" = "ipv6_local_enabled" ]; then
+    [ "$LANG_MODE" = "en" ] && V_IPV6="Unreachable (local global IPv6 active)" || V_IPV6="探测超时（本地网卡仍启用全局 IPv6）"
+  else
+    V_IPV6="$L_UNREACH"
+  fi
+  V_DNS="${CLAUDE_AI_SUMMARY} · ${API_ANTHROPIC_SUMMARY}"
+  if [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
+    [ "$LANG_MODE" = "en" ] && V_DNS="${V_DNS} (DNS Leak)" || V_DNS="${V_DNS} (DNS泄露)"
+  elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
+    [ "$LANG_MODE" = "en" ] && V_DNS="${V_DNS} (Domestic DNS)" || V_DNS="${V_DNS} (国内DNS)"
+  elif [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
+    V_DNS="${V_DNS} (Fake-IP)"
+  fi
+fi
+
+if [ "$SYS_PROXY_ENABLED" -eq 1 ]; then
+  SYS_TAG="${L_ON} (${SYS_URL_SAFE:-PAC})"
+else
+  SYS_TAG="$L_OFF"
+fi
+if [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
+  ENV_TAG="${L_ON} (${ENV_PRIMARY_SAFE})"
+else
+  ENV_TAG="$L_OFF"
+fi
+V_PROXY_LINE="${L_PROXY_MODE}: OS=${SYS_TAG} | ENV=${ENV_TAG}"
+if [ "$ACTIVE_SOURCE" = "tun_proxy" ] || [ "$TUN_ACTIVE" -eq 1 ]; then
+  [ "$LANG_MODE" = "en" ] && V_PROXY_LINE="${V_PROXY_LINE} (TUN Proxy)" || V_PROXY_LINE="${V_PROXY_LINE} (TUN 透明代理)"
+fi
+
+EFF_PROXY_STATUS="$PROXY_STATUS"
+if [ "$WEB_API_SPLIT_STATUS" = "fail" ]; then
+  EFF_PROXY_STATUS="fail"
+elif { [ "$WEB_API_SPLIT_STATUS" = "warn" ] || [ "$MISSING_TUN_WARN" -eq 1 ] || [ "$LOOPBACK_MISSING" -eq 1 ] || [ -n "$ENV_CONFLICTS" ]; } && [ "$EFF_PROXY_STATUS" = "pass" ]; then
+  EFF_PROXY_STATUS="warn"
+fi
+
+if [ "$EFF_PROXY_STATUS" = "pass" ]; then
+  if [ "$ACTIVE_SOURCE" = "tun_proxy" ] || [ "$TUN_ACTIVE" -eq 1 ]; then
+    V_PROXY="$L_TUN_ACTIVE"
+  else
+    V_PROXY="${L_PROXY_MODE} OK"
+  fi
+elif [ "$WEB_API_SPLIT_CODE" = "region_split" ]; then
+  [ "$LANG_MODE" = "en" ] && V_PROXY="claude.ai and api.anthropic.com exit in different countries" || V_PROXY="claude.ai 与 api.anthropic.com 出口地区分裂"
+elif [ "$WEB_API_SPLIT_CODE" = "ip_split" ]; then
+  [ "$LANG_MODE" = "en" ] && V_PROXY="claude.ai and api.anthropic.com use different exit IPs" || V_PROXY="claude.ai 与 api.anthropic.com 出口 IP 不一致"
+elif [ "$PROXY_STATUS" = "pass" ] && [ "$LOOPBACK_MISSING" -eq 1 ]; then
+  [ "$LANG_MODE" = "en" ] && V_PROXY="Bypass list omits localhost / 127.0.0.1" || V_PROXY="绕过列表缺少 localhost / 127.0.0.1"
+elif [ "$PROXY_STATUS" = "pass" ] && [ -n "$ENV_CONFLICTS" ]; then
+  [ "$LANG_MODE" = "en" ] && V_PROXY="Conflicting proxy env vars" || V_PROXY="代理环境变量端口冲突"
+elif [ "$PROXY_STATUS" = "pass" ] && [ "$MISSING_TUN_WARN" -eq 1 ]; then
+  [ "$LANG_MODE" = "en" ] && V_PROXY="Proxy active without TUN takeover" || V_PROXY="未检测到 TUN 接管（桌面端存隐患）"
+else
+  case "$PROXY_CODE" in
+    no_proxy_bypass) [ "$LANG_MODE" = "en" ] && V_PROXY="NO_PROXY bypasses Anthropic domains" || V_PROXY="NO_PROXY 规则绕过了 Anthropic 域名" ;;
+    system_on_env_empty_split) [ "$LANG_MODE" = "en" ] && V_PROXY="Proxy split: Browser proxied, terminal direct" || V_PROXY="浏览器走了代理，但终端直连（分流分裂）" ;;
+    system_on_env_empty_tun_masked|system_on_env_empty_unverified) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy ON, terminal env vars unset" || V_PROXY="系统代理已开但终端环境变量为空" ;;
+    system_env_region_mismatch) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy and terminal proxy exit in different countries" || V_PROXY="系统代理与终端代理出口地区不一致" ;;
+    env_on_system_off_direct_unsupported) [ "$LANG_MODE" = "en" ] && V_PROXY="Terminal proxy ON, OS system proxy OFF" || V_PROXY="仅终端设置了代理，系统代理未开启" ;;
+    *) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy ON, terminal env vars unset" || V_PROXY="系统代理已开但终端环境变量为空" ;;
+  esac
+fi
+
+V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
+
+# Feed structured lines to reusable 74-column CJK-accurate Unicode box renderer
+{
+  printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$T_TITLE" "$US_SEP" "$VERSION"
+  printf 'DIM%s%s\n' "$US_SEP" "$T_SUBTITLE"
+  printf 'SEP\n'
+  printf 'SCORE%s%s%s%d%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE" "$US_SEP" "$GRADE" "$US_SEP" "$T_GRADE"
+  printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
+  printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
+  printf 'SEP\n'
+  printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_CHECKS"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EGRESS_STATUS" "$US_SEP" "$L_EGRESS" "$US_SEP" "$V_EGRESS"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$IPV6_STATUS" "$US_SEP" "$L_IPV6" "$US_SEP" "$V_IPV6"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EFF_PROXY_STATUS" "$US_SEP" "$L_PROXY" "$US_SEP" "$V_PROXY"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$DNS_STATUS" "$US_SEP" "$L_DNS" "$US_SEP" "$V_DNS"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$ENV_STATUS" "$US_SEP" "$L_ENV" "$US_SEP" "$V_ENV"
+  if [ -n "$FINDINGS_RAW" ]; then
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_FINDINGS"
+    OLD_IFS="$IFS"
+    IFS='
+'
+    for row in $FINDINGS_RAW; do
+      [ -z "$row" ] && continue
+      printf 'FINDING%s%s\n' "$US_SEP" "$row"
+    done
+    IFS="$OLD_IFS"
+  fi
+  if [ "$TZ_MISMATCH" -eq 1 ] || [ "$HAS_WARN_OR_FAIL" -eq 1 ]; then
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_MYTH"
+    printf 'WRAP_DIM%s%s\n' "$US_SEP" "$T_ANTI_MYTH"
+  fi
+  printf 'SEP\n'
+  printf 'DIM%s%s\n' "$US_SEP" "$T_FOOTER"
+} | render_box_stream
 
 if [ "$STRICT_MODE" -eq 1 ] && { [ "$GRADE" = "high_risk" ] || [ "$HAS_FAIL" -eq 1 ]; }; then
   exit 1

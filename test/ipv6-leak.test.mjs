@@ -48,3 +48,23 @@ test('warns when direct IPv6 exits in a different supported region', async () =>
   assert.equal(res.status, 'warn');
   assert.equal(res.code, 'ipv6_region_split');
 });
+
+test('warns ipv6_local_enabled when unreachable but local NIC holds global CN IPv6 (boolean-only, zero leak)', async () => {
+  const secretLocalV6 = '2408:8207:cafe:babe::1234';
+  const res = await runIpv6LeakCheck(
+    { activeIpv4Egress: { countryCode: 'US' }, timeoutMs: 1000 },
+    {
+      networkInterfaces: () => ({
+        en0: [{ family: 'IPv6', address: secretLocalV6, internal: false }],
+      }),
+      httpClient: async () => {
+        throw new Error('ETIMEDOUT');
+      },
+    }
+  );
+  assert.equal(res.status, 'warn');
+  assert.equal(res.code, 'ipv6_local_enabled');
+  assert.equal(res.hasLocalGlobalV6, true);
+  assert.equal(res.hasCnGlobalV6, true);
+  assert.ok(!JSON.stringify(res).includes(secretLocalV6));
+});

@@ -28,6 +28,12 @@ const TIMEZONE_TO_COUNTRIES = {
   'America/Vancouver': ['CA'],
 };
 
+const CLOUD_PROVIDER_KEYS = [
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+];
+
 function inferCountryFromTz(tz) {
   if (!tz) return null;
   if (TIMEZONE_TO_COUNTRIES[tz]) return TIMEZONE_TO_COUNTRIES[tz][0];
@@ -54,56 +60,105 @@ export function classifyBaseUrl(redactedUrl) {
   }
 }
 
+async function readSingleSettingsFile(targetPath, readFile) {
+  try {
+    const raw = await readFile(targetPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    const sEnv = parsed && typeof parsed.env === 'object' && parsed.env ? parsed.env : {};
+
+    // Allowlist ONLY non-secret network/endpoint keys and key-presence booleans (NEVER store secret values!)
+    const rawSProxy = sEnv.HTTPS_PROXY || sEnv.https_proxy || sEnv.HTTP_PROXY || sEnv.http_proxy || sEnv.ALL_PROXY || sEnv.all_proxy;
+    const rawSNoProxy = sEnv.NO_PROXY || sEnv.no_proxy;
+
+    return {
+      found: true,
+      parseError: false,
+      baseUrl: typeof sEnv.ANTHROPIC_BASE_URL === 'string' && sEnv.ANTHROPIC_BASE_URL.trim()
+        ? redactBaseUrl(sEnv.ANTHROPIC_BASE_URL)
+        : null,
+      proxy: typeof rawSProxy === 'string' && rawSProxy.trim() ? redactProxyUrl(rawSProxy) : null,
+      noProxy: typeof rawSNoProxy === 'string' && rawSNoProxy.trim() ? rawSNoProxy.trim() : null,
+      tlsDisabled: String(sEnv.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim() === '0',
+      hasApiKey: Boolean(typeof sEnv.ANTHROPIC_API_KEY === 'string' && sEnv.ANTHROPIC_API_KEY.trim()),
+      hasAuthToken: Boolean(typeof sEnv.ANTHROPIC_AUTH_TOKEN === 'string' && sEnv.ANTHROPIC_AUTH_TOKEN.trim()),
+      cloudKeys: CLOUD_PROVIDER_KEYS.filter((k) => Boolean(sEnv[k] && String(sEnv[k]).trim() && String(sEnv[k]) !== '0')),
+    };
+  } catch (err) {
+    return {
+      found: false,
+      parseError: Boolean(err && err.code !== 'ENOENT'),
+      baseUrl: null,
+      proxy: null,
+      noProxy: null,
+      tlsDisabled: false,
+      hasApiKey: false,
+      hasAuthToken: false,
+      cloudKeys: [],
+    };
+  }
+}
+
 /**
- * Safely inspect non-secret Claude Code configuration (`ANTHROPIC_BASE_URL` and proxy keys only).
+ * Safely inspect non-secret Claude Code configuration (`ANTHROPIC_BASE_URL`, proxy keys, and auth key-name conflicts only).
  * STRICT PRIVACY BOUNDARY: Never reads `~/.claude.json`, `.credentials.json`, API keys, OAuth tokens, or cookies.
  */
 async function readSafeClaudeCodeSettings({ env, homeDir, readFile }) {
   const envBaseUrl = redactBaseUrl(env.ANTHROPIC_BASE_URL);
   const settingsPath = path.join(homeDir, '.claude', 'settings.json');
+  const localSettingsPath = path.join(homeDir, '.claude', 'settings.local.json');
 
-  let settingsFound = false;
-  let settingsBaseUrl = null;
-  let settingsProxy = null;
-  let settingsNoProxy = null;
-  let parseError = false;
+  const [mainCfg, localCfg] = await Promise.all([
+    readSingleSettingsFile(settingsPath, readFile),
+    readSingleSettingsFile(localSettingsPath, readFile),
+  ]);
 
-  try {
-    const raw = await readFile(settingsPath, 'utf8');
-    settingsFound = true;
-    const parsed = JSON.parse(raw);
-    const sEnv = parsed && typeof parsed.env === 'object' && parsed.env ? parsed.env : {};
+  const settingsBaseUrl = localCfg.baseUrl || mainCfg.baseUrl || null;
+  const settingsBaseUrlSource = localCfg.baseUrl
+    ? '~/.claude/settings.local.json'
+    : mainCfg.baseUrl
+      ? '~/.claude/settings.json'
+      : null;
 
-    // Allowlist ONLY non-secret network/endpoint keys
-    if (typeof sEnv.ANTHROPIC_BASE_URL === 'string' && sEnv.ANTHROPIC_BASE_URL.trim()) {
-      settingsBaseUrl = redactBaseUrl(sEnv.ANTHROPIC_BASE_URL);
-    }
-    const rawSProxy = sEnv.HTTPS_PROXY || sEnv.https_proxy || sEnv.HTTP_PROXY || sEnv.http_proxy || sEnv.ALL_PROXY || sEnv.all_proxy;
-    if (typeof rawSProxy === 'string' && rawSProxy.trim()) {
-      settingsProxy = redactProxyUrl(rawSProxy);
-    }
-    const rawSNoProxy = sEnv.NO_PROXY || sEnv.no_proxy;
-    if (typeof rawSNoProxy === 'string' && rawSNoProxy.trim()) {
-      settingsNoProxy = rawSNoProxy.trim();
-    }
-  } catch (err) {
-    if (err && err.code !== 'ENOENT') {
-      parseError = true;
-    }
-  }
+  const settingsProxy = localCfg.proxy || mainCfg.proxy || null;
+  const settingsNoProxy = localCfg.noProxy || mainCfg.noProxy || null;
+
+  // Check key-name presence only (NEVER read/store secret values)
+  const hasEnvApiKey = Boolean(typeof env.ANTHROPIC_API_KEY === 'string' && env.ANTHROPIC_API_KEY.trim());
+  const hasEnvAuthToken = Boolean(typeof env.ANTHROPIC_AUTH_TOKEN === 'string' && env.ANTHROPIC_AUTH_TOKEN.trim());
+  const authEnvConflict = Boolean(
+    (hasEnvApiKey || mainCfg.hasApiKey || localCfg.hasApiKey) &&
+    (hasEnvAuthToken || mainCfg.hasAuthToken || localCfg.hasAuthToken)
+  );
+
+  const cloudSet = new Set([
+    ...mainCfg.cloudKeys,
+    ...localCfg.cloudKeys,
+    ...CLOUD_PROVIDER_KEYS.filter((k) => Boolean(env[k] && String(env[k]).trim() && String(env[k]) !== '0')),
+  ]);
+
+  const tlsVerificationDisabled = Boolean(
+    String(env.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim() === '0' ||
+    mainCfg.tlsDisabled ||
+    localCfg.tlsDisabled
+  );
 
   return {
     envBaseUrl,
-    settingsFound,
+    settingsFound: mainCfg.found || localCfg.found,
+    localSettingsFound: localCfg.found,
     settingsBaseUrl,
+    settingsBaseUrlSource,
     settingsProxy,
     settingsNoProxy,
-    parseError,
+    parseError: mainCfg.parseError || localCfg.parseError,
+    authEnvConflict,
+    cloudProviderOverride: [...cloudSet],
+    tlsVerificationDisabled,
   };
 }
 
 /**
- * Run restrained, non-superstitious environment consistency checks.
+ * Run restrained, non-superstitious environment consistency and TLS/env conflict checks.
  * Explicitly avoids false panic: timezone/locale differences are `info` (0 score penalty).
  */
 export async function runEnvConsistencyCheck(
@@ -128,7 +183,7 @@ export async function runEnvConsistencyCheck(
 
   const activeBaseUrl = claudeCode.settingsBaseUrl || claudeCode.envBaseUrl || null;
   const baseUrlSource = claudeCode.settingsBaseUrl
-    ? '~/.claude/settings.json'
+    ? claudeCode.settingsBaseUrlSource
     : claudeCode.envBaseUrl
       ? 'env'
       : null;
@@ -141,10 +196,21 @@ export async function runEnvConsistencyCheck(
       claudeCode.settingsProxy !== shellProxyPrimary
   );
 
+  const tlsVerificationDisabled = Boolean(claudeCode.tlsVerificationDisabled);
+
   let status = 'pass';
-  if (claudeNoProxyRisk.bypassed || proxyConflict) {
+  if (
+    claudeNoProxyRisk.bypassed ||
+    proxyConflict ||
+    tlsVerificationDisabled ||
+    claudeCode.authEnvConflict
+  ) {
     status = 'warn';
-  } else if (timezoneMismatch || (baseUrlKind && baseUrlKind !== 'official')) {
+  } else if (
+    timezoneMismatch ||
+    (baseUrlKind && baseUrlKind !== 'official') ||
+    claudeCode.cloudProviderOverride.length > 0
+  ) {
     status = 'info';
   }
 
@@ -154,6 +220,7 @@ export async function runEnvConsistencyCheck(
     tzCountry,
     egressCountry,
     timezoneMismatch,
+    tlsVerificationDisabled,
     claudeCode: {
       ...claudeCode,
       activeBaseUrl,

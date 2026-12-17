@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
-import { runEnvCheck } from '../src/index.mjs';
+import { runEnvCheck, runWatchMode, runCleanupAudit, renderCleanupReport } from '../src/index.mjs';
 import { renderTerminalReport } from '../src/render/terminal.mjs';
 
 const require = createRequire(import.meta.url);
@@ -25,6 +25,10 @@ Options:
   --offline        Run local-only checks without external network requests
   --strict         Exit with code 1 if high_risk or any check fails
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
+  --watch          Continuously monitor Kill Switch & egress drift
+  --interval <sec> Polling interval in seconds for --watch (1-60, default: 3)
+  --count <n>      Stop --watch after N probes (default: 0 = unlimited)
+  --cleanup-check  Audit local Claude Code/Desktop residue & env var names (read-only)
   -v, --version    Show version
   -h, --help       Show help`);
     return;
@@ -47,6 +51,10 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工�
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         存在高危项或评分处于高风险区间时返回退出码 1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
+  --watch          实时监测断网保护 (Kill Switch) 与出口漂移
+  --interval <sec> --watch 检测间隔秒数（1-60，默认: 3）
+  --count <n>      --watch 探测指定次数后自动退出（默认: 0 不限次数）
+  --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，绝不读取凭证）
   -v, --version    显示版本号
   -h, --help       显示帮助信息`);
 }
@@ -60,6 +68,10 @@ function parseArgs(argv) {
     offline: false,
     strict: false,
     timeoutMs: 5000,
+    watch: false,
+    intervalSec: 3,
+    count: 0,
+    cleanupCheck: false,
     help: false,
     version: false,
   };
@@ -80,7 +92,23 @@ function parseArgs(argv) {
     else if (arg === '--show-ip' || arg === '--full-ip') opts.maskIp = false;
     else if (arg === '--offline') opts.offline = true;
     else if (arg === '--strict') opts.strict = true;
-    else if (arg === '--timeout') {
+    else if (arg === '--watch') opts.watch = true;
+    else if (arg === '--cleanup-check' || arg === '--residue') opts.cleanupCheck = true;
+    else if (arg === '--interval') {
+      const raw = argv[++i];
+      const sec = Number(raw);
+      if (!Number.isFinite(sec) || sec < 1 || sec > 60) {
+        throw new Error(`Invalid --interval value (must be 1-60 sec): ${raw}`);
+      }
+      opts.intervalSec = sec;
+    } else if (arg === '--count') {
+      const raw = argv[++i];
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 0 || n > 10000) {
+        throw new Error(`Invalid --count value (must be 0-10000): ${raw}`);
+      }
+      opts.count = n;
+    } else if (arg === '--timeout') {
       const raw = argv[++i];
       const ms = Number(raw);
       if (!Number.isFinite(ms) || ms < 500 || ms > 60000) {
@@ -92,6 +120,10 @@ function parseArgs(argv) {
     else {
       throw new Error(`Unknown option: ${arg}`);
     }
+  }
+
+  if (opts.watch && opts.cleanupCheck) {
+    throw new Error('--watch and --cleanup-check cannot be combined');
   }
 
   return opts;
@@ -119,6 +151,40 @@ async function main() {
 
   if (opts.help) {
     printHelp(opts.lang);
+    return;
+  }
+
+  if (opts.cleanupCheck) {
+    const audit = await runCleanupAudit();
+    if (opts.json) {
+      console.log(JSON.stringify(audit, null, 2));
+    } else {
+      console.log(
+        renderCleanupReport(audit, {
+          lang: opts.lang,
+          noColor: opts.noColor,
+        })
+      );
+    }
+    if (opts.strict && !audit.clean) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (opts.watch) {
+    const res = await runWatchMode({
+      intervalSec: opts.intervalSec,
+      count: opts.count,
+      timeoutMs: Math.min(opts.timeoutMs, 4000),
+      maskIp: opts.maskIp,
+      lang: opts.lang,
+      noColor: opts.noColor,
+      json: opts.json,
+    });
+    if (opts.strict && res.stats.leaks > 0) {
+      process.exitCode = 1;
+    }
     return;
   }
 

@@ -4,8 +4,13 @@ import { runEgressChecks } from './checks/egress-ip.mjs';
 import { runIpv6LeakCheck } from './checks/ipv6-leak.mjs';
 import { runDnsConnectivityCheck } from './checks/dns-connectivity.mjs';
 import { runEnvConsistencyCheck } from './checks/env-consistency.mjs';
+import { runCleanupAudit } from './checks/cleanup-audit.mjs';
 import { computeScoreAndFindings } from './scoring.mjs';
 import { maskIp } from './net/redact.mjs';
+import { runWatchMode } from './watch.mjs';
+import { renderCleanupReport } from './render/cleanup.mjs';
+
+export { runWatchMode, runCleanupAudit, renderCleanupReport };
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json');
@@ -26,6 +31,7 @@ function sanitizeProxyConfig(proxyConfig) {
       enabled: proxyConfig.system.enabled,
       url: proxyConfig.system.url,
       pacEnabled: proxyConfig.system.pacEnabled,
+      exceptions: proxyConfig.system.exceptions || [],
       source: proxyConfig.system.source,
     },
     env: {
@@ -35,8 +41,11 @@ function sanitizeProxyConfig(proxyConfig) {
       httpProxy: proxyConfig.env.httpProxy,
       allProxy: proxyConfig.env.allProxy,
       noProxy: proxyConfig.env.noProxy,
+      conflicts: proxyConfig.env.conflicts || [],
     },
+    tun: proxyConfig.tun || { active: false, iface: null, mode: 'none' },
     noProxyRisk: proxyConfig.noProxyRisk,
+    loopbackRisk: proxyConfig.loopbackRisk || { missing: false, sources: [], missingItems: [] },
   };
 }
 
@@ -58,7 +67,6 @@ export async function runEnvCheck(options = {}, deps = {}) {
 
   const proxyConfig = await detectProxyConfig(deps);
   const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline }, deps);
-  const proxySplit = evaluateProxySplit({ proxyConfig, egress });
 
   const [ipv6, dns, envConsistency] = await Promise.all([
     runIpv6LeakCheck(
@@ -66,7 +74,12 @@ export async function runEnvCheck(options = {}, deps = {}) {
       deps
     ),
     runDnsConnectivityCheck(
-      { proxyUrl: egress.activeProxyUrl, timeoutMs, offline },
+      {
+        proxyUrl: egress.activeProxyUrl,
+        activeEgressCountry: egress.active?.countryCode || null,
+        timeoutMs,
+        offline,
+      },
       deps
     ),
     runEnvConsistencyCheck(
@@ -78,9 +91,16 @@ export async function runEnvCheck(options = {}, deps = {}) {
     ),
   ]);
 
-  // Correlate Clash/Mihomo/Surge TUN Fake-IP when OS & ENV proxies are unset
+  const proxySplit = evaluateProxySplit({
+    proxyConfig,
+    egress,
+    dnsHasFakeIp: dns.hasFakeIp,
+  });
+
+  // Correlate Clash/Mihomo/Surge TUN (route table OR Fake-IP) when OS & ENV proxies are unset
+  const tunActive = Boolean(proxyConfig.tun?.active || dns.hasFakeIp);
   const resolvedActiveSource =
-    !offline && egress.activeSource === 'direct' && dns.hasFakeIp
+    !offline && egress.activeSource === 'direct' && tunActive
       ? 'tun_proxy'
       : egress.activeSource;
 
@@ -135,7 +155,26 @@ export async function runEnvCheck(options = {}, deps = {}) {
         address: shouldMaskIp && r.classification === 'public' ? maskIp(r.address) : r.address,
       })),
     })),
+    dnsEgress: dns.dnsEgress
+      ? {
+          ...dns.dnsEgress,
+          resolverIp: shouldMaskIp ? maskIp(dns.dnsEgress.resolverIp) : dns.dnsEgress.resolverIp,
+        }
+      : null,
   };
+
+  const maskedFindings = findings.map((f) => {
+    if (f.id === 'dns_leak_unsupported' && f.meta?.resolverIp) {
+      return {
+        ...f,
+        meta: {
+          ...f.meta,
+          resolverIp: shouldMaskIp ? maskIp(f.meta.resolverIp) : f.meta.resolverIp,
+        },
+      };
+    }
+    return f;
+  });
 
   return {
     version: pkg.version,
@@ -157,6 +196,6 @@ export async function runEnvCheck(options = {}, deps = {}) {
       dns: sanitizedDns,
       env: envConsistency,
     },
-    findings,
+    findings: maskedFindings,
   };
 }

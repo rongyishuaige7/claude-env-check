@@ -1,8 +1,40 @@
 import dns from 'node:dns/promises';
+import fs from 'node:fs/promises';
 import net from 'node:net';
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
 import { requestUrl } from '../net/http-client.mjs';
+import { classifyRegion } from '../data/anthropic-regions.mjs';
+
+const execFileAsync = promisify(execFileCb);
 
 export const TARGET_HOSTS = ['claude.ai', 'api.anthropic.com'];
+
+const DOMESTIC_CN_DNS = new Set([
+  '114.114.114.114',
+  '114.114.115.115',
+  '223.5.5.5',
+  '223.6.6.6',
+  '119.29.29.29',
+  '119.28.28.28',
+  '180.76.76.76',
+  '1.2.4.8',
+  '210.2.4.8',
+  '101.226.4.6',
+  '123.125.81.6',
+  '140.207.198.6',
+]);
+
+const OVERSEAS_PUBLIC_DNS = new Set([
+  '1.1.1.1',
+  '1.0.0.1',
+  '8.8.8.8',
+  '8.8.4.4',
+  '9.9.9.9',
+  '149.112.112.112',
+  '208.67.222.222',
+  '208.67.220.220',
+]);
 
 /**
  * Classify a resolved IP address into public, fake_ip (Clash/Mihomo/Surge 198.18.0.0/15),
@@ -37,6 +69,202 @@ export function classifyResolvedIp(ip) {
   }
 
   return 'unknown';
+}
+
+/**
+ * Classify an OS-configured DNS nameserver IP.
+ * @param {string} ip
+ * @returns {'domestic_cn' | 'local_proxy' | 'overseas_public' | 'private_lan' | 'other'}
+ */
+export function classifyDnsServer(ip) {
+  const normalized = String(ip || '').trim().toLowerCase();
+  if (!normalized) return 'other';
+  if (DOMESTIC_CN_DNS.has(normalized)) return 'domestic_cn';
+  if (
+    normalized === '127.0.0.1' ||
+    normalized === '::1' ||
+    normalized === '198.18.0.1' ||
+    normalized === '198.18.0.2'
+  ) {
+    return 'local_proxy';
+  }
+  if (OVERSEAS_PUBLIC_DNS.has(normalized)) return 'overseas_public';
+  const kind = classifyResolvedIp(normalized);
+  if (kind === 'private' || kind === 'loopback' || kind === 'fake_ip') return 'private_lan';
+  return 'other';
+}
+
+/**
+ * Parse unique nameserver IPs from `scutil --dns` output on macOS.
+ * @param {string} stdout
+ * @returns {string[]}
+ */
+export function parseMacScutilDns(stdout) {
+  if (!stdout || typeof stdout !== 'string') return [];
+  const seen = new Set();
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = line.match(/^\s*nameserver\[\d+\]\s*:\s*([^\s]+)/i);
+    if (m && m[1]) {
+      seen.add(m[1].trim());
+    }
+  }
+  return [...seen];
+}
+
+/**
+ * Parse unique nameserver IPs from Linux `/etc/resolv.conf`.
+ * @param {string} content
+ * @returns {string[]}
+ */
+export function parseLinuxResolvConf(content) {
+  if (!content || typeof content !== 'string') return [];
+  const seen = new Set();
+  for (const line of content.split(/\r?\n/)) {
+    const stripped = line.replace(/#.*$/, '').trim();
+    const m = stripped.match(/^nameserver\s+([^\s]+)/i);
+    if (m && m[1]) {
+      seen.add(m[1].trim());
+    }
+  }
+  return [...seen];
+}
+
+/**
+ * Detect configured OS DNS servers (read-only).
+ * @param {{ execFile?: Function, readFile?: Function, platform?: string, dnsLookup?: Function, httpClient?: Function }} [deps]
+ */
+export async function detectSystemDnsServers(deps = {}) {
+  const isMockedRun = Boolean(deps.dnsLookup || deps.httpClient) && !deps.execFile && !deps.readFile;
+  if (isMockedRun) {
+    return { servers: [], classified: [], hasDomesticCn: false };
+  }
+
+  const platform = deps.platform || process.platform;
+  const execFile = deps.execFile || execFileAsync;
+  const readFile = deps.readFile || fs.readFile;
+  let servers = [];
+
+  try {
+    if (platform === 'darwin') {
+      const { stdout } = await execFile('scutil', ['--dns'], { timeout: 2500 });
+      servers = parseMacScutilDns(stdout);
+    } else if (platform === 'linux') {
+      const content = await readFile('/etc/resolv.conf', 'utf8');
+      servers = parseLinuxResolvConf(content);
+    } else if (platform === 'win32') {
+      const { stdout } = await execFile(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          'Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty ServerAddresses | Select-Object -Unique',
+        ],
+        { timeout: 2500 }
+      );
+      servers = [...new Set(String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+    }
+  } catch {
+    // Non-fatal degradation
+  }
+
+  const classified = servers.map((ip) => ({ ip, kind: classifyDnsServer(ip) }));
+  const hasDomesticCn = classified.some((s) => s.kind === 'domestic_cn');
+  return { servers, classified, hasDomesticCn };
+}
+
+/**
+ * Probe the actual recursive DNS resolver egress IP using Akamai's `whoami.ds.akahelp.net` TXT record,
+ * then geolocate it cleanly.
+ * @param {{ proxyUrl?: string | null, timeoutMs?: number }} input
+ * @param {{ dnsResolveTxt?: Function, httpClient?: typeof requestUrl, dnsLookup?: Function }} [deps]
+ */
+export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {}, deps = {}) {
+  const isMockedRun = Boolean(deps.dnsLookup || deps.httpClient) && !deps.dnsResolveTxt;
+  if (isMockedRun) {
+    return { probed: false, resolverIp: null, countryCode: null, regionStatus: 'unknown', org: null };
+  }
+
+  const dnsResolveTxt = deps.dnsResolveTxt || dns.resolveTxt;
+  const httpClient = deps.httpClient || requestUrl;
+  const probeTimeout = Math.min(timeoutMs, 3000);
+
+  let resolverIp = null;
+  let timerId = null;
+  try {
+    const records = await Promise.race([
+      dnsResolveTxt('whoami.ds.akahelp.net'),
+      new Promise((_, reject) => {
+        timerId = setTimeout(() => reject(new Error('DNS TXT timeout')), probeTimeout);
+      }),
+    ]);
+    for (const entry of records || []) {
+      if (Array.isArray(entry) && entry[0] === 'ns' && entry[1]) {
+        resolverIp = String(entry[1]).trim();
+        break;
+      }
+    }
+  } catch {
+    return { probed: false, resolverIp: null, countryCode: null, regionStatus: 'unknown', org: null };
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
+
+  if (!resolverIp || classifyResolvedIp(resolverIp) !== 'public') {
+    return {
+      probed: Boolean(resolverIp),
+      resolverIp,
+      countryCode: null,
+      regionStatus: 'unknown',
+      org: null,
+    };
+  }
+
+  let countryCode = null;
+  let org = null;
+  const geoProviders = [
+    {
+      url: `https://ipwho.is/${encodeURIComponent(resolverIp)}`,
+      parse: (body) => {
+        const d = JSON.parse(body);
+        if (d.success === false) return null;
+        return {
+          countryCode: d.country_code || null,
+          org: d.connection?.org || d.connection?.isp || null,
+        };
+      },
+    },
+    {
+      url: `https://ipinfo.io/${encodeURIComponent(resolverIp)}/json`,
+      parse: (body) => {
+        const d = JSON.parse(body);
+        return { countryCode: d.country || null, org: d.org || null };
+      },
+    },
+  ];
+
+  for (const gp of geoProviders) {
+    try {
+      const res = await httpClient(gp.url, { method: 'GET', proxyUrl, timeoutMs: probeTimeout });
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        const info = gp.parse(res.body);
+        if (info && info.countryCode) {
+          countryCode = info.countryCode;
+          org = info.org;
+          break;
+        }
+      }
+    } catch {
+      // Fallback
+    }
+  }
+
+  return {
+    probed: true,
+    resolverIp,
+    countryCode,
+    regionStatus: classifyRegion(countryCode),
+    org,
+  };
 }
 
 async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
@@ -131,28 +359,34 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
 }
 
 /**
- * Check DNS resolution consistency, Fake-IP awareness, TLS authenticity, and RTT to Anthropic endpoints.
- * @param {{ proxyUrl?: string | null, timeoutMs?: number, offline?: boolean }} input
- * @param {{ dnsLookup?: Function, httpClient?: typeof requestUrl }} [deps]
+ * Check DNS resolution consistency, Fake-IP awareness, real DNS leak egress, TLS authenticity, and RTT.
+ * @param {{ proxyUrl?: string | null, activeEgressCountry?: string | null, timeoutMs?: number, offline?: boolean }} input
+ * @param {{ dnsLookup?: Function, dnsResolveTxt?: Function, httpClient?: typeof requestUrl, execFile?: Function, readFile?: Function, platform?: string }} [deps]
  */
 export async function runDnsConnectivityCheck(
-  { proxyUrl = null, timeoutMs = 5000, offline = false },
+  { proxyUrl = null, activeEgressCountry = null, timeoutMs = 5000, offline = false },
   deps = {}
 ) {
+  const systemDns = await detectSystemDnsServers(deps);
+
   if (offline) {
     return {
       offline: true,
       endpoints: [],
-      status: 'info',
+      status: systemDns.hasDomesticCn ? 'warn' : 'info',
       hasFakeIp: false,
       hasHijack: false,
       maxRttMs: null,
+      systemDns,
+      dnsEgress: null,
+      leakStatus: systemDns.hasDomesticCn ? 'domestic_resolver' : 'clean',
     };
   }
 
-  const endpoints = await Promise.all(
-    TARGET_HOSTS.map((host) => probeEndpoint({ host, proxyUrl, timeoutMs }, deps))
-  );
+  const [endpoints, dnsEgress] = await Promise.all([
+    Promise.all(TARGET_HOSTS.map((host) => probeEndpoint({ host, proxyUrl, timeoutMs }, deps))),
+    probeDnsEgress({ proxyUrl, timeoutMs }, deps),
+  ]);
 
   const hasHijack = endpoints.some((e) => e.hasHijack);
   const hasFakeIp = endpoints.some((e) => e.hasFakeIp);
@@ -162,9 +396,31 @@ export async function runDnsConnectivityCheck(
   const rtts = endpoints.map((e) => e.timingMs).filter((v) => typeof v === 'number');
   const maxRttMs = rtts.length > 0 ? Math.max(...rtts) : null;
 
+  const hasDomesticOsDns = Boolean(systemDns.hasDomesticCn);
+  let leakStatus = 'clean';
+
+  if (!hasFakeIp && dnsEgress?.regionStatus === 'unsupported') {
+    leakStatus = 'leak_unsupported';
+  } else if (
+    !hasFakeIp &&
+    activeEgressCountry &&
+    dnsEgress?.countryCode &&
+    dnsEgress.countryCode !== activeEgressCountry &&
+    hasDomesticOsDns
+  ) {
+    leakStatus = 'leak_mismatch';
+  } else if (!hasFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
+    leakStatus = 'domestic_resolver';
+  } else if (hasFakeIp && (dnsEgress?.regionStatus === 'unsupported' || hasDomesticOsDns)) {
+    leakStatus = 'fakeip_domestic_underlying';
+  }
+
   let status = 'pass';
-  if (anyFail || hasHijack) status = 'fail';
-  else if (anyWarn) status = 'warn';
+  if (anyFail || hasHijack || leakStatus === 'leak_unsupported') {
+    status = 'fail';
+  } else if (anyWarn || leakStatus === 'leak_mismatch' || leakStatus === 'domestic_resolver') {
+    status = 'warn';
+  }
 
   return {
     offline: false,
@@ -173,5 +429,8 @@ export async function runDnsConnectivityCheck(
     hasFakeIp,
     hasHijack,
     maxRttMs,
+    systemDns,
+    dnsEgress,
+    leakStatus,
   };
 }

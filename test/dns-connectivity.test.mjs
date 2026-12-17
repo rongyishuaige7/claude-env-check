@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyResolvedIp, runDnsConnectivityCheck } from '../src/checks/dns-connectivity.mjs';
+import {
+  classifyDnsServer,
+  classifyResolvedIp,
+  parseLinuxResolvConf,
+  parseMacScutilDns,
+  runDnsConnectivityCheck,
+} from '../src/checks/dns-connectivity.mjs';
 
 test('recognizes Clash Fake-IP 198.18.0.0/15 separately from DNS hijack', () => {
   assert.equal(classifyResolvedIp('198.18.0.15'), 'fake_ip');
@@ -72,4 +78,61 @@ test('passes at 1400ms and warns only when RTT exceeds 2000ms', async () => {
   );
   assert.equal(slow.status, 'warn');
   assert.equal(slow.maxRttMs, 2250);
+});
+
+test('parses OS DNS configs and classifies domestic public resolvers', () => {
+  assert.equal(classifyDnsServer('114.114.114.114'), 'domestic_cn');
+  assert.equal(classifyDnsServer('223.5.5.5'), 'domestic_cn');
+  assert.equal(classifyDnsServer('198.18.0.2'), 'local_proxy');
+  assert.equal(classifyDnsServer('1.1.1.1'), 'overseas_public');
+
+  const macServers = parseMacScutilDns(`
+resolver #1
+  nameserver[0] : 114.114.114.114
+  nameserver[1] : 8.8.8.8
+resolver #2
+  nameserver[0] : 114.114.114.114
+`);
+  assert.deepEqual(macServers, ['114.114.114.114', '8.8.8.8']);
+
+  const linuxServers = parseLinuxResolvConf('# comment\nnameserver 223.5.5.5\nnameserver 1.1.1.1\n');
+  assert.deepEqual(linuxServers, ['223.5.5.5', '1.1.1.1']);
+});
+
+test('detects real DNS leak without Fake-IP vs harmless Fake-IP underlying domestic DNS', async () => {
+  const leakRes = await runDnsConnectivityCheck(
+    { proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      execFile: async () => ({ stdout: 'nameserver[0] : 114.114.114.114\n' }),
+      dnsResolveTxt: async () => [['ns', '112.25.12.139']],
+      dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+      httpClient: async (url) => {
+        if (url.includes('ipwho.is/112.25.12.139')) {
+          return { statusCode: 200, body: JSON.stringify({ success: true, ip: '112.25.12.139', country_code: 'CN' }) };
+        }
+        return { statusCode: 200, timingMs: 120, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+  assert.equal(leakRes.leakStatus, 'leak_unsupported');
+  assert.equal(leakRes.status, 'fail');
+
+  const safeFakeIp = await runDnsConnectivityCheck(
+    { proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      execFile: async () => ({ stdout: 'nameserver[0] : 114.114.114.114\n' }),
+      dnsResolveTxt: async () => [['ns', '112.25.12.139']],
+      dnsLookup: async () => [{ address: '198.18.0.10', family: 4 }],
+      httpClient: async (url) => {
+        if (url.includes('ipwho.is/112.25.12.139')) {
+          return { statusCode: 200, body: JSON.stringify({ success: true, ip: '112.25.12.139', country_code: 'CN' }) };
+        }
+        return { statusCode: 200, timingMs: 90, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+  assert.equal(safeFakeIp.leakStatus, 'fakeip_domestic_underlying');
+  assert.equal(safeFakeIp.status, 'pass');
 });

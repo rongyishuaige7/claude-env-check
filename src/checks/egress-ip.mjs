@@ -358,6 +358,7 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     active.regionStatus === 'unknown' ||
     active.asnProfile?.type === 'datacenter' ||
     active.asnProfile?.type === 'vpn' ||
+    active.asnProfile?.type === 'transit' ||
     webApiSplit.status === 'warn'
   ) {
     status = 'warn';

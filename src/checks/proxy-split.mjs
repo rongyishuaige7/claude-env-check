@@ -7,16 +7,34 @@ const execFileAsync = promisify(execFileCb);
 const ANTHROPIC_DOMAINS = ['claude.ai', 'api.anthropic.com', 'anthropic.com'];
 
 /**
- * Parse `scutil --proxy` output on macOS.
+ * Parse `scutil --proxy` output on macOS, including ExceptionsList.
  * @param {string} stdout
  */
 export function parseMacScutilProxy(stdout) {
   if (!stdout || typeof stdout !== 'string') {
-    return { enabled: false, url: null, http: null, https: null, socks: null };
+    return { enabled: false, url: null, http: null, https: null, socks: null, exceptions: [] };
   }
 
   const map = {};
+  const exceptions = [];
+  let inExceptions = false;
+
   for (const line of stdout.split(/\r?\n/)) {
+    if (/^\s*ExceptionsList\s*:\s*<array>/i.test(line)) {
+      inExceptions = true;
+      continue;
+    }
+    if (inExceptions) {
+      if (/^\s*\}\s*$/.test(line)) {
+        inExceptions = false;
+        continue;
+      }
+      const itemMatch = line.match(/^\s*\d+\s*:\s*(.+?)\s*$/);
+      if (itemMatch && itemMatch[1]) {
+        exceptions.push(itemMatch[1].trim());
+      }
+      continue;
+    }
     const m = line.match(/^\s*([A-Za-z0-9_]+)\s*:\s*(.+?)\s*$/);
     if (m) {
       map[m[1]] = m[2];
@@ -41,6 +59,7 @@ export function parseMacScutilProxy(stdout) {
     https,
     socks,
     pacEnabled,
+    exceptions,
   };
 }
 
@@ -50,12 +69,13 @@ export function parseMacScutilProxy(stdout) {
  */
 export function parseWindowsRegProxy(stdout) {
   if (!stdout || typeof stdout !== 'string') {
-    return { enabled: false, url: null, http: null, https: null, socks: null };
+    return { enabled: false, url: null, http: null, https: null, socks: null, exceptions: [] };
   }
 
   let proxyEnable = false;
   let proxyServer = '';
   let autoConfigUrl = '';
+  let proxyOverride = '';
 
   for (const line of stdout.split(/\r?\n/)) {
     const enableMatch = line.match(/^\s*ProxyEnable\s+REG_DWORD\s+(0x[0-9a-fA-F]+|\d+)/i);
@@ -71,10 +91,18 @@ export function parseWindowsRegProxy(stdout) {
     if (pacMatch) {
       autoConfigUrl = pacMatch[1].trim();
     }
+    const overrideMatch = line.match(/^\s*ProxyOverride\s+REG_SZ\s+(.+?)\s*$/i);
+    if (overrideMatch) {
+      proxyOverride = overrideMatch[1].trim();
+    }
   }
 
+  const exceptions = proxyOverride
+    ? proxyOverride.split(/[;,]/).map((s) => s.trim()).filter(Boolean)
+    : [];
+
   if (!proxyEnable && !autoConfigUrl) {
-    return { enabled: false, url: null, http: null, https: null, socks: null };
+    return { enabled: false, url: null, http: null, https: null, socks: null, exceptions };
   }
 
   let http = null;
@@ -106,18 +134,27 @@ export function parseWindowsRegProxy(stdout) {
     https,
     socks,
     pacEnabled: Boolean(autoConfigUrl),
+    exceptions,
   };
 }
 
 /**
  * Parse GNOME gsettings proxy values on Linux.
- * @param {{ mode?: string, httpHost?: string, httpPort?: string, httpsHost?: string, httpsPort?: string, socksHost?: string, socksPort?: string }} values
+ * @param {{ mode?: string, httpHost?: string, httpPort?: string, httpsHost?: string, httpsPort?: string, socksHost?: string, socksPort?: string, ignoreHosts?: string }} values
  */
 export function parseLinuxGsettingsProxy(values = {}) {
   const clean = (v) => String(v || '').trim().replace(/^'+|'+$/g, '');
   const mode = clean(values.mode);
+
+  const rawIgnore = String(values.ignoreHosts || '');
+  const exceptions = [];
+  for (const m of rawIgnore.matchAll(/'([^']+)'|"([^"]+)"/g)) {
+    const val = (m[1] || m[2] || '').trim();
+    if (val) exceptions.push(val);
+  }
+
   if (mode !== 'manual' && mode !== 'auto') {
-    return { enabled: false, url: null, http: null, https: null, socks: null };
+    return { enabled: false, url: null, http: null, https: null, socks: null, exceptions };
   }
   const hHost = clean(values.httpHost);
   const hPort = Number(clean(values.httpPort));
@@ -138,24 +175,60 @@ export function parseLinuxGsettingsProxy(values = {}) {
     https,
     socks,
     pacEnabled: mode === 'auto',
+    exceptions,
   };
 }
 
+function normalizeProxyHostPort(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl.trim())
+      ? rawUrl.trim()
+      : `http://${rawUrl.trim()}`;
+    const u = new URL(withScheme);
+    return `${u.hostname.toLowerCase()}:${u.port || ''}`;
+  } catch {
+    return rawUrl.trim().toLowerCase();
+  }
+}
+
 /**
- * Read proxy environment variables (uppercase and lowercase).
+ * Read proxy environment variables (uppercase and lowercase) and detect variable conflicts.
  * Keeps raw primary URL strictly internal for active probing while exposing redacted values for reports.
  * @param {Record<string, string | undefined>} env
  */
 export function readEnvProxies(env = process.env) {
-  const pick = (upper, lower) => {
-    const val = env[upper] || env[lower] || '';
-    return typeof val === 'string' && val.trim() ? val.trim() : null;
+  const valOf = (key) => {
+    const v = env[key];
+    return typeof v === 'string' && v.trim() ? v.trim() : null;
   };
+  const pick = (upper, lower) => valOf(upper) || valOf(lower) || null;
 
-  const httpsProxyRaw = pick('HTTPS_PROXY', 'https_proxy');
-  const httpProxyRaw = pick('HTTP_PROXY', 'http_proxy');
-  const allProxyRaw = pick('ALL_PROXY', 'all_proxy');
+  const httpsUpper = valOf('HTTPS_PROXY');
+  const httpsLower = valOf('https_proxy');
+  const httpUpper = valOf('HTTP_PROXY');
+  const httpLower = valOf('http_proxy');
+  const allUpper = valOf('ALL_PROXY');
+  const allLower = valOf('all_proxy');
+
+  const httpsProxyRaw = httpsUpper || httpsLower;
+  const httpProxyRaw = httpUpper || httpLower;
+  const allProxyRaw = allUpper || allLower;
   const noProxyRaw = pick('NO_PROXY', 'no_proxy');
+
+  const conflicts = [];
+  if (httpsUpper && httpsLower && normalizeProxyHostPort(httpsUpper) !== normalizeProxyHostPort(httpsLower)) {
+    conflicts.push('HTTPS_PROXY vs https_proxy');
+  }
+  if (httpUpper && httpLower && normalizeProxyHostPort(httpUpper) !== normalizeProxyHostPort(httpLower)) {
+    conflicts.push('HTTP_PROXY vs http_proxy');
+  }
+  if (allUpper && allLower && normalizeProxyHostPort(allUpper) !== normalizeProxyHostPort(allLower)) {
+    conflicts.push('ALL_PROXY vs all_proxy');
+  }
+  if (httpsProxyRaw && allProxyRaw && normalizeProxyHostPort(httpsProxyRaw) !== normalizeProxyHostPort(allProxyRaw)) {
+    conflicts.push('HTTPS_PROXY vs ALL_PROXY');
+  }
 
   const rawPrimary = httpsProxyRaw || allProxyRaw || httpProxyRaw || null;
 
@@ -167,6 +240,7 @@ export function readEnvProxies(env = process.env) {
     httpProxy: redactProxyUrl(httpProxyRaw),
     allProxy: redactProxyUrl(allProxyRaw),
     noProxy: noProxyRaw,
+    conflicts,
   };
 }
 
@@ -207,7 +281,158 @@ export function checkNoProxyRisk(noProxy) {
 }
 
 /**
- * Detect system proxy and terminal environment proxy configuration (read-only).
+ * Check whether loopback addresses (`localhost`, `127.0.0.1`) are included in proxy bypass rules.
+ * Missing loopback bypass can break Claude Code OAuth browser callbacks and local loopback gateways.
+ * @param {string[] | string | null | undefined} entriesOrCsv
+ */
+export function checkLoopbackBypass(entriesOrCsv) {
+  const rawList = Array.isArray(entriesOrCsv)
+    ? entriesOrCsv
+    : typeof entriesOrCsv === 'string'
+      ? entriesOrCsv.split(/[;,]/)
+      : [];
+
+  const tokens = rawList.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+  const hasWildcard = tokens.includes('*');
+  const hasLocalhost =
+    hasWildcard || tokens.some((t) => t === 'localhost' || t === '.localhost' || t === '<local>');
+  const has127 =
+    hasWildcard ||
+    tokens.some((t) => t === '127.0.0.1' || t === '127.0.0.0/8' || t === '127.0.0.1/32');
+
+  const missingItems = [];
+  if (!hasLocalhost) missingItems.push('localhost');
+  if (!has127) missingItems.push('127.0.0.1');
+
+  return {
+    missingLoopback: missingItems.length > 0,
+    missingItems,
+  };
+}
+
+/**
+ * Parse macOS `netstat -rn -f inet` output to detect active TUN/VPN default or split-default routes.
+ * @param {string} stdout
+ */
+export function parseMacNetstatTun(stdout) {
+  if (!stdout || typeof stdout !== 'string') {
+    return { active: false, iface: null, mode: 'none' };
+  }
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('Destination') || trimmed.startsWith('Routing')) continue;
+    const cols = trimmed.split(/\s+/);
+    if (cols.length < 4) continue;
+    const dest = cols[0];
+    const iface = cols[cols.length - 1];
+    const isTunIface = /^(u?tun\d+|wg\d+|ipsec\d+|ppp\d+)$/i.test(iface);
+    const isOverlayDest =
+      dest === 'default' ||
+      dest === '0/1' ||
+      dest === '128.0/1' ||
+      dest === '1' ||
+      dest.startsWith('198.18.');
+    if (isTunIface && isOverlayDest) {
+      return { active: true, iface, mode: 'route_table' };
+    }
+  }
+  return { active: false, iface: null, mode: 'none' };
+}
+
+/**
+ * Parse Linux `ip -4 route` output to detect active TUN routes.
+ * @param {string} stdout
+ */
+export function parseLinuxIpRouteTun(stdout) {
+  if (!stdout || typeof stdout !== 'string') {
+    return { active: false, iface: null, mode: 'none' };
+  }
+  for (const line of stdout.split(/\r?\n/)) {
+    const m = line.match(
+      /^(default|0\.0\.0\.0\/1|128\.0\.0\.0\/1|198\.18\.0\.0\/15)\b.*\bdev\s+([^\s]+)/
+    );
+    if (!m) continue;
+    const iface = m[2];
+    if (/^(u?tun\d*|tap\d*|wg\d*|singbox\S*|mihomo\S*|Meta|clash\S*|tailscale\d*)$/i.test(iface)) {
+      return { active: true, iface, mode: 'route_table' };
+    }
+  }
+  return { active: false, iface: null, mode: 'none' };
+}
+
+/**
+ * Parse Windows routing output (`Get-NetRoute` JSON or `route print -4` text) to detect TUN routes.
+ * @param {string} stdout
+ */
+export function parseWindowsRouteTun(stdout) {
+  if (!stdout || typeof stdout !== 'string') {
+    return { active: false, iface: null, mode: 'none' };
+  }
+  const trimmed = stdout.trim();
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of list) {
+        const prefix = String(item?.DestinationPrefix || '');
+        const alias = String(item?.InterfaceAlias || '');
+        if (
+          (prefix === '0.0.0.0/0' || prefix === '0.0.0.0/1' || prefix === '128.0.0.0/1' || prefix.startsWith('198.18.')) &&
+          /(wintun|clash|mihomo|meta|sing-box|singbox|tun|wireguard|tailscale|v2ray|nekobox)/i.test(alias)
+        ) {
+          return { active: true, iface: alias, mode: 'route_table' };
+        }
+      }
+      return { active: false, iface: null, mode: 'none' };
+    } catch {
+      // fall through to line scan
+    }
+  }
+  for (const line of stdout.split(/\r?\n/)) {
+    if (/(0\.0\.0\.0|128\.0\.0\.0|198\.18\.)/.test(line) && /(wintun|clash|mihomo|sing-?box|wireguard|tun)/i.test(line)) {
+      return { active: true, iface: 'TUN', mode: 'route_table' };
+    }
+  }
+  return { active: false, iface: null, mode: 'none' };
+}
+
+/**
+ * Inspect local routing table (read-only) for active TUN interfaces.
+ * @param {{ execFile?: Function, platform?: string }} [deps]
+ */
+export async function detectTunInterface(deps = {}) {
+  const execFile = deps.execFile || execFileAsync;
+  const platform = deps.platform || process.platform;
+
+  try {
+    if (platform === 'darwin') {
+      const { stdout } = await execFile('netstat', ['-rn', '-f', 'inet'], { timeout: 2500 });
+      return parseMacNetstatTun(stdout);
+    }
+    if (platform === 'linux') {
+      const { stdout } = await execFile('ip', ['-4', 'route', 'show'], { timeout: 2500 });
+      return parseLinuxIpRouteTun(stdout);
+    }
+    if (platform === 'win32') {
+      const { stdout } = await execFile(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          "Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','0.0.0.0/1','128.0.0.0/1' } | Select-Object DestinationPrefix,InterfaceAlias | ConvertTo-Json -Compress",
+        ],
+        { timeout: 3000 }
+      );
+      return parseWindowsRouteTun(stdout);
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return { active: false, iface: null, mode: 'none' };
+}
+
+/**
+ * Detect system proxy, terminal environment proxy, TUN route status, and loopback bypass config (read-only).
  * @param {{ execFile?: Function, platform?: string, env?: Record<string, string | undefined> }} [deps]
  */
 export async function detectProxyConfig(deps = {}) {
@@ -224,6 +449,7 @@ export async function detectProxyConfig(deps = {}) {
     https: null,
     socks: null,
     pacEnabled: false,
+    exceptions: [],
     source: 'none',
   };
 
@@ -256,13 +482,14 @@ export async function detectProxyConfig(deps = {}) {
             return '';
           }
         };
-        const [httpHost, httpPort, httpsHost, httpsPort, socksHost, socksPort] = await Promise.all([
+        const [httpHost, httpPort, httpsHost, httpsPort, socksHost, socksPort, ignoreHosts] = await Promise.all([
           readKey('org.gnome.system.proxy.http', 'host'),
           readKey('org.gnome.system.proxy.http', 'port'),
           readKey('org.gnome.system.proxy.https', 'host'),
           readKey('org.gnome.system.proxy.https', 'port'),
           readKey('org.gnome.system.proxy.socks', 'host'),
           readKey('org.gnome.system.proxy.socks', 'port'),
+          readKey('org.gnome.system.proxy', 'ignore-hosts'),
         ]);
         const parsed = parseLinuxGsettingsProxy({
           mode: cleanMode,
@@ -272,6 +499,7 @@ export async function detectProxyConfig(deps = {}) {
           httpsPort,
           socksHost,
           socksPort,
+          ignoreHosts,
         });
         systemProxy = { ...parsed, supported: true, source: 'gsettings' };
       } else {
@@ -282,7 +510,25 @@ export async function detectProxyConfig(deps = {}) {
     // Graceful degradation when OS proxy tool is unavailable (e.g. headless Linux)
   }
 
+  const tun = await detectTunInterface({ execFile, platform });
   const noProxyRisk = checkNoProxyRisk(envProxy.noProxy);
+
+  const loopbackSources = [];
+  const missingItemsSet = new Set();
+  if (systemProxy.enabled && !systemProxy.pacEnabled && systemProxy.exceptions.length > 0) {
+    const sysLoop = checkLoopbackBypass(systemProxy.exceptions);
+    if (sysLoop.missingLoopback) {
+      loopbackSources.push('system');
+      for (const item of sysLoop.missingItems) missingItemsSet.add(item);
+    }
+  }
+  if (envProxy.enabled) {
+    const envLoop = checkLoopbackBypass(envProxy.noProxy);
+    if (envLoop.missingLoopback) {
+      loopbackSources.push('env');
+      for (const item of envLoop.missingItems) missingItemsSet.add(item);
+    }
+  }
 
   return {
     platform,
@@ -292,25 +538,48 @@ export async function detectProxyConfig(deps = {}) {
       url: redactProxyUrl(systemProxy.url),
       rawUrl: systemProxy.url,
       pacEnabled: Boolean(systemProxy.pacEnabled),
+      exceptions: systemProxy.exceptions || [],
       source: systemProxy.source,
     },
     env: envProxy,
+    tun,
     noProxyRisk,
+    loopbackRisk: {
+      missing: loopbackSources.length > 0,
+      sources: loopbackSources,
+      missingItems: [...missingItemsSet],
+    },
   };
 }
 
 /**
- * Evaluate proxy split risk by comparing system proxy, terminal env proxy, and egress probe outcomes.
- * @param {{ proxyConfig: ReturnType<typeof detectProxyConfig> extends Promise<infer T> ? T : any, egress: any }} input
+ * Evaluate proxy split risk by comparing system proxy, terminal env proxy, TUN state, and egress probe outcomes.
+ * @param {{ proxyConfig: any, egress: any, dnsHasFakeIp?: boolean }} input
  */
-export function evaluateProxySplit({ proxyConfig, egress }) {
+export function evaluateProxySplit({ proxyConfig, egress, dnsHasFakeIp = false }) {
   const sysOn = Boolean(proxyConfig?.system?.enabled);
   const envOn = Boolean(proxyConfig?.env?.enabled);
   const noProxyBypass = Boolean(proxyConfig?.noProxyRisk?.bypassed);
+  const tunActive = Boolean(proxyConfig?.tun?.active || dnsHasFakeIp);
+  const loopbackMissing = Boolean(proxyConfig?.loopbackRisk?.missing);
+  const loopbackSources = proxyConfig?.loopbackRisk?.sources || [];
+  const loopbackMissingItems = proxyConfig?.loopbackRisk?.missingItems || [];
+  const envConflicts = proxyConfig?.env?.conflicts || [];
+  const missingTunWarning = Boolean((sysOn || envOn) && !tunActive);
 
   const direct = egress?.direct;
   const sysProbe = egress?.systemProxy;
   const envProbe = egress?.envProxy;
+
+  const extra = {
+    tunActive,
+    tunIface: proxyConfig?.tun?.iface || null,
+    missingTunWarning,
+    loopbackMissing,
+    loopbackSources,
+    loopbackMissingItems,
+    envConflicts,
+  };
 
   if (noProxyBypass && envOn) {
     return {
@@ -319,6 +588,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
       sysOn,
       envOn,
       matchedPatterns: proxyConfig.noProxyRisk.matchedPatterns,
+      ...extra,
     };
   }
 
@@ -338,6 +608,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
         envOn,
         directCountry,
         sysCountry,
+        ...extra,
       };
     }
 
@@ -349,6 +620,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
         envOn,
         directCountry,
         sysCountry,
+        ...extra,
       };
     }
 
@@ -360,6 +632,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
       envOn,
       directCountry,
       sysCountry,
+      ...extra,
     };
   }
 
@@ -375,6 +648,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
         envOn,
         envCountry,
         sysCountry,
+        ...extra,
       };
     }
     return {
@@ -382,6 +656,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
       code: 'aligned_both_enabled',
       sysOn,
       envOn,
+      ...extra,
     };
   }
 
@@ -394,6 +669,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
         sysOn,
         envOn,
         directCountry: direct.countryCode || null,
+        ...extra,
       };
     }
     return {
@@ -401,6 +677,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
       code: 'env_only_clean',
       sysOn,
       envOn,
+      ...extra,
     };
   }
 
@@ -410,5 +687,6 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
     code: 'direct_or_tun',
     sysOn,
     envOn,
+    ...extra,
   };
 }

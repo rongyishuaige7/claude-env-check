@@ -46,6 +46,12 @@ export function computeScoreAndFindings({
         deduct('egress_datacenter_asn', 'warn', 'egress', 20, {
           asn: active.asn,
           org: active.org,
+          subType: active.asnProfile?.subType || null,
+        });
+      } else if (asnType === 'transit') {
+        deduct('egress_transit_asn', 'warn', 'egress', 10, {
+          asn: active.asn,
+          org: active.org,
         });
       } else if (asnType === 'vpn') {
         deduct('egress_vpn_asn', 'warn', 'egress', 20, {
@@ -81,10 +87,18 @@ export function computeScoreAndFindings({
         v6Country: ipv6.countryCode,
         v4Country: egress?.active?.countryCode || null,
       });
+    } else if (ipv6.code === 'ipv6_local_enabled') {
+      deduct('ipv6_local_enabled', 'warn', 'ipv6', 5, {
+        hasCnGlobalV6: Boolean(ipv6.hasCnGlobalV6),
+      });
     }
+  } else if (offline && ipv6?.code === 'ipv6_local_enabled') {
+    deduct('ipv6_local_enabled', 'warn', 'ipv6', 5, {
+      hasCnGlobalV6: Boolean(ipv6.hasCnGlobalV6),
+    });
   }
 
-  // 3. Proxy split checks
+  // 3. Proxy split, TUN, loopback & env conflict checks
   if (proxySplit) {
     if (proxySplit.code === 'no_proxy_bypass') {
       deduct('no_proxy_bypass', 'fail', 'proxy', 25, {
@@ -112,9 +126,24 @@ export function computeScoreAndFindings({
         directCountry: proxySplit.directCountry,
       });
     }
+
+    if (proxySplit.missingTunWarning) {
+      deduct('tun_not_active', 'warn', 'proxy', 5, {});
+    }
+    if (proxySplit.loopbackMissing) {
+      deduct('proxy_missing_localhost_bypass', 'warn', 'proxy', 5, {
+        sources: proxySplit.loopbackSources || [],
+        missingItems: proxySplit.loopbackMissingItems || [],
+      });
+    }
+    if (proxySplit.envConflicts?.length > 0) {
+      deduct('proxy_env_var_conflict', 'warn', 'proxy', 5, {
+        conflicts: proxySplit.envConflicts,
+      });
+    }
   }
 
-  // 4. DNS & connectivity checks
+  // 4. DNS & connectivity & leak checks
   if (!offline && dns) {
     if (dns.hasHijack) {
       deduct('dns_hijack', 'fail', 'dns', 25, {});
@@ -129,10 +158,41 @@ export function computeScoreAndFindings({
         maxRttMs: dns.maxRttMs,
       });
     }
+
+    if (dns.leakStatus === 'leak_unsupported') {
+      deduct('dns_leak_unsupported', 'fail', 'dns', 20, {
+        countryCode: dns.dnsEgress?.countryCode || null,
+        resolverIp: dns.dnsEgress?.resolverIp || null,
+        org: dns.dnsEgress?.org || null,
+      });
+    } else if (dns.leakStatus === 'domestic_resolver' || dns.leakStatus === 'leak_mismatch') {
+      deduct('dns_domestic_resolver', 'warn', 'dns', 10, {
+        countryCode: dns.dnsEgress?.countryCode || null,
+        domesticServers: (dns.systemDns?.classified || [])
+          .filter((s) => s.kind === 'domestic_cn')
+          .map((s) => s.ip),
+      });
+    } else if (dns.leakStatus === 'fakeip_domestic_underlying') {
+      deduct('dns_leak_under_fakeip', 'info', 'dns', 0, {
+        resolverCountry: dns.dnsEgress?.countryCode || null,
+      });
+    }
+  } else if (offline && dns?.leakStatus === 'domestic_resolver') {
+    deduct('dns_domestic_resolver', 'warn', 'dns', 10, {
+      domesticServers: (dns.systemDns?.classified || [])
+        .filter((s) => s.kind === 'domestic_cn')
+        .map((s) => s.ip),
+    });
   }
 
   // 5. Environment consistency & Claude Code config (restrained, anti-myth)
   if (envConsistency) {
+    if (envConsistency.tlsVerificationDisabled) {
+      deduct('tls_reject_unauthorized_disabled', 'warn', 'env', 10, {});
+    }
+    if (envConsistency.claudeCode?.authEnvConflict) {
+      deduct('claude_auth_env_conflict', 'warn', 'env', 5, {});
+    }
     if (envConsistency.claudeCode?.noProxyBypassed) {
       deduct('claude_settings_no_proxy_bypass', 'warn', 'env', 10, {});
     }
@@ -150,6 +210,11 @@ export function computeScoreAndFindings({
       deduct('claude_custom_base_url', 'info', 'env', 0, {
         baseUrl: envConsistency.claudeCode.activeBaseUrl,
         source: envConsistency.claudeCode.baseUrlSource,
+      });
+    }
+    if (envConsistency.claudeCode?.cloudProviderOverride?.length > 0) {
+      deduct('claude_cloud_provider_override', 'info', 'env', 0, {
+        keys: envConsistency.claudeCode.cloudProviderOverride,
       });
     }
     if (envConsistency.timezoneMismatch) {

@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { runCleanupAudit } from '../src/checks/cleanup-audit.mjs';
+import { renderCleanupReport } from '../src/render/cleanup.mjs';
+import { displayWidth, stripAnsi } from '../src/render/display-width.mjs';
+
+test('runCleanupAudit detects temp-home residue, personal backup targets, processes, and env names without reading values', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-node-cleanup-'));
+  const secretKeyVal = 'sk-ant-MUST-NEVER-BE-READ-OR-PRINTED';
+  const secretTokenVal = 'oauth-secret-value-never-leak';
+  try {
+    await fs.mkdir(path.join(tmpHome, '.claude'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'CLAUDE.md'), '# user memory', 'utf8');
+    await fs.writeFile(path.join(tmpHome, '.claude', 'settings.json'), '{}', 'utf8');
+    await fs.writeFile(path.join(tmpHome, '.claude.json'), '{"oauthAccount":"ignored"}', 'utf8');
+
+    const audit = await runCleanupAudit({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      ownPid: 99999,
+      env: {
+        ANTHROPIC_API_KEY: secretKeyVal,
+        CLAUDE_CODE_USE_BEDROCK: '1',
+        CLAUDE_ENV_CHECK_ARGS: '--cleanup-check',
+        PATH: '/usr/bin',
+      },
+      execFile: async () => ({
+        stdout: '1234 /Users/u/.local/bin/claude\n5678 /bin/bash\n99999 /usr/local/bin/node\n',
+      }),
+    });
+
+    assert.equal(audit.clean, false);
+    assert.deepEqual(audit.processes, ['claude']);
+    assert.deepEqual(audit.envVarNames, ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK']);
+    assert.ok(audit.paths.some((p) => p.path === '~/.claude' && p.exists));
+    assert.ok(audit.paths.some((p) => p.path === '~/.claude.json' && p.exists));
+    assert.ok(audit.backupRecommended.includes('~/.claude/CLAUDE.md'));
+    assert.ok(audit.backupRecommended.includes('~/.claude/settings.json'));
+
+    const jsonSerialized = JSON.stringify(audit);
+    assert.ok(!jsonSerialized.includes(secretKeyVal));
+    assert.ok(!jsonSerialized.includes(secretTokenVal));
+
+    for (const lang of ['zh', 'en']) {
+      for (const noColor of [false, true]) {
+        const rendered = renderCleanupReport(audit, { lang, noColor });
+        if (noColor) {
+          assert.equal(rendered, stripAnsi(rendered));
+        }
+        assert.ok(rendered.includes('ANTHROPIC_API_KEY'));
+        assert.ok(!rendered.includes(secretKeyVal));
+        const lines = rendered.split('\n');
+        assert.ok(lines.length > 10);
+        for (const [idx, line] of lines.entries()) {
+          assert.equal(
+            displayWidth(line),
+            74,
+            `renderCleanupReport (${lang}, noColor=${noColor}) line ${idx + 1} width mismatch: ${stripAnsi(line)}`
+          );
+        }
+      }
+    }
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('runCleanupAudit reports clean state when no processes, paths, or env vars exist', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-node-cleanup-empty-'));
+  try {
+    const audit = await runCleanupAudit({
+      platform: 'linux',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => ({ stdout: '' }),
+    });
+    assert.equal(audit.clean, true);
+    assert.equal(audit.residueCount, 0);
+    const out = renderCleanupReport(audit, { lang: 'en', noColor: true });
+    assert.ok(out.includes('Local Claude Code / Desktop paths and processes are clean'));
+    for (const line of out.split('\n')) {
+      assert.equal(displayWidth(line), 74);
+    }
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

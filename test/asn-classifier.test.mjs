@@ -3,17 +3,31 @@ import assert from 'node:assert/strict';
 import { classifyAsn } from '../src/data/asn-classifier.mjs';
 import { classifyRegion } from '../src/data/anthropic-regions.mjs';
 
-test('classifies major residential ISPs correctly', () => {
+test('classifies major residential and cellular carrier ISPs correctly', () => {
   assert.equal(classifyAsn({ asn: 'AS7922', org: 'Comcast Cable Communications' }).type, 'residential');
   assert.equal(classifyAsn({ asn: '4713', org: 'NTT Communications' }).type, 'residential');
   assert.equal(classifyAsn({ asn: null, org: 'ACME Fiber Broadband LLC' }).type, 'residential');
+  const cellular = classifyAsn({ asn: 'AS21928', org: 'T-Mobile USA, Inc.' });
+  assert.equal(cellular.type, 'residential');
+  assert.equal(cellular.subType, 'cellular');
 });
 
-test('classifies cloud and VPS ASNs as datacenter', () => {
+test('classifies backbone transit ASNs separately from residential ISPs', () => {
+  const gtt = classifyAsn({ asn: 'AS3257', org: 'GTT Communications Inc.' });
+  assert.equal(gtt.type, 'transit');
+  const cogent = classifyAsn({ asn: 'AS174', org: 'Cogent Communications' });
+  assert.equal(cogent.type, 'transit');
+  const he = classifyAsn({ asn: null, org: 'Hurricane Electric LLC' });
+  assert.equal(he.type, 'transit');
+});
+
+test('classifies cloud and VPS ASNs as datacenter and flags relay VPS subType', () => {
   assert.equal(classifyAsn({ asn: 'AS16509', org: 'Amazon.com, Inc.' }).type, 'datacenter');
   assert.equal(classifyAsn({ asn: 'AS24940', org: 'Hetzner Online GmbH' }).type, 'datacenter');
-  assert.equal(classifyAsn({ asn: 'AS25820', org: 'IT7 Networks Inc' }).type, 'datacenter');
-  assert.equal(classifyAsn({ asn: 'AS54600', org: 'PEG TECH INC' }).type, 'datacenter');
+  const it7 = classifyAsn({ asn: 'AS25820', org: 'IT7 Networks Inc' });
+  assert.equal(it7.type, 'datacenter');
+  assert.equal(it7.subType, 'relay_vps');
+  assert.equal(classifyAsn({ asn: 'AS54600', org: 'PEG TECH INC' }).subType, 'relay_vps');
   assert.equal(classifyAsn({ asn: 'AS21859', org: 'Zenlayer Inc' }).type, 'datacenter');
   assert.equal(classifyAsn({ asn: 'AS999999', org: 'Example VPS Hosting Ltd' }).type, 'datacenter');
 });

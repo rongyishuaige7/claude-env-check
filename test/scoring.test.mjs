@@ -129,3 +129,89 @@ test('deducts 25 for claude.ai vs api.anthropic.com region split', () => {
   assert.equal(res.grade, 'medium_risk');
   assert.ok(res.findings.some((f) => f.id === 'anthropic_web_api_region_split' && f.deduction === 25));
 });
+
+test('scores v0.3.0 transit ASN, DNS leaks, local IPv6, TUN missing, localhost bypass, TLS, and auth conflict', () => {
+  const res = computeScoreAndFindings({
+    egress: {
+      activeSource: 'system_proxy',
+      active: {
+        ok: true,
+        countryCode: 'US',
+        asn: 'AS3257',
+        org: 'GTT Communications',
+        regionStatus: 'supported',
+        asnProfile: { type: 'transit', subType: null },
+      },
+    },
+    ipv6: { code: 'ipv6_local_enabled', hasLocalGlobalV6: true, hasCnGlobalV6: true },
+    proxySplit: {
+      code: 'aligned_both_enabled',
+      missingTunWarning: true,
+      loopbackMissing: true,
+      loopbackSources: ['env'],
+      loopbackMissingItems: ['localhost', '127.0.0.1'],
+      envConflicts: ['HTTPS_PROXY vs https_proxy'],
+    },
+    dns: {
+      hasHijack: false,
+      hasFakeIp: false,
+      leakStatus: 'domestic_resolver',
+      systemDns: { hasDomestic: true },
+      dnsEgress: { resolverIp: '112.25.*.*', resolverCountry: 'CN' },
+      endpoints: [],
+    },
+    envConsistency: {
+      timezoneMismatch: false,
+      tlsVerificationDisabled: true,
+      claudeCode: {
+        authEnvConflict: true,
+        cloudProviderOverride: ['CLAUDE_CODE_USE_BEDROCK'],
+      },
+    },
+  });
+
+  const ids = res.findings.map((f) => f.id);
+  for (const id of [
+    'egress_transit_asn',
+    'ipv6_local_enabled',
+    'tun_not_active',
+    'proxy_missing_localhost_bypass',
+    'proxy_env_var_conflict',
+    'dns_domestic_resolver',
+    'tls_reject_unauthorized_disabled',
+    'claude_auth_env_conflict',
+    'claude_cloud_provider_override',
+  ]) {
+    assert.ok(ids.includes(id), `Expected finding ${id}`);
+  }
+  // 100 - 10 (transit) - 5 (v6_local) - 5 (tun) - 5 (loopback) - 5 (env conflict) - 10 (dns_domestic) - 10 (tls) - 5 (auth conflict) = 45
+  assert.equal(res.score, 45);
+  assert.equal(res.grade, 'high_risk');
+});
+
+test('dns leak under Fake-IP stays info with 0 deduction', () => {
+  const res = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: {
+        ok: true,
+        countryCode: 'US',
+        regionStatus: 'supported',
+        asnProfile: { type: 'residential' },
+      },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: {
+      hasHijack: false,
+      hasFakeIp: true,
+      leakStatus: 'fakeip_domestic_underlying',
+      dnsEgress: { resolverIp: '112.25.*.*', resolverCountry: 'CN' },
+      endpoints: [],
+    },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+  });
+
+  assert.equal(res.score, 100);
+  assert.ok(res.findings.some((f) => f.id === 'dns_leak_under_fakeip' && f.deduction === 0));
+});
