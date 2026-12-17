@@ -2,19 +2,28 @@
 
 [English](./README.en.md) | 简体中文
 
+[![npm version](https://img.shields.io/npm/v/claude-env-check)](https://www.npmjs.com/package/claude-env-check)
+[![CI](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml/badge.svg)](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#核心特性)
+
 轻量、零依赖、全程只读的 **Claude 网页版 / 桌面端 / Claude Code** 本地网络与环境防封体检 CLI。一键生成高可读性的终端体检报告卡（0–100 健康分、红/黄/绿分项状态、雷区原因与可执行修复命令）。
+
+![claude-env-check 终端体检报告](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-report.png)
+
+![claude-env-check 体检与断网监控演示](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-flow.gif)
 
 ---
 
 ## 核心特性
 
 - **零外部依赖**：基于 Node.js 20+ 原生模块（`node:net` / `node:tls` / `node:http` / `node:https`）实现，支持直连、`HTTP CONNECT` 代理与 `SOCKS5` 代理；同时提供 `check.sh` 与 `check.ps1` 单文件原生脚本，无需安装 Node.js 即可运行。
-- **五维只读体检（v0.3.0 全面增强）**：
+- **五维只读体检（v0.3.1）**：
   1. **真实 Anthropic 出口追踪与 ASN 细分**：优先直采 `claude.ai/cdn-cgi/trace` 与 `api.anthropic.com/cdn-cgi/trace` 验证规则分流下的真实出口，自动识别 Cloudflare WARP 并细分住宅宽带、消费级蜂窝网络、骨干转接网络（如 GTT/Cogent）、商业 VPN 与常见中转机房 VPS。
   2. **IPv6 裸连与本地网卡防回退**：强制直连探测 IPv6（`family: 6`），揪出“IPv4 走了代理但 IPv6 裸连直出”的双栈泄露；即使探测超时，也会布尔检测本地网卡是否仍启用全局 IPv6（如国内运营商前缀），防止切换网络或断开 TUN 时回退泄露。
   3. **TUN 路由验证、代理分流与 OAuth 回环检查**：交叉比对系统代理、终端环境变量（含大小写与 `HTTPS_PROXY` / `ALL_PROXY` 端口冲突）及 `claude.ai` vs `api.anthropic.com` 出口；通过本地路由表检测真实 TUN 虚拟网卡，并在绕过列表缺少 `localhost` / `127.0.0.1` 时提醒（避免 Claude Code OAuth 登录回调挂起）。
   4. **真实 DNS 解析出口泄露检测**：读取系统 DNS 并探测 `whoami.ds.akahelp.net` TXT 记录识别真实递归解析出口，自动区分“国内 DNS 真实泄露”与“Fake-IP（`198.18.0.0/15`）已接管的底层 DNS”，并检测 TLS 校验异常与往返延迟。
-  5. **Claude Code 本地配置检查与客观防封说明**：同时覆盖 `~/.claude/settings.json` 与 `settings.local.json`，提醒 `NODE_TLS_REJECT_UNAUTHORIZED=0`、同时存在 `ANTHROPIC_API_KEY` 与 `ANTHROPIC_AUTH_TOKEN` 冲突及云平台托管开关；明确反驳伪玄学（不需要改电脑时间或“养号”，且不要使用指纹浏览器或把 Cookie / Org ID 发给任何第三方站点）。
+  5. **Claude Code 本地配置检查、本地网关探测与客观防封说明**：同时覆盖 `~/.claude/settings.json` 与 `settings.local.json`，对指向回环网关（如 `cc-switch`）的 `ANTHROPIC_BASE_URL` 做只读 TCP 端口存活探测，提醒 `NODE_TLS_REJECT_UNAUTHORIZED=0`、同时存在 `ANTHROPIC_API_KEY` 与 `ANTHROPIC_AUTH_TOKEN` 冲突及云平台托管开关；明确反驳伪玄学（不需要改电脑时间或“养号”，且不要使用指纹浏览器或把 Cookie / Org ID 发给任何第三方站点）。
 - **实时断网监测（`--watch`）**：持续监控断网保护（Kill Switch）状态、节点出口 IP 漂移与地区泄露，支持自定义轮询间隔与探测次数。
 - **换号前只读残留审计（`--cleanup-check`）**：100% 只读检查运行中的 Claude 进程、Claude Code / Desktop 本地缓存目录、个人配置备份清单及残余环境变量名（绝不读取密钥值或修改文件），并给出钥匙串/凭据管理器与浏览器隔离手动清单。
 - **100% 隐私与只读承诺**：不改任何系统文件，不读取 Cookie、OAuth Token、API Key、邮箱、浏览器历史或硬件序列号；代理 URL 凭据自动脱敏为 `***@`，公网 IP 默认遮罩。
@@ -70,7 +79,7 @@ npx -y claude-env-check --en --no-color
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git
 cd claude-env-check
-bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
+bash check.sh        # 或 node bin/claude-env-check.mjs
 ```
 
 ---
@@ -79,7 +88,7 @@ bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────╮
-│ Claude 环境与网络健康体检                                       v0.2.0 │
+│ Claude 环境与网络健康体检                                       v0.3.1 │
 │ 仅本地只读检测 · 不读写凭证与历史记录                                  │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 健康评分:  45 / 100  ███████░░░░░░░░░  高风险（存在封号雷区）          │
@@ -106,11 +115,11 @@ bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 │     IPv6 接管)                                                         │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 客观说明                                                               │
-│ 本地系统时区/语言与出口不一致属正常现象，无需修改电脑时间，也无需所谓  │
-│ “养号 2-3 天”。核心在于避免不受支持地区直连、代理分流漏流量与 IPv6 裸  │
-│ 连。                                                                   │
+│ 本地系统时区/语言与出口不一致属正常现象，无需改系统时间或              │
+│ “养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立      │
+│ Profile，且勿向第三方网站提交 Cookie 或 Org ID。                       │
 ├────────────────────────────────────────────────────────────────────────┤
-│ 全程只读 · 零隐私采集 · 参数: --en 英文 | --mask-ip 遮罩IP | --json JSON│
+│ 只读·默认遮罩IP · --en | --watch 断网测试 | --cleanup-check 残留       │
 ╰────────────────────────────────────────────────────────────────────────╯
 ```
 

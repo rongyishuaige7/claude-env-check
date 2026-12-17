@@ -2,19 +2,28 @@
 
 English | [简体中文](./README.md)
 
+[![npm version](https://img.shields.io/npm/v/claude-env-check)](https://www.npmjs.com/package/claude-env-check)
+[![CI](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml/badge.svg)](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#features)
+
 A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude Desktop, and Claude Code** network, proxy, IPv6, and DNS configurations for common account-risk pitfalls.
+
+![claude-env-check terminal report](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-report.png)
+
+![claude-env-check live demo](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-flow.gif)
 
 ---
 
 ## Features
 
 - **Zero Runtime Dependencies**: Built purely on Node.js 20+ built-ins (`node:net`, `node:tls`, `node:http`, `node:https`) with native support for direct IPv4/IPv6, HTTP `CONNECT` tunnels, and `SOCKS5` proxies, alongside standalone `check.sh` and `check.ps1` native scripts that run without Node.js.
-- **Five Read-Only Diagnostic Checks (Expanded in v0.3.0)**:
+- **Five Read-Only Diagnostic Checks (v0.3.1)**:
   1. **True Anthropic-Facing Egress & Refined ASN**: Probes `claude.ai/cdn-cgi/trace` and `api.anthropic.com/cdn-cgi/trace` first so rule-based proxies report the exact IP Anthropic sees, and classifies residential ISPs, cellular carriers, backbone transit networks (e.g., GTT/Cogent), commercial VPNs, and relay VPS ranges separately.
   2. **Direct IPv6 Leak & Local Interface Guard**: Probes direct IPv6 (`family: 6`) bypassing proxies AND inspects local NICs (boolean-only, zero local IP storage) to catch unproxied global IPv6 fallback risks even when TUN masks live probes.
   3. **TUN Route Verification, Proxy Split & OAuth Loopback**: Compares OS system proxy, shell env vars (including uppercase/lowercase and `HTTPS_PROXY` vs `ALL_PROXY` conflicts), and `claude.ai` vs `api.anthropic.com` exits; verifies active TUN routes in OS routing tables and ensures `localhost` / `127.0.0.1` bypass rules won't break Claude Code OAuth callbacks.
   4. **Real DNS Egress Leak Check**: Inspects OS DNS resolvers and `whoami.ds.akahelp.net` TXT responses to distinguish real DNS region leaks from harmless `198.18.0.0/15` Fake-IP TUN routing, while verifying TLS trust and RTT.
-  5. **Claude Code Config & Anti-Myth Guidance**: Inspects allowlisted network keys across both `~/.claude/settings.json` and `settings.local.json`, flags `NODE_TLS_REJECT_UNAUTHORIZED=0` or dual auth variable conflicts (key names only), notes cloud provider overrides, and warns against anti-detect browsers or sharing Cookies / Org IDs with third-party sites.
+  5. **Claude Code Config, Loopback Gateway Probe & Anti-Myth Guidance**: Inspects allowlisted network keys across both `~/.claude/settings.json` and `settings.local.json`, performs a zero-byte TCP handshake liveness check when `ANTHROPIC_BASE_URL` points to a local gateway (e.g., `cc-switch`), flags `NODE_TLS_REJECT_UNAUTHORIZED=0` or dual auth variable conflicts (key names only), notes cloud provider overrides, and warns against anti-detect browsers or sharing Cookies / Org IDs with third-party sites.
 - **Live Kill Switch & Drift Monitor (`--watch`)**: Continuously polls live egress reachability, exit drift, and unsupported-region leaks.
 - **Pre-Login / Post-Ban Residue Audit (`--cleanup-check`)**: 100% read-only audit of running Claude processes, Claude Code / Desktop cache paths, personal backup targets (`CLAUDE.md`, `skills`, `settings.json`, `mcp.json`), residual `ANTHROPIC_*` / `CLAUDE_*` var names (values never read), and manual Keychain / Credential Manager / Browser Profile steps.
 - **Zero-Telemetry & Strict Privacy**: Never modifies system settings and never reads cookies, OAuth tokens, API keys, emails, browser history, or hardware serials. Credentials inside proxy URLs are redacted to `***@`, and public IPs are masked by default.
@@ -70,7 +79,7 @@ Or run from a local clone:
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git
 cd claude-env-check
-bash check.sh --en --mask-ip   # or: node bin/claude-env-check.mjs --en --mask-ip
+bash check.sh --en   # or: node bin/claude-env-check.mjs --en
 ```
 
 ---
