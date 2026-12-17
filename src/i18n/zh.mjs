@@ -22,6 +22,7 @@ export const zh = {
   egressSources: {
     env_proxy: '环境变量代理',
     system_proxy: '系统代理',
+    tun_proxy: 'TUN 透明代理',
     direct: '直连出口',
     offline: '离线模式',
   },
@@ -34,6 +35,7 @@ export const zh = {
     activePath: '当前主出口',
     directPath: '裸连对比',
     proxyMode: '代理状态',
+    tunActive: 'TUN 透明代理接管',
     offlineTag: '离线仅本地检查',
     none: '未开启',
     on: '已开启',
@@ -50,7 +52,7 @@ export const zh = {
   antiMythSummary:
     '本地系统时区/语言与出口不一致属正常现象，无需修改电脑时间，也无需所谓“养号 2-3 天”。核心在于避免不受支持地区直连、代理分流漏流量与 IPv6 裸连。',
   footer:
-    '全程只读 · 零隐私采集 · --en 英文 | --mask-ip 遮罩IP | --json',
+    '全程只读 · 默认遮罩IP · --en 英文 | --show-ip 完整IP | --json',
   findings: {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',
@@ -78,8 +80,11 @@ export const zh = {
       fix: null,
     },
     egress_unknown_asn: {
-      title: '未能识别出口 ASN 性质',
-      detail: '备用查询源未返回完整 ASN 信息，请结合实际线路自行确认。',
+      title: '出口 ASN 暂未收录于内置规则库',
+      detail: (m) =>
+        m.asn || m.org
+          ? `探测归属为 ${[m.asn, m.org].filter(Boolean).join(' ')}，暂无法自动判定住宅或机房性质，请结合线路来源自行确认。`
+          : '当前查询源未返回 ASN 与组织信息，请结合实际线路自行确认。',
       fix: null,
     },
     ipv6_unsupported_leak: {
@@ -152,9 +157,16 @@ export const zh = {
       detail: (m) => `settings.json 指定了 ${m.settingsProxy}，与当前终端代理不一致。`,
       fix: null,
     },
+    claude_local_gateway: {
+      title: '检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)',
+      detail: (m) =>
+        `当前指向 ${m.baseUrl}（来自 ${m.source}，常见于 cc-switch 等本地切换工具）。其上游仍可能直连官方接口，实际出口取决于该本地服务自身的代理设置。`,
+      fix: null,
+    },
     claude_custom_base_url: {
-      title: '检测到自定义 ANTHROPIC_BASE_URL',
-      detail: (m) => `当前指向 ${m.baseUrl}，请求将走自定义网关而非直连官方接口。`,
+      title: '检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)',
+      detail: (m) =>
+        `当前指向 ${m.baseUrl}（来自 ${m.source}），Claude Code 请求将经由该远端中转，本机出口检测对远端上游不直接生效。`,
       fix: null,
     },
     timezone_mismatch_harmless: {

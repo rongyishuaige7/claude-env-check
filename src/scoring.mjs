@@ -53,7 +53,7 @@ export function computeScoreAndFindings({
           org: active.org,
         });
       } else if (asnType === 'unknown') {
-        deduct('egress_unknown_asn', 'info', 'egress', 5, {
+        deduct('egress_unknown_asn', 'info', 'egress', 0, {
           asn: active.asn,
           org: active.org,
         });
@@ -136,9 +136,15 @@ export function computeScoreAndFindings({
         settingsProxy: envConsistency.claudeCode.settingsProxy,
       });
     }
-    if (envConsistency.claudeCode?.envBaseUrl || envConsistency.claudeCode?.settingsBaseUrl) {
+    if (envConsistency.claudeCode?.baseUrlKind === 'local_gateway') {
+      deduct('claude_local_gateway', 'info', 'env', 0, {
+        baseUrl: envConsistency.claudeCode.activeBaseUrl,
+        source: envConsistency.claudeCode.baseUrlSource,
+      });
+    } else if (envConsistency.claudeCode?.baseUrlKind === 'remote_gateway') {
       deduct('claude_custom_base_url', 'info', 'env', 0, {
-        baseUrl: envConsistency.claudeCode.settingsBaseUrl || envConsistency.claudeCode.envBaseUrl,
+        baseUrl: envConsistency.claudeCode.activeBaseUrl,
+        source: envConsistency.claudeCode.baseUrlSource,
       });
     }
     if (envConsistency.timezoneMismatch) {

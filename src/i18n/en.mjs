@@ -22,6 +22,7 @@ export const en = {
   egressSources: {
     env_proxy: 'Env Proxy',
     system_proxy: 'System Proxy',
+    tun_proxy: 'TUN Proxy',
     direct: 'Direct',
     offline: 'Offline',
   },
@@ -34,6 +35,7 @@ export const en = {
     activePath: 'Active Exit',
     directPath: 'Direct IPv4',
     proxyMode: 'Proxy State',
+    tunActive: 'TUN transparent proxy',
     offlineTag: 'Offline local checks only',
     none: 'None',
     on: 'ON',
@@ -50,7 +52,7 @@ export const en = {
   antiMythSummary:
     'OS timezone/locale differences are normal and do NOT require changing your system clock or "warming up" an account for 2-3 days. Focus on avoiding unsupported direct traffic, proxy splits, and IPv6 leaks.',
   footer:
-    '100% read-only · Zero telemetry · Flags: --zh | --mask-ip | --json',
+    '100% read-only · IP masked by default · --zh | --show-ip | --json',
   findings: {
     egress_probe_failed: {
       title: 'Could not determine public egress IP',
@@ -78,8 +80,11 @@ export const en = {
       fix: null,
     },
     egress_unknown_asn: {
-      title: 'Egress ASN classification unavailable',
-      detail: 'Fallback IP provider did not return ASN metadata.',
+      title: 'Egress ASN not yet in built-in list',
+      detail: (m) =>
+        m.asn || m.org
+          ? `Reported owner: ${[m.asn, m.org].filter(Boolean).join(' ')}. Not matched as residential or datacenter; verify your line type manually.`
+          : 'IP provider did not return ASN or org metadata.',
       fix: null,
     },
     ipv6_unsupported_leak: {
@@ -152,9 +157,16 @@ export const en = {
       detail: (m) => `settings.json sets ${m.settingsProxy}, which differs from your active shell proxy.`,
       fix: null,
     },
+    claude_local_gateway: {
+      title: 'Local loopback gateway configured (ANTHROPIC_BASE_URL)',
+      detail: (m) =>
+        `Points to ${m.baseUrl} (from ${m.source}, common with cc-switch or local routers). Upstream may still use official API; actual exit depends on that service's proxy config.`,
+      fix: null,
+    },
     claude_custom_base_url: {
-      title: 'Custom ANTHROPIC_BASE_URL configured',
-      detail: (m) => `Requests target ${m.baseUrl} instead of direct Anthropic API.`,
+      title: 'Remote custom gateway configured (ANTHROPIC_BASE_URL)',
+      detail: (m) =>
+        `Points to ${m.baseUrl} (from ${m.source}). Claude Code routes via that remote endpoint rather than your local egress.`,
       fix: null,
     },
     timezone_mismatch_harmless: {

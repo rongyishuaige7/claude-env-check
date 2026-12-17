@@ -66,15 +66,17 @@ test('clamps score at 0 for severe multi-risk environment', () => {
   assert.equal(res.grade, 'high_risk');
 });
 
-test('timezone mismatch and Clash Fake-IP deduct 0 points', () => {
+test('unknown ASN, local gateway, timezone mismatch, and Clash Fake-IP deduct 0 points', () => {
   const res = computeScoreAndFindings({
     egress: {
-      activeSource: 'system_proxy',
+      activeSource: 'tun_proxy',
       active: {
         ok: true,
         countryCode: 'JP',
+        asn: 'AS64512',
+        org: 'Unknown Local ISP',
         regionStatus: 'supported',
-        asnProfile: { type: 'residential' },
+        asnProfile: { type: 'unknown' },
       },
     },
     ipv6: { code: 'ipv6_unreachable' },
@@ -82,18 +84,26 @@ test('timezone mismatch and Clash Fake-IP deduct 0 points', () => {
     dns: {
       hasHijack: false,
       hasFakeIp: true,
-      endpoints: [{ host: 'claude.ai', reachable: true, timingMs: 90, issue: null }],
+      endpoints: [{ host: 'claude.ai', reachable: true, timingMs: 1200, issue: null }],
     },
     envConsistency: {
       timezoneMismatch: true,
       localTimezone: 'Asia/Shanghai',
       egressCountry: 'JP',
-      claudeCode: { noProxyBypassed: false, proxyConflict: false },
+      claudeCode: {
+        noProxyBypassed: false,
+        proxyConflict: false,
+        baseUrlKind: 'local_gateway',
+        activeBaseUrl: 'http://127.0.0.1:15721',
+        baseUrlSource: '~/.claude/settings.json',
+      },
     },
   });
 
   assert.equal(res.score, 100);
   assert.equal(res.grade, 'low_risk');
+  assert.ok(res.findings.some((f) => f.id === 'egress_unknown_asn' && f.deduction === 0));
+  assert.ok(res.findings.some((f) => f.id === 'claude_local_gateway' && f.deduction === 0));
   assert.ok(res.findings.some((f) => f.id === 'clash_fake_ip_detected' && f.deduction === 0));
   assert.ok(res.findings.some((f) => f.id === 'timezone_mismatch_harmless' && f.deduction === 0));
 });

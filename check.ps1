@@ -13,11 +13,11 @@ $ErrorActionPreference = 'Stop'
 function Invoke-ClaudeEnvCheck {
   param([string[]]$RawArgs)
 
-  $Version = '0.1.0'
+  $Version = '0.1.1'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
-  $MaskIp = $false
+  $MaskIp = $true
   $Offline = $false
   $Strict = $false
   $TimeoutMs = 5000
@@ -43,6 +43,7 @@ function Invoke-ClaudeEnvCheck {
       '^(--json|-Json)$'       { $JsonMode = $true; continue }
       '^(--no-color|-NoColor)$'{ $NoColor = $true; continue }
       '^(--mask-ip|-MaskIp)$'  { $MaskIp = $true; continue }
+      '^(--show-ip|--full-ip|-ShowIp)$' { $MaskIp = $false; continue }
       '^(--offline|-Offline)$' { $Offline = $true; continue }
       '^(--strict|-Strict)$'   { $Strict = $true; continue }
       '^(--timeout|-TimeoutMs)$' {
@@ -108,7 +109,7 @@ function Invoke-ClaudeEnvCheck {
 
   $VpnAsns = @(136787,209103,39351,206092,40021)
   $ResAsns = @(7922,7018,701,20115,22773,4713,2516,17676,7473,4657,2856,5089,3320,3215,1221,812,577,852,3462,4766,9318,4134,4837,9808,133357,33659)
-  $DcAsns  = @(16509,14618,15169,396982,8075,14061,20473,63949,24940,16276,31898,45102,132203,136907,9009,212238,60068,25820,906,54574,60781,28753,51167,12876,36352,13335,209242,46562,53667,398101,174,3223,49505,49981,62240)
+  $DcAsns  = @(16509,14618,15169,396982,8075,14061,20473,63949,24940,16276,31898,45102,132203,136907,9009,212238,60068,25820,906,54574,60781,28753,51167,12876,36352,13335,209242,46562,53667,398101,174,3223,49505,49981,62240,54600,21859,40676,46844,35916,63473,917,3214,138997,397373,398493,141039)
 
   function Classify-Asn([string]$Asn, [string]$Org, [string]$Isp) {
     $num = 0
@@ -118,7 +119,7 @@ function Invoke-ClaudeEnvCheck {
     if ($VpnAsns -contains $num) { return 'vpn' }
     if ($ResAsns -contains $num) { return 'residential' }
     if ($DcAsns -contains $num)  { return 'datacenter' }
-    if ($label -match '\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)\b') { return 'datacenter' }
+    if ($label -match '\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)\b') { return 'datacenter' }
     if ($label -match '\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|communications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)\b') { return 'residential' }
     return 'unknown'
   }
@@ -340,8 +341,9 @@ function Invoke-ClaudeEnvCheck {
       }
     }
     if ($dnsHijack -or $dnsTlsErr -or $dnsUnreach.Count -gt 0) { $dnsStatus = 'fail' }
-    elseif ($dnsMaxRtt -gt 800) { $dnsStatus = 'warn' }
+    elseif ($dnsMaxRtt -gt 2000) { $dnsStatus = 'warn' }
     else { $dnsStatus = 'pass' }
+    if ($activeSource -eq 'direct' -and $dnsFakeIp) { $activeSource = 'tun_proxy' }
   }
 
   # 6. Environment Consistency (Anti-myth + allowlist-only settings.json)
@@ -375,7 +377,18 @@ function Invoke-ClaudeEnvCheck {
   }
   $sNoProxyBypass = (Check-NoProxyRisk $settingsNoProxy).bypassed
   $sProxyConflict = [bool]($settingsProxy -and $envPrimarySafe -and $settingsProxy -ne $envPrimarySafe)
-  $envStatus = if ($sNoProxyBypass -or $sProxyConflict) { 'warn' } elseif ($tzMismatch -or $envBaseUrl -or $settingsBaseUrl) { 'info' } else { 'pass' }
+  $activeBase = if ($settingsBaseUrl) { $settingsBaseUrl } else { $envBaseUrl }
+  $baseUrlSource = if ($settingsBaseUrl) { '~/.claude/settings.json' } elseif ($envBaseUrl) { 'env' } else { $null }
+  $baseUrlKind = $null
+  if ($activeBase) {
+    try {
+      $bHost = ([Uri]$activeBase).Host.ToLowerInvariant()
+      if ($bHost -eq 'api.anthropic.com') { $baseUrlKind = 'official' }
+      elseif ($bHost -in @('127.0.0.1','localhost','::1','0.0.0.0')) { $baseUrlKind = 'local_gateway' }
+      else { $baseUrlKind = 'remote_gateway' }
+    } catch { $baseUrlKind = 'remote_gateway' }
+  }
+  $envStatus = if ($sNoProxyBypass -or $sProxyConflict) { 'warn' } elseif ($tzMismatch -or ($baseUrlKind -and $baseUrlKind -ne 'official')) { 'info' } else { 'pass' }
 
   # 7. Scoring
   $score = 100; $hasFail = $false; $findings = @()
@@ -416,13 +429,13 @@ function Invoke-ClaudeEnvCheck {
     if ($dnsHijack) { Add-Finding 'dns_hijack' 'fail' 25 $(if($isEn){'DNS resolves to loopback/private IP'}else{'Claude 域名解析异常（疑似劫持）'}) 'Check hosts file.' $null }
     elseif ($dnsTlsErr) { Add-Finding 'tls_verification_failed' 'fail' 25 $(if($isEn){'TLS verification failed'}else{'HTTPS 证书校验失败'}) '' $null }
     elseif ($dnsUnreach.Count -gt 0) { Add-Finding 'endpoint_unreachable' 'fail' 20 $(if($isEn){'Anthropic endpoint unreachable'}else{'Anthropic 核心域名不可达'}) ($dnsUnreach -join ', ') $null }
-    elseif ($dnsMaxRtt -gt 800) { Add-Finding 'endpoint_high_latency' 'warn' 5 $(if($isEn){'High RTT latency to Anthropic'}else{'Anthropic 接口往返延迟偏高'}) "$dnsMaxRtt ms" $null }
+    elseif ($dnsMaxRtt -gt 2000) { Add-Finding 'endpoint_high_latency' 'warn' 5 $(if($isEn){'High RTT latency to Anthropic'}else{'Anthropic 接口往返延迟偏高'}) "$dnsMaxRtt ms" $null }
     if ($dnsFakeIp) { Add-Finding 'clash_fake_ip_detected' 'info' 0 $(if($isEn){'Fake-IP detected (198.18.0.0/15)'}else{'检测到 Fake-IP 解析 (198.18.0.0/15)'}) $(if($isEn){'Normal TUN virtual IP, not DNS hijack.'}else{'Clash/Mihomo/Surge TUN 正常接管，非 DNS 劫持。'}) $null }
   }
   if ($sNoProxyBypass) { Add-Finding 'claude_settings_no_proxy_bypass' 'warn' 10 $(if($isEn){'settings.json NO_PROXY bypasses Anthropic'}else{'~/.claude/settings.json NO_PROXY 绕过代理'}) '' $null }
   if ($sProxyConflict) { Add-Finding 'claude_settings_proxy_conflict' 'warn' 5 $(if($isEn){'settings.json proxy differs from shell'}else{'~/.claude/settings.json 代理与终端不一致'}) $settingsProxy $null }
-  $activeBase = if ($settingsBaseUrl) { $settingsBaseUrl } else { $envBaseUrl }
-  if ($activeBase) { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Custom ANTHROPIC_BASE_URL configured'}else{'检测到自定义 ANTHROPIC_BASE_URL'}) $activeBase $null }
+  if ($baseUrlKind -eq 'local_gateway') { Add-Finding 'claude_local_gateway' 'info' 0 $(if($isEn){'Local loopback gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)'}) $(if($isEn){"$activeBase (from $baseUrlSource, common with cc-switch). Upstream may still use official API."}else{"指向 $activeBase（来自 $baseUrlSource，常见于 cc-switch）。上游仍可能走官方接口，取决于该本地服务代理设置。"}) $null }
+  elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{'检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)'}) "$activeBase (from $baseUrlSource)" $null }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' 'info' 0 $(if($isEn){'Local timezone differs (Harmless)'}else{'本地时区与出口不同（无需处理）'}) $(if($isEn){'No need to change OS time or warm up account.'}else{'无需修改系统时间或所谓“养号”。'}) $null }
 
   $finalScore = [math]::Max(0, [math]::Min(100, $script:score))
@@ -494,7 +507,7 @@ function Invoke-ClaudeEnvCheck {
   }
   Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{'出口地区与归属'}) $(if($Offline){'Offline'}elseif($activeEgress.ok){"$($activeEgress.cc) · $($activeEgress.asn) $($activeEgress.asnType)"}else{'Lookup failed'}))
   Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{'IPv6 裸连泄露'}) $(if($Offline){'Offline'}elseif($ipv6Reachable){"$(Mask-Ip $ipv6Ip) ($ipv6Cc)"}else{if($isEn){'Unreachable (Safe)'}else{'不可达（无泄露）'}}))
-  Box-Line (Row-Fmt $proxyStatus $(if($isEn){'Proxy Split Check'}else{'代理分流一致性'}) $(if($proxyStatus -eq 'pass'){'Proxy State OK'}else{$proxyCode}))
+  Box-Line (Row-Fmt $proxyStatus $(if($isEn){'Proxy Split Check'}else{'代理分流一致性'}) $(if($proxyStatus -eq 'pass'){if($activeSource -eq 'tun_proxy'){if($isEn){'TUN transparent proxy'}else{'TUN 透明代理接管'}}else{'Proxy State OK'}}else{$proxyCode}))
   Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{'DNS 与链路可达'}) $(if($Offline){'Offline'}else{"$($epSummaries['claude.ai']) · $($epSummaries['api'])$(if($dnsFakeIp){' (Fake-IP)'})"}))
   Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{'本地环境一致性'}) "$localTz ($localLocale)")
   if ($script:findings.Count -gt 0) {
@@ -509,7 +522,7 @@ function Invoke-ClaudeEnvCheck {
     }
   }
   Write-Host $mid
-  Box-Line $(if($isEn){'100% read-only · Zero telemetry · Flags: --zh | --mask-ip | --json'}else{'全程只读 · 零隐私采集 · --en 英文 | --mask-ip 遮罩IP | --json'})
+  Box-Line $(if($isEn){'100% read-only · IP masked by default · --zh | --show-ip | --json'}else{'全程只读 · 默认遮罩IP · --en 英文 | --show-ip 完整IP | --json'})
   Write-Host $bot
 
   if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail)) { exit 1 }

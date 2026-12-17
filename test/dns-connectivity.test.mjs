@@ -43,19 +43,33 @@ test('fails on loopback DNS hijack', async () => {
   assert.equal(res.hasHijack, true);
 });
 
-test('warns when RTT exceeds 800ms', async () => {
-  const res = await runDnsConnectivityCheck(
-    { proxyUrl: null, timeoutMs: 2000 },
+test('passes at 1400ms and warns only when RTT exceeds 2000ms', async () => {
+  const normal = await runDnsConnectivityCheck(
+    { proxyUrl: null, timeoutMs: 3000 },
     {
       dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
       httpClient: async () => ({
         statusCode: 200,
-        timingMs: 950,
+        timingMs: 1400,
         tlsAuthorized: true,
         body: '',
       }),
     }
   );
-  assert.equal(res.status, 'warn');
-  assert.equal(res.maxRttMs, 950);
+  assert.equal(normal.status, 'pass');
+
+  const slow = await runDnsConnectivityCheck(
+    { proxyUrl: null, timeoutMs: 3000 },
+    {
+      dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+      httpClient: async () => ({
+        statusCode: 200,
+        timingMs: 2250,
+        tlsAuthorized: true,
+        body: '',
+      }),
+    }
+  );
+  assert.equal(slow.status, 'warn');
+  assert.equal(slow.maxRttMs, 2250);
 });

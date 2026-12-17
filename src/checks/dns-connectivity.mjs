@@ -109,7 +109,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
     issue = httpError && /cert|tls|self.signed|unable to verify/i.test(httpError)
       ? 'tls_error'
       : 'unreachable';
-  } else if (timingMs !== null && timingMs > 800) {
+  } else if (timingMs !== null && timingMs > 2000) {
     status = 'warn';
     issue = 'high_latency';
   }

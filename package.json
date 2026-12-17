@@ -1,6 +1,6 @@
 {
   "name": "claude-env-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Zero-dependency, read-only CLI to check Claude Web, Desktop, and Claude Code network/proxy/environment ban risks.",
   "type": "module",
   "license": "MIT",

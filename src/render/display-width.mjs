@@ -84,6 +84,11 @@ export function truncateToWidth(str, maxWidth) {
   return acc;
 }
 
+const NO_LINE_START_PUNCT = new Set([
+  '。', '，', '、', '；', '：', '！', '？', '）', '》', '】', '」', '』', '”', '’',
+  '.', ',', ';', ':', '!', '?', ')',
+]);
+
 export function wrapText(str, maxWidth) {
   const clean = String(str ?? '').trim();
   if (!clean) return [''];
@@ -104,11 +109,25 @@ export function wrapText(str, maxWidth) {
     if (currentW + cw > maxWidth) {
       // Break nicely at last ASCII space if reasonably near end
       const lastSpace = current.lastIndexOf(' ');
-      if (lastSpace > Math.floor(current.length * 0.55) && ch !== ' ') {
+      if (lastSpace > Math.floor(current.length * 0.55) && ch !== ' ' && !NO_LINE_START_PUNCT.has(ch)) {
         lines.push(current.slice(0, lastSpace));
         const remainder = current.slice(lastSpace + 1) + ch;
         current = remainder;
         currentW = displayWidth(remainder);
+      } else if (NO_LINE_START_PUNCT.has(ch) && current.length >= 2) {
+        // Keep trailing punctuation attached to the preceding character (避头尾)
+        const chars = Array.from(current);
+        const lastChar = chars.pop();
+        const head = chars.join('');
+        if (head) {
+          lines.push(head);
+          current = lastChar + ch;
+          currentW = displayWidth(current);
+        } else {
+          lines.push(current);
+          current = ch;
+          currentW = cw;
+        }
       } else {
         lines.push(current);
         if (ch === ' ') {

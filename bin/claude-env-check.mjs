@@ -20,7 +20,8 @@ Options:
   --lang <zh|en>   Set output language
   --json           Output machine-readable JSON report
   --no-color       Disable ANSI colors
-  --mask-ip        Mask IP addresses in output (e.g. 104.28.*.*)
+  --show-ip        Show full unmasked IP addresses (IPs are masked by default)
+  --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
   --offline        Run local-only checks without external network requests
   --strict         Exit with code 1 if high_risk or any check fails
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
@@ -41,7 +42,8 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工�
   --lang <zh|en>   指定输出语言
   --json           输出 JSON 格式体检数据
   --no-color       关闭终端 ANSI 彩色输出
-  --mask-ip        对输出中的 IP 进行部分遮罩（便于截图分享）
+  --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
+  --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         存在高危项或评分处于高风险区间时返回退出码 1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
@@ -54,7 +56,7 @@ function parseArgs(argv) {
     lang: 'zh',
     json: false,
     noColor: Boolean(process.env.NO_COLOR),
-    maskIp: false,
+    maskIp: true,
     offline: false,
     strict: false,
     timeoutMs: 5000,
@@ -75,6 +77,7 @@ function parseArgs(argv) {
     } else if (arg === '--json') opts.json = true;
     else if (arg === '--no-color') opts.noColor = true;
     else if (arg === '--mask-ip') opts.maskIp = true;
+    else if (arg === '--show-ip' || arg === '--full-ip') opts.maskIp = false;
     else if (arg === '--offline') opts.offline = true;
     else if (arg === '--strict') opts.strict = true;
     else if (arg === '--timeout') {

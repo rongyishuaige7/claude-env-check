@@ -35,6 +35,18 @@ export const DATACENTER_ASNS = new Set([
   49505, // Selectel
   49981, // WorldStream
   62240, // Clouvider
+  54600, // PEG TECH INC
+  21859, // Zenlayer
+  40676, // Psychz Networks
+  46844, // Sharktech
+  35916, // Multacom
+  63473, // HostHatch
+  917,   // Misaka Network
+  3214,  // xTom
+  138997, // Akari Networks
+  397373, // RackNerd
+  398493, // HostDare
+  141039, // CloudSilk
 ]);
 
 export const VPN_ASNS = new Set([
@@ -76,7 +88,7 @@ export const RESIDENTIAL_ASNS = new Set([
 
 const VPN_KEYWORDS = /\b(nordvpn|mullvad|expressvpn|surfshark|protonvpn|cyberghost|private internet access|pia vpn|windscribe|warp|cloudflare warp|tailscale|hide\.me|ipvanish)\b/i;
 
-const DATACENTER_KEYWORDS = /\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)\b/i;
+const DATACENTER_KEYWORDS = /\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)\b/i;
 
 const RESIDENTIAL_KEYWORDS = /\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|communications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile)\b/i;
 

@@ -13,6 +13,8 @@ test('classifies cloud and VPS ASNs as datacenter', () => {
   assert.equal(classifyAsn({ asn: 'AS16509', org: 'Amazon.com, Inc.' }).type, 'datacenter');
   assert.equal(classifyAsn({ asn: 'AS24940', org: 'Hetzner Online GmbH' }).type, 'datacenter');
   assert.equal(classifyAsn({ asn: 'AS25820', org: 'IT7 Networks Inc' }).type, 'datacenter');
+  assert.equal(classifyAsn({ asn: 'AS54600', org: 'PEG TECH INC' }).type, 'datacenter');
+  assert.equal(classifyAsn({ asn: 'AS21859', org: 'Zenlayer Inc' }).type, 'datacenter');
   assert.equal(classifyAsn({ asn: 'AS999999', org: 'Example VPS Hosting Ltd' }).type, 'datacenter');
 });
 

@@ -5,11 +5,11 @@
 
 set -u
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
-MASK_IP_MODE=0
+MASK_IP_MODE=1
 OFFLINE_MODE=0
 STRICT_MODE=0
 TIMEOUT_MS=5000
@@ -34,7 +34,8 @@ Options:
   --lang <zh|en>   Set output language
   --json           Output machine-readable JSON report
   --no-color       Disable ANSI colors
-  --mask-ip        Mask IP addresses in output (e.g. 104.28.*.*)
+  --show-ip        Show full unmasked IP addresses (IPs are masked by default)
+  --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
   --offline        Run local-only checks without external network requests
   --strict         Exit with code 1 if high_risk or any check fails
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
@@ -48,7 +49,7 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检脚�
 
 用法:
   curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
-  curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --mask-ip
+  curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
 
 选项:
   --en             切换为英文报告（默认：简体中文）
@@ -56,7 +57,8 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检脚�
   --lang <zh|en>   指定输出语言
   --json           输出 JSON 格式体检数据
   --no-color       关闭终端 ANSI 彩色输出
-  --mask-ip        对输出中的 IP 进行部分遮罩（便于截图分享）
+  --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
+  --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         存在高危项或评分处于高风险区间时返回退出码 1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
@@ -81,6 +83,7 @@ while [ "$#" -gt 0 ]; do
     --json) JSON_MODE=1 ;;
     --no-color) NO_COLOR_MODE=1 ;;
     --mask-ip) MASK_IP_MODE=1 ;;
+    --show-ip|--full-ip) MASK_IP_MODE=0 ;;
     --offline) OFFLINE_MODE=1 ;;
     --strict) STRICT_MODE=1 ;;
     --timeout)
@@ -353,11 +356,11 @@ classify_asn() {
     136787|209103|39351|206092|40021) printf 'vpn'; return ;;
     7922|7018|701|20115|22773|4713|2516|17676|7473|4657|2856|5089|3320|3215|1221|812|577|852|3462|4766|9318|4134|4837|9808|133357|33659)
       printf 'residential'; return ;;
-    16509|14618|15169|396982|8075|14061|20473|63949|24940|16276|31898|45102|132203|136907|9009|212238|60068|25820|906|54574|60781|28753|51167|12876|36352|13335|209242|46562|53667|398101|174|3223|49505|49981|62240)
+    16509|14618|15169|396982|8075|14061|20473|63949|24940|16276|31898|45102|132203|136907|9009|212238|60068|25820|906|54574|60781|28753|51167|12876|36352|13335|209242|46562|53667|398101|174|3223|49505|49981|62240|54600|21859|40676|46844|35916|63473|917|3214|138997|397373|398493|141039)
       printf 'datacenter'; return ;;
   esac
 
-  if printf '%s' "$label_lc" | grep -Eq '(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)'; then
     printf 'datacenter'
     return
   fi
@@ -841,10 +844,14 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
 
   if [ "$DNS_HAS_HIJACK" -eq 1 ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ]; then
     DNS_STATUS="fail"
-  elif [ "$DNS_MAX_RTT" -gt 800 ]; then
+  elif [ "$DNS_MAX_RTT" -gt 2000 ]; then
     DNS_STATUS="warn"
   else
     DNS_STATUS="pass"
+  fi
+
+  if [ "$ACTIVE_SOURCE" = "direct" ] && [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
+    ACTIVE_SOURCE="tun_proxy"
   fi
 fi
 
@@ -890,6 +897,21 @@ if [ -n "$TZ_COUNTRY" ] && [ -n "$ACTIVE_CC" ] && [ "$TZ_COUNTRY" != "$ACTIVE_CC
   TZ_MISMATCH=1
 fi
 
+classify_base_url() {
+  local u="$1"
+  if [ -z "$u" ]; then
+    printf ''
+    return
+  fi
+  local host
+  host="$(printf '%s' "$u" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^\[([^]]+)\].*#\1#; s#[:/?#].*$##' | tr '[:upper:]' '[:lower:]')"
+  case "$host" in
+    api.anthropic.com) printf 'official' ;;
+    127.0.0.1|localhost|::1|0.0.0.0) printf 'local_gateway' ;;
+    *) printf 'remote_gateway' ;;
+  esac
+}
+
 ENV_BASE_URL="$(redact_base_url "${ANTHROPIC_BASE_URL:-}")"
 SETTINGS_BASE_URL=""
 SETTINGS_PROXY=""
@@ -931,10 +953,19 @@ if [ -n "$SETTINGS_PROXY" ] && [ -n "$ENV_PRIMARY_SAFE" ] && [ "$SETTINGS_PROXY"
   SETTINGS_PROXY_CONFLICT=1
 fi
 
+ACTIVE_BASE_URL="${SETTINGS_BASE_URL:-$ENV_BASE_URL}"
+BASE_URL_SOURCE=""
+if [ -n "$SETTINGS_BASE_URL" ]; then
+  BASE_URL_SOURCE="~/.claude/settings.json"
+elif [ -n "$ENV_BASE_URL" ]; then
+  BASE_URL_SOURCE="env"
+fi
+BASE_URL_KIND="$(classify_base_url "$ACTIVE_BASE_URL")"
+
 ENV_STATUS="pass"
 if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
   ENV_STATUS="warn"
-elif [ "$TZ_MISMATCH" -eq 1 ] || [ -n "$ENV_BASE_URL" ] || [ -n "$SETTINGS_BASE_URL" ]; then
+elif [ "$TZ_MISMATCH" -eq 1 ] || { [ -n "$BASE_URL_KIND" ] && [ "$BASE_URL_KIND" != "official" ]; }; then
   ENV_STATUS="info"
 fi
 
@@ -1021,13 +1052,25 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
       fi
     elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
       if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_unknown_asn" "info" 5 \
-          "Egress ASN classification unavailable" \
-          "Fallback IP provider did not return ASN metadata." ""
+        if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
+          add_finding "egress_unknown_asn" "info" 0 \
+            "Egress ASN not yet in built-in list" \
+            "Reported owner: ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}. Not matched as residential or datacenter; verify your line type manually." ""
+        else
+          add_finding "egress_unknown_asn" "info" 0 \
+            "Egress ASN not yet in built-in list" \
+            "IP provider did not return ASN or org metadata." ""
+        fi
       else
-        add_finding "egress_unknown_asn" "info" 5 \
-          "未能识别出口 ASN 性质" \
-          "备用查询源未返回完整 ASN 信息，请结合实际线路自行确认。" ""
+        if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
+          add_finding "egress_unknown_asn" "info" 0 \
+            "出口 ASN 暂未收录于内置规则库" \
+            "探测归属为 ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}，暂无法自动判定住宅或机房性质，请结合线路来源自行确认。" ""
+        else
+          add_finding "egress_unknown_asn" "info" 0 \
+            "出口 ASN 暂未收录于内置规则库" \
+            "当前查询源未返回 ASN 与组织信息，请结合实际线路自行确认。" ""
+        fi
       fi
     fi
   fi
@@ -1162,7 +1205,7 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
         "无法建立安全连接: ${DNS_UNREACHABLE_HOSTS}（可能超时、被重置或返回 451）。" \
         "请确认当前代理节点可正常访问 https://claude.ai 与 https://api.anthropic.com。"
     fi
-  elif [ "$DNS_MAX_RTT" -gt 800 ]; then
+  elif [ "$DNS_MAX_RTT" -gt 2000 ]; then
     if [ "$LANG_MODE" = "en" ]; then
       add_finding "endpoint_high_latency" "warn" 5 \
         "High round-trip latency to Anthropic" \
@@ -1213,16 +1256,25 @@ if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
   fi
 fi
 
-ACTIVE_BASE_URL="${SETTINGS_BASE_URL:-$ENV_BASE_URL}"
-if [ -n "$ACTIVE_BASE_URL" ]; then
+if [ "$BASE_URL_KIND" = "local_gateway" ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    add_finding "claude_local_gateway" "info" 0 \
+      "Local loopback gateway configured (ANTHROPIC_BASE_URL)" \
+      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch or local routers). Upstream may still use official API; actual exit depends on that service's proxy config." ""
+  else
+    add_finding "claude_local_gateway" "info" 0 \
+      "检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)" \
+      "当前指向 ${ACTIVE_BASE_URL}（来自 ${BASE_URL_SOURCE}，常见于 cc-switch 等本地切换工具）。其上游仍可能直连官方接口，实际出口取决于该本地服务自身的代理设置。" ""
+  fi
+elif [ "$BASE_URL_KIND" = "remote_gateway" ]; then
   if [ "$LANG_MODE" = "en" ]; then
     add_finding "claude_custom_base_url" "info" 0 \
-      "Custom ANTHROPIC_BASE_URL configured" \
-      "Requests target ${ACTIVE_BASE_URL} instead of direct Anthropic API." ""
+      "Remote custom gateway configured (ANTHROPIC_BASE_URL)" \
+      "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}). Claude Code routes via that remote endpoint rather than your local egress." ""
   else
     add_finding "claude_custom_base_url" "info" 0 \
-      "检测到自定义 ANTHROPIC_BASE_URL" \
-      "当前指向 ${ACTIVE_BASE_URL}，请求将走自定义网关而非直连官方接口。" ""
+      "检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)" \
+      "当前指向 ${ACTIVE_BASE_URL}（来自 ${BASE_URL_SOURCE}），Claude Code 请求将经由该远端中转，本机出口检测对远端上游不直接生效。" ""
   fi
 fi
 
@@ -1345,6 +1397,7 @@ if [ "$LANG_MODE" = "en" ]; then
   case "$ACTIVE_SOURCE" in
     env_proxy) T_SRC="Env Proxy" ;;
     system_proxy) T_SRC="System Proxy" ;;
+    tun_proxy) T_SRC="TUN Proxy" ;;
     direct) T_SRC="Direct" ;;
     *) T_SRC="Offline" ;;
   esac
@@ -1352,7 +1405,7 @@ if [ "$LANG_MODE" = "en" ]; then
   T_SEC_FINDINGS="Findings & Fixes"
   T_SEC_MYTH="Reality Check"
   T_ANTI_MYTH="OS timezone/locale differences are normal and do NOT require changing your system clock or \"warming up\" an account for 2-3 days. Focus on avoiding unsupported direct traffic, proxy splits, and IPv6 leaks."
-  T_FOOTER="100% read-only · Zero telemetry · Flags: --zh | --mask-ip | --json"
+  T_FOOTER="100% read-only · IP masked by default · --zh | --show-ip | --json"
   L_EGRESS="Egress IP & ASN"
   L_IPV6="IPv6 Leak Guard"
   L_PROXY="Proxy Split Check"
@@ -1360,6 +1413,7 @@ if [ "$LANG_MODE" = "en" ]; then
   L_ENV="Env Consistency"
   L_ACTIVE="Active Exit"
   L_PROXY_MODE="Proxy State"
+  L_TUN_ACTIVE="TUN transparent proxy"
   L_OFFLINE="Offline local checks only"
   L_ON="ON"; L_OFF="OFF"
   L_UNREACH="Unreachable (Safe)"
@@ -1382,6 +1436,7 @@ else
   case "$ACTIVE_SOURCE" in
     env_proxy) T_SRC="环境变量代理" ;;
     system_proxy) T_SRC="系统代理" ;;
+    tun_proxy) T_SRC="TUN 透明代理" ;;
     direct) T_SRC="直连出口" ;;
     *) T_SRC="离线模式" ;;
   esac
@@ -1389,7 +1444,7 @@ else
   T_SEC_FINDINGS="风险与建议"
   T_SEC_MYTH="客观说明"
   T_ANTI_MYTH="本地系统时区/语言与出口不一致属正常现象，无需修改电脑时间，也无需所谓“养号 2-3 天”。核心在于避免不受支持地区直连、代理分流漏流量与 IPv6 裸连。"
-  T_FOOTER="全程只读 · 零隐私采集 · --en 英文 | --mask-ip 遮罩IP | --json"
+  T_FOOTER="全程只读 · 默认遮罩IP · --en 英文 | --show-ip 完整IP | --json"
   L_EGRESS="出口地区与归属"
   L_IPV6="IPv6 裸连泄露"
   L_PROXY="代理分流一致性"
@@ -1397,6 +1452,7 @@ else
   L_ENV="本地环境一致性"
   L_ACTIVE="当前主出口"
   L_PROXY_MODE="代理状态"
+  L_TUN_ACTIVE="TUN 透明代理接管"
   L_OFFLINE="离线仅本地检查"
   L_ON="已开启"; L_OFF="未设置"
   L_UNREACH="不可达（无泄露）"
@@ -1436,9 +1492,16 @@ else
   ENV_TAG="$L_OFF"
 fi
 V_PROXY_LINE="${L_PROXY_MODE}: OS=${SYS_TAG} | ENV=${ENV_TAG}"
+if [ "$ACTIVE_SOURCE" = "tun_proxy" ]; then
+  V_PROXY_LINE="${V_PROXY_LINE} (${T_SRC})"
+fi
 
 if [ "$PROXY_STATUS" = "pass" ]; then
-  V_PROXY="${L_PROXY_MODE} OK"
+  if [ "$ACTIVE_SOURCE" = "tun_proxy" ]; then
+    V_PROXY="$L_TUN_ACTIVE"
+  else
+    V_PROXY="${L_PROXY_MODE} OK"
+  fi
 else
   case "$PROXY_CODE" in
     no_proxy_bypass) [ "$LANG_MODE" = "en" ] && V_PROXY="NO_PROXY bypasses Anthropic domains" || V_PROXY="NO_PROXY 规则绕过了 Anthropic 域名" ;;
@@ -1629,11 +1692,15 @@ function push_line(content) {
   printf "%s %s %s\n", C_GRY "│" C_RST, pad_r(content, INNER_W), C_GRY "│" C_RST
 }
 
-function wrap_emit(text, max_w, prefix, color_open, color_close,   n, i, b, cp, ch, cw, cur, cur_w, out_count, ls_pos, sp_idx, rem) {
+function is_no_line_start(ch) {
+  return (ch == "。" || ch == "，" || ch == "、" || ch == "；" || ch == "：" || ch == "！" || ch == "？" || ch == "）" || ch == "》" || ch == "】" || ch == "」" || ch == "』" || ch == "”" || ch == "’" || ch == "." || ch == "," || ch == ";" || ch == ":" || ch == "!" || ch == "?" || ch == ")")
+}
+
+function wrap_emit(text, max_w, prefix, color_open, color_close,   n, i, b, cp, ch, cw, cur, cur_w, prev_cur, last_ch, ls_pos, sp_idx, rem) {
   gsub(/^[[:space:]]+|[[:space:]]+$/, "", text)
   if (text == "") return
   n = length(text)
-  i = 1; cur = ""; cur_w = 0
+  i = 1; cur = ""; cur_w = 0; prev_cur = ""; last_ch = ""
   while (i <= n) {
     b = ord[substr(text, i, 1)]
     if (b < 128) {
@@ -1659,17 +1726,30 @@ function wrap_emit(text, max_w, prefix, color_open, color_close,   n, i, b, cp, 
       for (sp_idx = length(cur); sp_idx >= 1; sp_idx--) {
         if (substr(cur, sp_idx, 1) == " ") { ls_pos = sp_idx; break }
       }
-      if (ls_pos > int(length(cur) * 0.55) && ch != " ") {
+      if (ls_pos > int(length(cur) * 0.55) && ch != " " && !is_no_line_start(ch)) {
         push_line(prefix color_open substr(cur, 1, ls_pos - 1) color_close)
         rem = substr(cur, ls_pos + 1) ch
         cur = rem
         cur_w = disp_w(rem)
+        prev_cur = substr(cur, 1, length(cur) - length(ch))
+        last_ch = ch
+      } else if (is_no_line_start(ch) && prev_cur != "" && last_ch != "") {
+        push_line(prefix color_open prev_cur color_close)
+        cur = last_ch ch
+        cur_w = disp_w(cur)
+        prev_cur = last_ch
+        last_ch = ch
       } else {
         push_line(prefix color_open cur color_close)
-        if (ch == " ") { cur = ""; cur_w = 0 }
-        else { cur = ch; cur_w = cw }
+        if (ch == " ") {
+          cur = ""; cur_w = 0; prev_cur = ""; last_ch = ""
+        } else {
+          cur = ch; cur_w = cw; prev_cur = ""; last_ch = ch
+        }
       }
     } else {
+      prev_cur = cur
+      last_ch = ch
       cur = cur ch
       cur_w += cw
     }

@@ -52,7 +52,7 @@ function sanitizeProxyConfig(proxyConfig) {
 export async function runEnvCheck(options = {}, deps = {}) {
   const {
     offline = false,
-    maskIp: shouldMaskIp = false,
+    maskIp: shouldMaskIp = true,
     timeoutMs = 5000,
   } = options;
 
@@ -78,8 +78,19 @@ export async function runEnvCheck(options = {}, deps = {}) {
     ),
   ]);
 
+  // Correlate Clash/Mihomo/Surge TUN Fake-IP when OS & ENV proxies are unset
+  const resolvedActiveSource =
+    !offline && egress.activeSource === 'direct' && dns.hasFakeIp
+      ? 'tun_proxy'
+      : egress.activeSource;
+
+  const correlatedEgress = {
+    ...egress,
+    activeSource: resolvedActiveSource,
+  };
+
   const { score, grade, deductions, findings } = computeScoreAndFindings({
-    egress,
+    egress: correlatedEgress,
     ipv6,
     proxySplit,
     dns,
@@ -89,7 +100,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
 
   const sanitizedEgress = {
     offline: egress.offline,
-    activeSource: egress.activeSource,
+    activeSource: resolvedActiveSource,
     status: egress.status,
     active: sanitizeEgressEntry(egress.active, shouldMaskIp),
     direct: sanitizeEgressEntry(egress.direct, shouldMaskIp),

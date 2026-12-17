@@ -28,34 +28,33 @@
 **macOS / Linux：**
 
 ```bash
-# 一键体检（默认简体中文彩色报告卡）
+# 一键体检（默认简体中文彩色报告卡，自动遮罩公网 IP）
 curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
 
-# 遮罩公网 IP（适合截图发群 / V2EX / X）
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --mask-ip
-
-# 切换英文报告卡
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --mask-ip
+# 切换英文 / 显示完整 IP 明文
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --show-ip
 ```
 
 **Windows PowerShell：**
 
 ```powershell
-# 一键体检
+# 一键体检（默认自动遮罩 IP）
 irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 
-# 遮罩公网 IP / 英文输出
-$env:CLAUDE_ENV_CHECK_ARGS="--mask-ip"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+# 切换英文 / 显示完整 IP 明文
+$env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
 ### 方式二：Node.js 20+ 开发者模式（支持完整 `--json` 集成）
 
 ```bash
-# 直接通过 npm 一键运行（-y 自动确认）
-npx -y claude-env-check --mask-ip
+# 直接通过 npm 一键运行（-y 自动确认，默认自动遮罩 IP）
+npx -y claude-env-check
 
-# 英文 / JSON 输出 / 无色模式
-npx -y claude-env-check --en --mask-ip
+# 英文 / 完整 IP / JSON 输出 / 无色模式
+npx -y claude-env-check --en
+npx -y claude-env-check --show-ip
 npx -y claude-env-check --json
 npx -y claude-env-check --no-color
 ```
@@ -118,7 +117,7 @@ bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 | `--en` / `--zh` / `--lang <zh\|en>` | 切换输出语言（默认简体中文） |
 | `--json` | 输出结构化 JSON，便于脚本集成 |
 | `--no-color` | 关闭 ANSI 彩色转义符（也兼容 `NO_COLOR` 环境变量） |
-| `--mask-ip` | 遮罩报告中的公网 IP（如 `104.28.*.*`） |
+| `--show-ip` | 显示完整公网 IP 明文（默认已自动遮罩为 `104.28.*.*`，兼容旧 `--mask-ip`） |
 | `--offline` | 纯离线模式，仅检查本地代理配置与环境差异，不发外部请求 |
 | `--strict` | 评分处于高风险或存在 `fail` 项时以退出码 `1` 退出 |
 | `--timeout <ms>` | 单次网络探测超时时间（默认 `5000`，范围 `500–60000`） |

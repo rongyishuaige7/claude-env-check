@@ -67,6 +67,10 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
             74,
             `check.sh line ${idx + 1} (${langFlag}) width mismatch: ${stripAnsi(line)}`
           );
+          assert.ok(
+            !/^│\s+[。，、；：！？]/.test(stripAnsi(line)),
+            `check.sh line ${idx + 1} has orphaned leading CJK punct: ${stripAnsi(line)}`
+          );
         }
       }
     }
@@ -79,9 +83,17 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
     const parsed = JSON.parse(jsonOut);
     assert.equal(parsed.runtime, 'bash');
     assert.equal(parsed.offline, true);
+    assert.equal(parsed.masked, true);
     assert.ok(parsed.findings.some((f) => f.id === 'claude_settings_no_proxy_bypass'));
     assert.ok(!jsonOut.includes('DO-NOT-LEAK-IN-BASH'));
     assert.ok(!jsonOut.includes('pw987'));
+
+    const { stdout: showIpOut } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--offline', '--show-ip', '--json'],
+      { env: testEnv }
+    );
+    assert.equal(JSON.parse(showIpOut).masked, false);
   } finally {
     await fs.rm(tmpHome, { recursive: true, force: true });
   }

@@ -28,30 +28,32 @@ Run the standalone, auditable native script directly with zero installation or l
 **macOS / Linux:**
 
 ```bash
-# Default Simplified Chinese report card
+# Default Simplified Chinese report card (public IPs masked by default)
 curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
 
-# English output with masked public IPs (safe for screenshots)
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --mask-ip
+# English output / show full unmasked IPs
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --show-ip
 ```
 
 **Windows PowerShell:**
 
 ```powershell
-# Default run
+# Default run (IPs masked by default)
 irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 
-# English + masked IPs
-$env:CLAUDE_ENV_CHECK_ARGS="--en --mask-ip"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+# English / show full IPs
+$env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
 ### Option 2: Node.js 20+ CLI
 
 ```bash
-# Run directly via npm
-npx -y claude-env-check --en --mask-ip
+# Run directly via npm (IPs masked by default)
+npx -y claude-env-check --en
 
-# JSON output / disable ANSI color / offline mode
+# Full IPs / JSON output / disable ANSI color / offline mode
+npx -y claude-env-check --en --show-ip
 npx -y claude-env-check --en --json
 npx -y claude-env-check --en --no-color
 npx -y claude-env-check --en --offline
@@ -74,7 +76,7 @@ bash check.sh --en --mask-ip   # or: node bin/claude-env-check.mjs --en --mask-i
 | `--en` / `--zh` / `--lang <zh\|en>` | Select output language (Simplified Chinese default) |
 | `--json` | Emit structured JSON report |
 | `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
-| `--mask-ip` | Partially mask IP addresses (e.g., `104.28.*.*`) |
+| `--show-ip` | Show full unmasked IP addresses (masked by default; `--mask-ip` kept for compatibility) |
 | `--offline` | Run local proxy & env checks without external requests |
 | `--strict` | Exit with code `1` on `high_risk` or any `fail` finding |
 | `--timeout <ms>` | Network probe timeout in ms (default `5000`, range `500–60000`) |

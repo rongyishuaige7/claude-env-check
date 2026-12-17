@@ -112,7 +112,8 @@ export function renderTerminalReport(report, options = {}) {
   const envTag = proxy.config.env.enabled
     ? `${t.labels.on} (${proxy.config.env.primary})`
     : t.labels.off;
-  const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}`;
+  const tunSuffix = egress.activeSource === 'tun_proxy' ? ` (${t.egressSources.tun_proxy})` : '';
+  const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunSuffix}`;
   pushLine(s.dim(truncateToWidth(proxyLine, INNER_WIDTH)));
 
   lines.push(midBorder);
@@ -143,9 +144,11 @@ export function renderTerminalReport(report, options = {}) {
   pushLine(formatRow({ status: ipv6.status, label: t.labels.ipv6, value: ipv6Val, s, t }));
 
   // 3. Proxy split
+  const proxyOkText =
+    egress.activeSource === 'tun_proxy' ? t.labels.tunActive : `${t.labels.proxyMode} OK`;
   const proxySummary =
     proxy.status === 'pass'
-      ? `${t.labels.proxyMode} OK`
+      ? proxyOkText
       : t.findings[
           proxy.code === 'no_proxy_bypass'
             ? 'no_proxy_bypass'

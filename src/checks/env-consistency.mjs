@@ -36,6 +36,25 @@ function inferCountryFromTz(tz) {
 }
 
 /**
+ * Classify an ANTHROPIC_BASE_URL into official, local_gateway (loopback), or remote_gateway.
+ * @param {string | null | undefined} redactedUrl
+ * @returns {'official' | 'local_gateway' | 'remote_gateway' | null}
+ */
+export function classifyBaseUrl(redactedUrl) {
+  if (!redactedUrl) return null;
+  try {
+    const host = new URL(redactedUrl).hostname.toLowerCase();
+    if (host === 'api.anthropic.com') return 'official';
+    if (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '0.0.0.0') {
+      return 'local_gateway';
+    }
+    return 'remote_gateway';
+  } catch {
+    return 'remote_gateway';
+  }
+}
+
+/**
  * Safely inspect non-secret Claude Code configuration (`ANTHROPIC_BASE_URL` and proxy keys only).
  * STRICT PRIVACY BOUNDARY: Never reads `~/.claude.json`, `.credentials.json`, API keys, OAuth tokens, or cookies.
  */
@@ -107,6 +126,14 @@ export async function runEnvConsistencyCheck(
 
   const claudeCode = await readSafeClaudeCodeSettings({ env, homeDir, readFile });
 
+  const activeBaseUrl = claudeCode.settingsBaseUrl || claudeCode.envBaseUrl || null;
+  const baseUrlSource = claudeCode.settingsBaseUrl
+    ? '~/.claude/settings.json'
+    : claudeCode.envBaseUrl
+      ? 'env'
+      : null;
+  const baseUrlKind = classifyBaseUrl(activeBaseUrl);
+
   const claudeNoProxyRisk = checkNoProxyRisk(claudeCode.settingsNoProxy);
   const proxyConflict = Boolean(
     claudeCode.settingsProxy &&
@@ -117,7 +144,7 @@ export async function runEnvConsistencyCheck(
   let status = 'pass';
   if (claudeNoProxyRisk.bypassed || proxyConflict) {
     status = 'warn';
-  } else if (timezoneMismatch || claudeCode.envBaseUrl || claudeCode.settingsBaseUrl) {
+  } else if (timezoneMismatch || (baseUrlKind && baseUrlKind !== 'official')) {
     status = 'info';
   }
 
@@ -129,6 +156,9 @@ export async function runEnvConsistencyCheck(
     timezoneMismatch,
     claudeCode: {
       ...claudeCode,
+      activeBaseUrl,
+      baseUrlSource,
+      baseUrlKind,
       noProxyBypassed: claudeNoProxyRisk.bypassed,
       proxyConflict,
     },

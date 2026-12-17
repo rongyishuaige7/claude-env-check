@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderTerminalReport } from '../src/render/terminal.mjs';
-import { displayWidth, stripAnsi } from '../src/render/display-width.mjs';
+import { displayWidth, stripAnsi, wrapText } from '../src/render/display-width.mjs';
 
 const sampleRiskReport = {
   version: '0.1.0',
@@ -88,6 +88,15 @@ const sampleRiskReport = {
     },
   ],
 };
+
+test('wrapText avoids orphaned leading CJK punctuation (避头尾)', () => {
+  // 68 columns total: 33 CJK chars = 66 cols, plus '。' = 68 cols, let's force exact wrap at width 66
+  const sample = '当前指向 http://127.0.0.1:15721，请求将走自定义网关而非直连官方接口。';
+  const wrapped = wrapText(sample, 68);
+  for (const line of wrapped) {
+    assert.ok(!/^[。，、；：！？）》】”’]/.test(line), `Line starts with forbidden CJK punct: ${line}`);
+  }
+});
 
 test('rendered box lines all have identical 74-column visual width in zh and en', () => {
   for (const lang of ['zh', 'en']) {

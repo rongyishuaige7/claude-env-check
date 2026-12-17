@@ -2,9 +2,59 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runEnvCheck } from '../src/index.mjs';
 
-test('full offline mocked pipeline: healthy residential proxy with --mask-ip', async () => {
+test('full offline mocked pipeline: masks IP by default and correlates TUN Fake-IP', async () => {
   const report = await runEnvCheck(
-    { maskIp: true, timeoutMs: 1000 },
+    { timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      homeDir: '/nonexistent',
+      env: {},
+      intlResolved: { timeZone: 'Asia/Shanghai', locale: 'zh-CN' },
+      execFile: async () => ({
+        stdout: 'HTTPEnable : 0\n',
+      }),
+      networkInterfaces: () => ({}),
+      dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async (url, opts) => {
+        if (url.includes('ipwho.is')) {
+          return {
+            statusCode: 200,
+            timingMs: 80,
+            body: JSON.stringify({
+              success: true,
+              ip: '73.15.44.88',
+              country_code: 'US',
+              country: 'United States',
+              city: 'San Jose',
+              connection: { asn: 7922, org: 'Comcast Cable', isp: 'Comcast' },
+              timezone: { id: 'America/Los_Angeles' },
+            }),
+          };
+        }
+        if (opts.family === 6) {
+          throw new Error('ENETUNREACH');
+        }
+        return { statusCode: 403, timingMs: 120, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+
+  assert.equal(report.score, 100);
+  assert.equal(report.grade, 'low_risk');
+  assert.equal(report.masked, true);
+  assert.equal(report.checks.egress.activeSource, 'tun_proxy');
+  assert.equal(report.checks.egress.active.ip, '73.15.*.*');
+  assert.ok(!JSON.stringify(report).includes('73.15.44.88'));
+});
+
+test('full offline mocked pipeline: --show-ip (maskIp: false) returns full IP', async () => {
+  const report = await runEnvCheck(
+    { maskIp: false, timeoutMs: 1000 },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -24,49 +74,26 @@ test('full offline mocked pipeline: healthy residential proxy with --mask-ip', a
       },
       httpClient: async (url, opts) => {
         if (url.includes('ipwho.is')) {
-          if (opts.proxyUrl) {
-            return {
-              statusCode: 200,
-              timingMs: 80,
-              body: JSON.stringify({
-                success: true,
-                ip: '73.15.44.88',
-                country_code: 'US',
-                country: 'United States',
-                city: 'San Jose',
-                connection: { asn: 7922, org: 'Comcast Cable', isp: 'Comcast' },
-                timezone: { id: 'America/Los_Angeles' },
-              }),
-            };
-          }
           return {
             statusCode: 200,
-            timingMs: 50,
+            timingMs: 80,
             body: JSON.stringify({
               success: true,
-              ip: '114.80.10.20',
-              country_code: 'CN',
-              connection: { asn: 4134, org: 'ChinaNet' },
+              ip: '73.15.44.88',
+              country_code: 'US',
+              connection: { asn: 7922, org: 'Comcast Cable' },
             }),
           };
         }
-        if (opts.family === 6) {
-          throw new Error('ENETUNREACH');
-        }
+        if (opts.family === 6) throw new Error('ENETUNREACH');
         return { statusCode: 403, timingMs: 120, tlsAuthorized: true, body: '' };
       },
     }
   );
 
-  assert.equal(report.score, 100);
-  assert.equal(report.grade, 'low_risk');
-  assert.equal(report.checks.egress.active.ip, '73.15.*.*');
-  assert.equal(report.checks.egress.direct.ip, '114.80.*.*');
-
-  const rawJson = JSON.stringify(report);
-  assert.ok(!rawJson.includes('secretpass'));
-  assert.ok(!rawJson.includes('73.15.44.88'));
-  assert.ok(!rawJson.includes('114.80.10.20'));
+  assert.equal(report.masked, false);
+  assert.equal(report.checks.egress.active.ip, '73.15.44.88');
+  assert.ok(!JSON.stringify(report).includes('secretpass'));
 });
 
 test('full offline mocked pipeline: proxy split + IPv6 leak triggers high_risk', async () => {
