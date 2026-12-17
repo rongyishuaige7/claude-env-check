@@ -8,14 +8,16 @@
 
 ## 核心特性
 
-- **零外部依赖**：基于 Node.js 20+ 原生模块（`node:net` / `node:tls` / `node:http` / `node:https`）实现，支持直连、`HTTP CONNECT` 代理与 `SOCKS5` 代理。
-- **五维只读体检**：
-  1. **真实 Anthropic 出口追踪与 ASN 归属**：优先直采 `claude.ai/cdn-cgi/trace` 与 `api.anthropic.com/cdn-cgi/trace` 验证规则分流下的真实出口（即使 Clash/Mihomo 规则模式也能测准），自动识别 Cloudflare WARP 并反查住宅宽带 vs 机房 VPS / 商业 VPN。
-  2. **IPv6 裸连泄露检测**：强制直连探测 IPv6（`family: 6`），揪出“IPv4 走了代理但 IPv6 裸连直出”的高危双栈泄露。
-  3. **代理分流与 Web/API 一致性**：对比系统代理与终端环境变量，同时交叉比对 `claude.ai` 与 `api.anthropic.com` 的真实出口地区/IP，精准识别“网页正常但 Claude Code 裸连”以及“只分流了 claude.ai 漏了 api.anthropic.com”的分流分裂。
-  4. **DNS 与链路可达性**：检测 `claude.ai` 与 `api.anthropic.com` 的解析、TLS 证书与往返延迟，且明确识别 Clash / Mihomo / Surge 的 `198.18.0.0/15` Fake-IP 为正常 TUN 接管，不误报 DNS 劫持。
-  5. **克制客观的环境检查**：比对本地时区/Locale，区分 `cc-switch` 等本地 `127.0.0.1` 网关与远端中转，并明确反驳伪玄学（不需要改电脑系统时间，也不需要“养号 2–3 天”）。
-- **100% 隐私与只读承诺**：不改任何系统文件，不读取 Cookie、OAuth Token、API Key、邮箱、浏览器历史或硬件序列号；代理 URL 中的认证凭据会自动脱敏为 `***@`。
+- **零外部依赖**：基于 Node.js 20+ 原生模块（`node:net` / `node:tls` / `node:http` / `node:https`）实现，支持直连、`HTTP CONNECT` 代理与 `SOCKS5` 代理；同时提供 `check.sh` 与 `check.ps1` 单文件原生脚本，无需安装 Node.js 即可运行。
+- **五维只读体检（v0.3.0 全面增强）**：
+  1. **真实 Anthropic 出口追踪与 ASN 细分**：优先直采 `claude.ai/cdn-cgi/trace` 与 `api.anthropic.com/cdn-cgi/trace` 验证规则分流下的真实出口，自动识别 Cloudflare WARP 并细分住宅宽带、消费级蜂窝网络、骨干转接网络（如 GTT/Cogent）、商业 VPN 与常见中转机房 VPS。
+  2. **IPv6 裸连与本地网卡防回退**：强制直连探测 IPv6（`family: 6`），揪出“IPv4 走了代理但 IPv6 裸连直出”的双栈泄露；即使探测超时，也会布尔检测本地网卡是否仍启用全局 IPv6（如国内运营商前缀），防止切换网络或断开 TUN 时回退泄露。
+  3. **TUN 路由验证、代理分流与 OAuth 回环检查**：交叉比对系统代理、终端环境变量（含大小写与 `HTTPS_PROXY` / `ALL_PROXY` 端口冲突）及 `claude.ai` vs `api.anthropic.com` 出口；通过本地路由表检测真实 TUN 虚拟网卡，并在绕过列表缺少 `localhost` / `127.0.0.1` 时提醒（避免 Claude Code OAuth 登录回调挂起）。
+  4. **真实 DNS 解析出口泄露检测**：读取系统 DNS 并探测 `whoami.ds.akahelp.net` TXT 记录识别真实递归解析出口，自动区分“国内 DNS 真实泄露”与“Fake-IP（`198.18.0.0/15`）已接管的底层 DNS”，并检测 TLS 校验异常与往返延迟。
+  5. **Claude Code 本地配置检查与客观防封说明**：同时覆盖 `~/.claude/settings.json` 与 `settings.local.json`，提醒 `NODE_TLS_REJECT_UNAUTHORIZED=0`、同时存在 `ANTHROPIC_API_KEY` 与 `ANTHROPIC_AUTH_TOKEN` 冲突及云平台托管开关；明确反驳伪玄学（不需要改电脑时间或“养号”，且不要使用指纹浏览器或把 Cookie / Org ID 发给任何第三方站点）。
+- **实时断网监测（`--watch`）**：持续监控断网保护（Kill Switch）状态、节点出口 IP 漂移与地区泄露，支持自定义轮询间隔与探测次数。
+- **换号前只读残留审计（`--cleanup-check`）**：100% 只读检查运行中的 Claude 进程、Claude Code / Desktop 本地缓存目录、个人配置备份清单及残余环境变量名（绝不读取密钥值或修改文件），并给出钥匙串/凭据管理器与浏览器隔离手动清单。
+- **100% 隐私与只读承诺**：不改任何系统文件，不读取 Cookie、OAuth Token、API Key、邮箱、浏览器历史或硬件序列号；代理 URL 凭据自动脱敏为 `***@`，公网 IP 默认遮罩。
 
 ---
 
@@ -31,9 +33,11 @@
 # 一键体检（默认简体中文彩色报告卡，自动遮罩公网 IP）
 curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
 
-# 切换英文 / 显示完整 IP 明文
+# 切换英文 / 显示完整 IP 明文 / 换号前只读残留审计 / 实时断网监控
 curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
 curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --show-ip
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --cleanup-check
+curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --watch --interval 5 --count 6
 ```
 
 **Windows PowerShell：**
@@ -42,8 +46,10 @@ curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/mai
 # 一键体检（默认自动遮罩 IP）
 irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 
-# 切换英文 / 显示完整 IP 明文
+# 切换英文 / 换号前只读残留审计 / 实时监控
 $env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+$env:CLAUDE_ENV_CHECK_ARGS="--cleanup-check"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+$env:CLAUDE_ENV_CHECK_ARGS="--watch --interval 5 --count 6"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
 ### 方式二：Node.js 20+ 开发者模式（支持完整 `--json` 集成）
@@ -52,11 +58,11 @@ $env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyis
 # 直接通过 npm 一键运行（-y 自动确认，默认自动遮罩 IP）
 npx -y claude-env-check
 
-# 英文 / 完整 IP / JSON 输出 / 无色模式
-npx -y claude-env-check --en
-npx -y claude-env-check --show-ip
+# 实时断网保护监控 / 换号前只读残留审计 / JSON 输出
+npx -y claude-env-check --watch
+npx -y claude-env-check --cleanup-check
 npx -y claude-env-check --json
-npx -y claude-env-check --no-color
+npx -y claude-env-check --en --no-color
 ```
 
 本地源码运行：
@@ -115,6 +121,10 @@ bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 | 参数 | 说明 |
 | :--- | :--- |
 | `--en` / `--zh` / `--lang <zh\|en>` | 切换输出语言（默认简体中文） |
+| `--watch` | 实时监测断网保护（Kill Switch）与出口 IP/地区漂移 |
+| `--interval <sec>` | `--watch` 探测间隔秒数（Node 默认 `3` 秒、范围 `1–60`） |
+| `--count <n>` | `--watch` 探测次数上限（默认 `0` 持续运行直到 Ctrl+C） |
+| `--cleanup-check` / `--residue` | 换号前/清机本地残留只读审计（进程、路径、个人配置备份清单与环境变量名） |
 | `--json` | 输出结构化 JSON，便于脚本集成 |
 | `--no-color` | 关闭 ANSI 彩色转义符（也兼容 `NO_COLOR` 环境变量） |
 | `--show-ip` | 显示完整公网 IP 明文（默认已自动遮罩为 `104.28.*.*`，兼容旧 `--mask-ip`） |
@@ -130,8 +140,11 @@ bash check.sh --mask-ip        # 或 node bin/claude-env-check.mjs --mask-ip
 | :--- | :--- | :--- |
 | 浏览器开了系统代理，终端没配 `HTTPS_PROXY` | **高危**（网页正常但 Claude Code 裸连直出） | 在 `~/.zshrc` / `~/.bashrc` 设置与系统代理一致的代理变量，或开启全流量 TUN |
 | `NO_PROXY` 包含 `*` 或 `anthropic.com` | **高危**（强制让终端绕过代理） | 从 `NO_PROXY` 与 `~/.claude/settings.json` 移除对应规则 |
-| 仅代理 IPv4，系统开启了全局 IPv6 | **高危**（双栈直连暴露真实地区） | 关闭网卡 IPv6 或开启代理客户端的 IPv6 接管 |
-| 公共机房 VPS / 多人混用 VPN 节点 | **中风险**（易触发验证或风控） | 尽量选用住宅 ISP 或干净独享线路，避免频繁跨国切换节点 |
+| 代理绕过列表缺少 `localhost` / `127.0.0.1` | **注意**（OAuth 本地回调或本地网关易卡死） | 将 `localhost,127.0.0.1,::1` 加入系统忽略列表与 `NO_PROXY` |
+| 仅代理 IPv4，系统开启了全局 IPv6 | **高危**（双栈直连或掉线回退暴露真实地区） | 关闭网卡 IPv6 或开启代理客户端的 IPv6 接管 |
+| 未使用 Fake-IP 且 DNS 解析出口落在非支持区 | **高危**（域名解析链路暴露真实地区） | 开启 TUN + Fake-IP（`198.18.0.0/15`）或经代理使用海外 DoH |
+| 公共机房 VPS / 骨干转接 / 多人 VPN 节点 | **中风险**（易触发验证或风控） | 尽量选用住宅 ISP 或干净独享线路，避免频繁跨国切换节点 |
+| 使用指纹浏览器 / 把 Cookie 或 Org ID 发给第三方 | **高危**（易破坏 TLS/Cookie 一致性或被盗用降权） | 使用原生浏览器的独立干净 Profile，切勿向第三方站点提交凭证 |
 | `198.18.x.x` 解析结果 | **无风险**（Clash/Mihomo/Surge TUN Fake-IP） | 属正常虚 IP 接管机制，并非 DNS 劫持 |
 | 本地系统时区为 `Asia/Shanghai` / 中文语言 | **无风险**（常见伪玄学误区） | 无需改动电脑系统时间，也无需“养号 2–3 天” |
 
