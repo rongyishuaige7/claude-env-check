@@ -18,7 +18,7 @@
 ## 核心特性
 
 - **零外部依赖**：基于 Node.js 20+ 原生模块（`node:net` / `node:tls` / `node:http` / `node:https`）实现，支持直连、`HTTP CONNECT` 代理与 `SOCKS5` 代理；同时提供 `check.sh` 与 `check.ps1` 单文件原生脚本，无需安装 Node.js 即可运行。
-- **五维只读体检（v0.3.1）**：
+- **五维只读体检（v0.3.2）**：
   1. **真实 Anthropic 出口追踪与 ASN 细分**：优先直采 `claude.ai/cdn-cgi/trace` 与 `api.anthropic.com/cdn-cgi/trace` 验证规则分流下的真实出口，自动识别 Cloudflare WARP 并细分住宅宽带、消费级蜂窝网络、骨干转接网络（如 GTT/Cogent）、商业 VPN 与常见中转机房 VPS。
   2. **IPv6 裸连与本地网卡防回退**：强制直连探测 IPv6（`family: 6`），揪出“IPv4 走了代理但 IPv6 裸连直出”的双栈泄露；即使探测超时，也会布尔检测本地网卡是否仍启用全局 IPv6（如国内运营商前缀），防止切换网络或断开 TUN 时回退泄露。
   3. **TUN 路由验证、代理分流与 OAuth 回环检查**：交叉比对系统代理、终端环境变量（含大小写与 `HTTPS_PROXY` / `ALL_PROXY` 端口冲突）及 `claude.ai` vs `api.anthropic.com` 出口；通过本地路由表检测真实 TUN 虚拟网卡，并在绕过列表缺少 `localhost` / `127.0.0.1` 时提醒（避免 Claude Code OAuth 登录回调挂起）。
@@ -88,7 +88,7 @@ bash check.sh        # 或 node bin/claude-env-check.mjs
 
 ```text
 ╭────────────────────────────────────────────────────────────────────────╮
-│ Claude 环境与网络健康体检                                       v0.3.1 │
+│ Claude 环境与网络健康体检                                       v0.3.2 │
 │ 仅本地只读检测 · 不读写凭证与历史记录                                  │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 健康评分:  45 / 100  ███████░░░░░░░░░  高风险（存在封号雷区）          │
@@ -171,4 +171,4 @@ bash check.sh        # 或 node bin/claude-env-check.mjs
 
 MIT License. 详见 [LICENSE](./LICENSE)。
 
-免折腾本地隔离工作台参考：YIClaude (https://yiclaude.cc)
+免折腾本地隔离工作台参考：[YIClaude (https://yiclaude.cc)](https://yiclaude.cc)

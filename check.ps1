@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  claude-env-check v0.3.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.3.2 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   100% read-only: never modifies system settings and never reads credentials, cookies, tokens, or API keys.
 
 .EXAMPLE
@@ -20,7 +20,7 @@ function Invoke-ClaudeEnvCheck {
     return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
   }
 
-  $Version = '0.3.1'
+  $Version = '0.3.2'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR

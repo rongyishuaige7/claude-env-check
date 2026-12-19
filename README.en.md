@@ -18,7 +18,7 @@ A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude
 ## Features
 
 - **Zero Runtime Dependencies**: Built purely on Node.js 20+ built-ins (`node:net`, `node:tls`, `node:http`, `node:https`) with native support for direct IPv4/IPv6, HTTP `CONNECT` tunnels, and `SOCKS5` proxies, alongside standalone `check.sh` and `check.ps1` native scripts that run without Node.js.
-- **Five Read-Only Diagnostic Checks (v0.3.1)**:
+- **Five Read-Only Diagnostic Checks (v0.3.2)**:
   1. **True Anthropic-Facing Egress & Refined ASN**: Probes `claude.ai/cdn-cgi/trace` and `api.anthropic.com/cdn-cgi/trace` first so rule-based proxies report the exact IP Anthropic sees, and classifies residential ISPs, cellular carriers, backbone transit networks (e.g., GTT/Cogent), commercial VPNs, and relay VPS ranges separately.
   2. **Direct IPv6 Leak & Local Interface Guard**: Probes direct IPv6 (`family: 6`) bypassing proxies AND inspects local NICs (boolean-only, zero local IP storage) to catch unproxied global IPv6 fallback risks even when TUN masks live probes.
   3. **TUN Route Verification, Proxy Split & OAuth Loopback**: Compares OS system proxy, shell env vars (including uppercase/lowercase and `HTTPS_PROXY` vs `ALL_PROXY` conflicts), and `claude.ai` vs `api.anthropic.com` exits; verifies active TUN routes in OS routing tables and ensures `localhost` / `127.0.0.1` bypass rules won't break Claude Code OAuth callbacks.
@@ -122,4 +122,4 @@ bash check.sh --en   # or: node bin/claude-env-check.mjs --en
 
 MIT License. See [LICENSE](./LICENSE).
 
-Reference for zero-hassle local isolated workspace: YIClaude (https://yiclaude.cc)
+Reference for zero-hassle local isolated workspace: [YIClaude (https://yiclaude.cc)](https://yiclaude.cc)

@@ -123,7 +123,7 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
     assert.ok(!v03JsonOut.includes('pwConflict'));
 
     const { stdout: verOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--version'], { env: testEnv });
-    assert.equal(verOut.trim(), '0.3.1');
+    assert.equal(verOut.trim(), '0.3.2');
     const { stdout: helpOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--help'], { env: testEnv });
     assert.ok(helpOut.includes('--cleanup-check'));
     assert.ok(helpOut.includes('--watch'));
