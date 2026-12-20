@@ -186,6 +186,135 @@ test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSO
   }
 });
 
+test('check.sh regression: NO_PROXY=* glob safety, macOS scutil BSD awk parsing, @ in proxy password, and whitespace secrets', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-reg-'));
+  const fakeBin = path.join(tmpHome, 'bin');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.mkdir(path.join(tmpHome, '.claude'), { recursive: true });
+
+    // Whitespace-only auth keys must NOT trigger authEnvConflict
+    await fs.writeFile(
+      path.join(tmpHome, '.claude', 'settings.json'),
+      JSON.stringify({
+        notes: { ANTHROPIC_API_KEY: 'ignored-outside-env', ANTHROPIC_AUTH_TOKEN: 'ignored-outside-env' },
+        env: { ANTHROPIC_API_KEY: '   ', ANTHROPIC_AUTH_TOKEN: '   ' },
+      }),
+      'utf8'
+    );
+
+    // 1) NO_PROXY='*' must trigger no_proxy_bypass even in a populated cwd (no pathname globbing)
+    const { stdout: globJson } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--offline', '--json'],
+      {
+        cwd: path.resolve(import.meta.dirname, '..'),
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          HTTPS_PROXY: 'http://alice:p@ssword@127.0.0.1:7890',
+          https_proxy: '',
+          HTTP_PROXY: '',
+          http_proxy: '',
+          ALL_PROXY: '',
+          all_proxy: '',
+          NO_PROXY: '*',
+          no_proxy: '',
+          ANTHROPIC_API_KEY: '',
+          ANTHROPIC_AUTH_TOKEN: '',
+        },
+      }
+    );
+    const globParsed = JSON.parse(globJson);
+    assert.equal(globParsed.checks.proxy.status, 'fail');
+    assert.equal(globParsed.checks.proxy.code, 'no_proxy_bypass');
+    assert.equal(globParsed.checks.proxy.loopbackMissing, false);
+    assert.ok(globParsed.findings.some((f) => f.id === 'no_proxy_bypass'));
+    assert.equal(globParsed.checks.env.authEnvConflict, false);
+    // Proxy password containing '@' must be fully redacted
+    assert.equal(globParsed.checks.proxy.env.primary, 'http://***@127.0.0.1:7890');
+    assert.ok(!globJson.includes('alice'));
+    assert.ok(!globJson.includes('p@ssword'));
+
+    // 2) Simulated macOS scutil --proxy output validates BSD/POSIX awk parsing (no \s escape)
+    if (process.platform === 'darwin') {
+      const fakeScutil = path.join(fakeBin, 'scutil');
+      await fs.writeFile(
+        fakeScutil,
+        `#!/bin/sh
+if [ "$1" = "--proxy" ]; then
+  cat <<'SCUTIL_EOF'
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : *.local
+    1 : 169.254/16
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  ProxyAutoConfigEnable : 0
+}
+SCUTIL_EOF
+  exit 0
+fi
+exit 0
+`,
+        { mode: 0o755 }
+      );
+      const { stdout: macJson } = await execFile(
+        '/bin/bash',
+        [SCRIPT_PATH, '--offline', '--json'],
+        {
+          env: {
+            ...process.env,
+            PATH: `${fakeBin}:${process.env.PATH || ''}`,
+            HOME: tmpHome,
+            HTTPS_PROXY: '',
+            https_proxy: '',
+            HTTP_PROXY: '',
+            http_proxy: '',
+            ALL_PROXY: '',
+            all_proxy: '',
+            NO_PROXY: '',
+            no_proxy: '',
+          },
+        }
+      );
+      const macParsed = JSON.parse(macJson);
+      assert.equal(macParsed.checks.proxy.system.enabled, true);
+      assert.equal(macParsed.checks.proxy.system.url, 'http://127.0.0.1:7890');
+      assert.equal(macParsed.checks.proxy.code, 'system_on_env_empty_unverified');
+      assert.equal(macParsed.checks.proxy.loopbackMissing, true);
+    }
+
+    // 3) Multiple env vars in --cleanup-check must join cleanly with ", " (not paste -sd alternating)
+    const { stdout: multiCleanup } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--cleanup-check', '--en', '--no-color'],
+      {
+        env: {
+          ...process.env,
+          HOME: tmpHome,
+          ANTHROPIC_API_KEY: 'secret-1',
+          ANTHROPIC_BASE_URL: 'http://127.0.0.1:15721',
+          CLAUDE_CODE_USE_BEDROCK: '1',
+          CLAUDE_ENV_CHECK_ARGS: '',
+        },
+      }
+    );
+    assert.ok(
+      multiCleanup.includes('ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL, CLAUDE_CODE_USE_BEDROCK'),
+      `Expected clean ", " separator in cleanup output:\n${multiCleanup}`
+    );
+    assert.ok(!multiCleanup.includes('secret-1'));
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
 test('check.ps1 is BOM-free pure 7-bit ASCII and avoids PS 5.1 iex traps', async () => {
   const ps1Path = path.resolve(import.meta.dirname, '..', 'check.ps1');
   const buf = await fs.readFile(ps1Path);

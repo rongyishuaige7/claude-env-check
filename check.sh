@@ -205,7 +205,18 @@ redact_proxy_url() {
     printf ''
     return
   fi
-  printf '%s' "$raw" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)?[^/@[:space:]]+@#\1***@#'
+  printf '%s' "$raw" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)?[^/[:space:]]+@#\1***@#'
+}
+
+is_valid_ip() {
+  local ip="$1"
+  [ -z "$ip" ] && return 1
+  case "$ip" in
+    *[!0-9a-fA-F:.]*|*..*|*/*|*\?*|*#*) return 1 ;;
+    *.*.*.*) return 0 ;;
+    *:*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 redact_base_url() {
@@ -452,6 +463,10 @@ check_no_proxy_risk() {
     return
   fi
   local old_ifs="$IFS"
+  local tok=""
+  local had_noglob=0
+  case "$-" in *f*) had_noglob=1 ;; esac
+  set -f
   IFS=','
   for tok in $raw; do
     tok="$(to_lower "$(trim_str "$tok")")"
@@ -471,6 +486,7 @@ check_no_proxy_risk() {
     esac
   done
   IFS="$old_ifs"
+  [ "$had_noglob" -eq 0 ] && set +f
 }
 
 check_loopback_bypass() {
@@ -478,7 +494,11 @@ check_loopback_bypass() {
   local has_lh=0
   local has_127=0
   local old_ifs="$IFS"
-  IFS=','
+  local tok=""
+  local had_noglob=0
+  case "$-" in *f*) had_noglob=1 ;; esac
+  set -f
+  IFS=',;'
   for tok in $csv; do
     tok="$(to_lower "$(trim_str "$tok")")"
     [ -z "$tok" ] && continue
@@ -489,6 +509,7 @@ check_loopback_bypass() {
     esac
   done
   IFS="$old_ifs"
+  [ "$had_noglob" -eq 0 ] && set +f
   LOOP_MISSING_ITEMS=""
   [ "$has_lh" -ne 1 ] && LOOP_MISSING_ITEMS="localhost"
   [ "$has_127" -ne 1 ] && LOOP_MISSING_ITEMS="${LOOP_MISSING_ITEMS:+$LOOP_MISSING_ITEMS / }127.0.0.1"
@@ -512,16 +533,16 @@ TUN_IFACE=""
 
 if [ "$PLATFORM" = "darwin" ] && command -v scutil >/dev/null 2>&1; then
   SCUTIL_OUT="$(scutil --proxy 2>/dev/null || true)"
-  HTTP_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*HTTPEnable\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  HTTP_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*HTTPProxy\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  HTTP_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*HTTPPort\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  HTTPS_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*HTTPSEnable\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  HTTPS_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*HTTPSProxy\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  HTTPS_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*HTTPSPort\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  SOCKS_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*SOCKSEnable\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  SOCKS_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*SOCKSProxy\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  SOCKS_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*SOCKSPort\s*:/ {print $2; exit}' | tr -d '[:space:]')"
-  PAC_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^\s*ProxyAutoConfigEnable\s*:/ {print $2; exit}' | tr -d '[:space:]')"
+  HTTP_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*HTTPEnable[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  HTTP_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*HTTPProxy[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  HTTP_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*HTTPPort[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  HTTPS_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*HTTPSEnable[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  HTTPS_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*HTTPSProxy[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  HTTPS_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*HTTPSPort[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  SOCKS_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*SOCKSEnable[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  SOCKS_HOST="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*SOCKSProxy[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  SOCKS_PORT="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*SOCKSPort[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
+  PAC_EN="$(printf '%s\n' "$SCUTIL_OUT" | awk -F': ' '/^[[:space:]]*ProxyAutoConfigEnable[[:space:]]*:/ {print $2; exit}' | tr -d '[:space:]')"
   SYS_EXCEPTIONS_CSV="$(printf '%s\n' "$SCUTIL_OUT" | awk '
     /ExceptionsList[[:space:]]*:[[:space:]]*<array>/ { in_arr=1; next }
     in_arr && /\}/ { in_arr=0; next }
@@ -606,20 +627,26 @@ ENV_CONFLICTS=""
 LOOPBACK_MISSING=0
 LOOPBACK_SOURCES=""
 LOOPBACK_MISSING_ITEMS=""
-if [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$SYS_PROXY_PAC" -ne 1 ] && [ -n "$SYS_EXCEPTIONS_CSV" ]; then
+LOOP_MISS_LH=0
+LOOP_MISS_127=0
+if [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$SYS_PROXY_PAC" -ne 1 ]; then
   if check_loopback_bypass "$SYS_EXCEPTIONS_CSV"; then
     LOOPBACK_MISSING=1
     LOOPBACK_SOURCES="system"
-    LOOPBACK_MISSING_ITEMS="$LOOP_MISSING_ITEMS"
+    case "$LOOP_MISSING_ITEMS" in *localhost*) LOOP_MISS_LH=1 ;; esac
+    case "$LOOP_MISSING_ITEMS" in *127.0.0.1*) LOOP_MISS_127=1 ;; esac
   fi
 fi
 if [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
   if check_loopback_bypass "$ENV_NO_PROXY"; then
     LOOPBACK_MISSING=1
     LOOPBACK_SOURCES="${LOOPBACK_SOURCES:+$LOOPBACK_SOURCES, }env"
-    [ -z "$LOOPBACK_MISSING_ITEMS" ] && LOOPBACK_MISSING_ITEMS="$LOOP_MISSING_ITEMS"
+    case "$LOOP_MISSING_ITEMS" in *localhost*) LOOP_MISS_LH=1 ;; esac
+    case "$LOOP_MISSING_ITEMS" in *127.0.0.1*) LOOP_MISS_127=1 ;; esac
   fi
 fi
+[ "$LOOP_MISS_LH" -eq 1 ] && LOOPBACK_MISSING_ITEMS="localhost"
+[ "$LOOP_MISS_127" -eq 1 ] && LOOPBACK_MISSING_ITEMS="${LOOPBACK_MISSING_ITEMS:+$LOOPBACK_MISSING_ITEMS / }127.0.0.1"
 
 ENV_PRIMARY_SAFE="$(redact_proxy_url "$ENV_RAW_PRIMARY")"
 SYS_URL_SAFE="$(redact_proxy_url "$SYS_PROXY_URL")"
@@ -1007,7 +1034,9 @@ run_cleanup_check() {
         if ($0 ~ /(claude-env-check|check\.sh|cleanup-audit)/) next
         n = split($0, parts, "/")
         base = parts[n]
-        if (base ~ /^claude$/ || $0 ~ /Claude\.app|AnthropicClaude|claudefordesktop/) {
+        base_lc = tolower(base)
+        line_lc = tolower($0)
+        if (base_lc ~ /^claude$/ || line_lc ~ /claude\.app|anthropicclaude|claudefordeskto/) {
           if (base != "" && !seen[base]++) {
             out = (out == "" ? base : out ", " base)
           }
@@ -1049,10 +1078,8 @@ ${HOME}/.cache/Claude"
 
   local existing_path_count=0
   local path_rows=""
-  local old_ifs="$IFS"
-  IFS='
-'
-  for p in $cand_paths; do
+  local p=""
+  while IFS= read -r p; do
     [ -z "$p" ] && continue
     local disp_p="${p}"
     case "$p" in
@@ -1066,8 +1093,9 @@ ${HOME}/.cache/Claude"
       path_rows="${path_rows}0${US_SEP}${disp_p}
 "
     fi
-  done
-  IFS="$old_ifs"
+  done <<EOF_CAND_PATHS
+$cand_paths
+EOF_CAND_PATHS
 
   local backup_rows=""
   for bp in "${HOME}/.claude/CLAUDE.md" "${HOME}/.claude/skills" "${HOME}/.claude/settings.json" "${HOME}/.claude/mcp.json"; do
@@ -1106,24 +1134,27 @@ ${HOME}/.cache/Claude"
     printf '  "processes": "%s",\n' "$(json_escape "$procs_list")"
     printf '  "paths": [\n'
     local first_p=1
-    IFS='
-'
-    for row in $path_rows; do
+    local row=""
+    while IFS= read -r row; do
       [ -z "$row" ] && continue
       local ex="${row%%${US_SEP}*}"
       local dp="${row#*${US_SEP}}"
       [ "$first_p" -eq 1 ] && first_p=0 || printf ',\n'
       printf '    { "path": "%s", "exists": %s }' "$(json_escape "$dp")" "$([ "$ex" -eq 1 ] && echo true || echo false)"
-    done
+    done <<EOF_JSON_PATHS
+$path_rows
+EOF_JSON_PATHS
     printf '\n  ],\n'
     printf '  "envVarNames": ['
     local first_e=1
-    for en in $env_names; do
+    local en=""
+    while IFS= read -r en; do
       [ -z "$en" ] && continue
       [ "$first_e" -eq 1 ] && first_e=0 || printf ', '
       printf '"%s"' "$(json_escape "$en")"
-    done
-    IFS="$old_ifs"
+    done <<EOF_JSON_ENVS
+$env_names
+EOF_JSON_ENVS
     printf ']\n}\n'
     [ "$STRICT_MODE" -eq 1 ] && [ "$is_clean" -ne 1 ] && exit 1
     exit 0
@@ -1187,9 +1218,8 @@ ${HOME}/.cache/Claude"
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_paths"
-    IFS='
-'
-    for row in $path_rows; do
+    local row=""
+    while IFS= read -r row; do
       [ -z "$row" ] && continue
       local ex="${row%%${US_SEP}*}"
       local dp="${row#*${US_SEP}}"
@@ -1198,14 +1228,19 @@ ${HOME}/.cache/Claude"
       else
         printf 'TAG_ROW%spass%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$dp"
       fi
-    done
+    done <<EOF_TXT_PATHS
+$path_rows
+EOF_TXT_PATHS
     if [ -n "$backup_rows" ]; then
       printf 'SEP\n'
       printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_bak"
-      for bp in $backup_rows; do
+      local bp=""
+      while IFS= read -r bp; do
         [ -z "$bp" ] && continue
         printf 'GLYPH_LINE%sinfo%s%s\n' "$US_SEP" "$US_SEP" "$bp"
-      done
+      done <<EOF_TXT_BAK
+$backup_rows
+EOF_TXT_BAK
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_env"
@@ -1213,10 +1248,9 @@ ${HOME}/.cache/Claude"
       printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_env"
     else
       local env_csv
-      env_csv="$(printf '%s\n' "$env_names" | paste -sd ', ' - 2>/dev/null || printf '%s' "$env_names" | tr '\n' ' ')"
+      env_csv="$(printf '%s\n' "$env_names" | awk 'NF { if (n++) printf ", "; printf "%s", $0 }')"
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$env_csv"
     fi
-    IFS="$old_ifs"
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_man"
     if [ "$LANG_MODE" = "en" ]; then
@@ -1277,19 +1311,24 @@ run_watch_mode() {
 
   if [ "$JSON_MODE" -ne 1 ]; then
     printf '%s%s%s\n' "$c_bold" "$w_banner" "$c_rst"
-    printf '%sProbe mode: %s%s\n' "$c_dim" "$w_mode" "$c_rst"
+    if [ "$LANG_MODE" = "en" ]; then
+      printf '%sProbe mode: %s%s\n' "$c_dim" "$w_mode" "$c_rst"
+    else
+      printf '%s当前监控模式: %s%s\n' "$c_dim" "$w_mode" "$c_rst"
+    fi
   fi
 
   WATCH_STOP=0
-  trap 'WATCH_STOP=1' INT TERM
+  WATCH_SLEEP_PID=""
+  trap 'WATCH_STOP=1; [ -n "${WATCH_SLEEP_PID:-}" ] && kill "$WATCH_SLEEP_PID" 2>/dev/null || true' INT TERM
 
-  local base_ip="" base_cc="" ticks=0 drifts=0 leaks=0 blocked=0
+  local base_ip="" base_cc="" ticks=0 drifts=0 leaks=0 blocked=0 errors=0
   while [ "$WATCH_STOP" -eq 0 ]; do
     if [ "$WATCH_COUNT" -gt 0 ] && [ "$ticks" -ge "$WATCH_COUNT" ]; then
       break
     fi
 
-    local ts clk trace_raw t_rc=0 t_out="" t_ip="" t_cc="" t_colo="" t_ms=""
+    local ts clk t_rc=0 t_out="" t_ip="" t_cc="" t_colo="" t_ms=""
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
     clk="$(date +%H:%M:%S 2>/dev/null || echo "--:--:--")"
 
@@ -1303,7 +1342,7 @@ run_watch_mode() {
       t_ip="$(printf '%s\n' "$t_out" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
       t_cc="$(to_upper "$(printf '%s\n' "$t_out" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
       t_colo="$(to_upper "$(printf '%s\n' "$t_out" | awk -F= '$1=="colo" {print $2; exit}' | tr -d '\r')")"
-      t_ms="$(printf '%s\n' "$t_out" | awk -F= '$1=="__TIME__" {printf "%d", $2 * 1000; exit}')"
+      t_ms="$(printf '%s\n' "$t_out" | LC_ALL=C awk -F= '$1=="__TIME__" {printf "%d", $2 * 1000; exit}')"
     fi
 
     local st="ok" reg="unknown" ip_out=""
@@ -1322,13 +1361,20 @@ run_watch_mode() {
       if [ -n "$base_ip" ]; then
         st="blocked"; blocked=$((blocked + 1))
       else
-        st="error"
+        st="error"; errors=$((errors + 1))
       fi
     fi
 
     if [ "$JSON_MODE" -eq 1 ]; then
-      printf '{"timestamp":"%s","state":"%s","ip":"%s","countryCode":"%s","colo":"%s","timingMs":%s}\n' \
-        "$(json_escape "$ts")" "$st" "$(json_escape "$ip_out")" "$(json_escape "$t_cc")" "$(json_escape "$t_colo")" "${t_ms:-null}"
+      local ip_json="null" cc_json="null" colo_json="null" reach_json="false"
+      if [ -n "$t_ip" ]; then
+        reach_json="true"
+        ip_json="\"$(json_escape "$ip_out")\""
+        [ -n "$t_cc" ] && cc_json="\"$(json_escape "$t_cc")\""
+        [ -n "$t_colo" ] && colo_json="\"$(json_escape "$t_colo")\""
+      fi
+      printf '{"timestamp":"%s","state":"%s","reachable":%s,"ip":%s,"countryCode":%s,"colo":%s,"regionStatus":"%s","timingMs":%s}\n' \
+        "$(json_escape "$ts")" "$st" "$reach_json" "$ip_json" "$cc_json" "$colo_json" "$reg" "${t_ms:-null}"
     else
       local loc="${t_cc:-?}"
       [ -n "$t_colo" ] && loc="${loc}·${t_colo}"
@@ -1348,7 +1394,14 @@ run_watch_mode() {
     if [ "$WATCH_COUNT" -gt 0 ] && [ "$ticks" -ge "$WATCH_COUNT" ]; then
       break
     fi
-    [ "$WATCH_STOP" -eq 0 ] && sleep "$WATCH_INTERVAL" || break
+    if [ "$WATCH_STOP" -eq 0 ]; then
+      sleep "$WATCH_INTERVAL" &
+      WATCH_SLEEP_PID=$!
+      wait "$WATCH_SLEEP_PID" 2>/dev/null || true
+      WATCH_SLEEP_PID=""
+    else
+      break
+    fi
   done
 
   trap - INT TERM
@@ -1359,7 +1412,11 @@ run_watch_mode() {
       printf '%s监测结束 · 共 %d 次 | 漂移 %d | 裸连泄露 %d | 断网阻断 %d%s\n' "$c_dim" "$ticks" "$drifts" "$leaks" "$blocked" "$c_rst"
     fi
   fi
-  [ "$STRICT_MODE" -eq 1 ] && [ "$leaks" -gt 0 ] && exit 1
+  if [ "$STRICT_MODE" -eq 1 ]; then
+    if [ "$leaks" -gt 0 ] || { [ "$ticks" -gt 0 ] && [ "$errors" -eq "$ticks" ]; }; then
+      exit 1
+    fi
+  fi
   exit 0
 }
 
@@ -1371,6 +1428,7 @@ run_watch_mode() {
 enrich_ip_meta() {
   local target_ip="$1"
   local proxy_arg="$2"
+  is_valid_ip "$target_ip" || return 1
   local e_body=""
   if [ -n "$proxy_arg" ]; then
     e_body="$(curl -fsS --max-time 4 -x "$proxy_arg" "https://ipwho.is/${target_ip}" 2>/dev/null || true)"
@@ -1383,7 +1441,6 @@ enrich_ip_meta() {
     [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
     RES_ORG="$(json_get_path "$e_body" "connection.org")"
     RES_ISP="$(json_get_path "$e_body" "connection.isp")"
-    RES_TZ="$(json_get_path "$e_body" "timezone.id")"
     [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country_code")")"
     return 0
   fi
@@ -1399,7 +1456,6 @@ enrich_ip_meta() {
     RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
     RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
     [ -z "$RES_ORG" ] && RES_ORG="$org_full"
-    RES_TZ="$(json_get_path "$e_body" "timezone")"
     [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country")")"
     return 0
   fi
@@ -1409,6 +1465,7 @@ enrich_ip_meta() {
 probe_ip_risk() {
   local target_ip="$1"
   local proxy_arg="$2"
+  is_valid_ip "$target_ip" || return 1
   local r_body=""
   if [ -n "$proxy_arg" ]; then
     r_body="$(curl -fsS --max-time 2 -x "$proxy_arg" "https://api.ipquery.io/${target_ip}" 2>/dev/null || true)"
@@ -1479,7 +1536,6 @@ probe_egress_v4() {
   RES_ASN=""
   RES_ORG=""
   RES_ISP=""
-  RES_TZ=""
   RES_REGION_STATUS="unknown"
   RES_ASN_TYPE="unknown"
 
@@ -1518,7 +1574,6 @@ probe_egress_v4() {
         [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
         RES_ORG="$(json_get_path "$body" "connection.org")"
         RES_ISP="$(json_get_path "$body" "connection.isp")"
-        RES_TZ="$(json_get_path "$body" "timezone.id")"
       fi
     fi
   fi
@@ -1540,7 +1595,6 @@ probe_egress_v4() {
         RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
         RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
         [ -z "$RES_ORG" ] && RES_ORG="$org_full"
-        RES_TZ="$(json_get_path "$body" "timezone")"
       fi
     fi
   fi
@@ -1560,7 +1614,6 @@ probe_egress_v4() {
         RES_ASN="$(to_upper "$(json_get_path "$body" "asn")")"
         RES_ORG="$(json_get_path "$body" "org")"
         RES_ISP="$RES_ORG"
-        RES_TZ="$(json_get_path "$body" "timezone")"
       fi
     fi
   fi
@@ -1927,7 +1980,7 @@ probe_dns_egress() {
       }
     }
   ')"
-  [ -z "$DNS_RESOLVER_IP" ] && return 0
+  is_valid_ip "$DNS_RESOLVER_IP" || { DNS_RESOLVER_IP=""; return 0; }
 
   local e_body=""
   if [ -n "$ACTIVE_PROXY_URL" ]; then
@@ -1984,7 +2037,7 @@ probe_endpoint() {
   local rtt_ms="0"
   if [ "$curl_rc" -eq 0 ]; then
     code="$(printf '%s' "$curl_out" | awk '{print $1}')"
-    rtt_ms="$(printf '%s' "$curl_out" | awk '{printf "%d", $2 * 1000}')"
+    rtt_ms="$(printf '%s' "$curl_out" | LC_ALL=C awk '{printf "%d", $2 * 1000}')"
     if [ "$code" = "405" ]; then
       if [ -n "$ACTIVE_PROXY_URL" ]; then
         curl_out="$(curl -sS --max-time "$TIMEOUT_SEC" -x "$ACTIVE_PROXY_URL" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
@@ -1993,7 +2046,7 @@ probe_endpoint() {
       fi
       if [ "$curl_rc" -eq 0 ]; then
         code="$(printf '%s' "$curl_out" | awk '{print $1}')"
-        rtt_ms="$(printf '%s' "$curl_out" | awk '{printf "%d", $2 * 1000}')"
+        rtt_ms="$(printf '%s' "$curl_out" | LC_ALL=C awk '{printf "%d", $2 * 1000}')"
       fi
     fi
   fi
@@ -2140,11 +2193,17 @@ CLOUD_OVERRIDE_KEYS=""
 [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && HAS_AUTH_TOKEN_SET=1
 
 for ck in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
-  eval "cval=\"\${${ck}:-}\""
+  cval="${!ck:-}"
   if [ -n "$cval" ] && [ "$cval" != "0" ] && [ "$cval" != "false" ]; then
     CLOUD_OVERRIDE_KEYS="${CLOUD_OVERRIDE_KEYS:+$CLOUD_OVERRIDE_KEYS, }${ck}"
   fi
 done
+
+json_has_nonempty_path() {
+  local json_text="$1"
+  local target_path="$2"
+  json_get_path "$json_text" "$target_path" | grep -q '[^[:space:]]'
+}
 
 read_safe_claude_settings() {
   local sfile="$1"
@@ -2154,6 +2213,7 @@ read_safe_claude_settings() {
   sraw="$(cat "$sfile" 2>/dev/null || true)"
   [ -z "$sraw" ] && return 0
 
+  # shellcheck disable=SC2088
   if [ "$slabel" = "~/.claude/settings.local.json" ]; then
     SETTINGS_LOCAL_FOUND=1
   fi
@@ -2180,11 +2240,11 @@ read_safe_claude_settings() {
   r_tls="$(json_get_path "$sraw" "env.NODE_TLS_REJECT_UNAUTHORIZED")"
   [ "$r_tls" = "0" ] && TLS_VERIF_DISABLED=1
 
-  # Key-presence check ONLY: never capture or print secret values
-  if printf '%s' "$sraw" | grep -qE '"ANTHROPIC_API_KEY"[[:space:]]*:[[:space:]]*"[^"]+"'; then
+  # Key-presence check ONLY: secret values never enter any shell variable
+  if json_has_nonempty_path "$sraw" "env.ANTHROPIC_API_KEY"; then
     HAS_API_KEY_SET=1
   fi
-  if printf '%s' "$sraw" | grep -qE '"ANTHROPIC_AUTH_TOKEN"[[:space:]]*:[[:space:]]*"[^"]+"'; then
+  if json_has_nonempty_path "$sraw" "env.ANTHROPIC_AUTH_TOKEN"; then
     HAS_AUTH_TOKEN_SET=1
   fi
 
@@ -2200,7 +2260,9 @@ read_safe_claude_settings() {
 }
 
 # Allowlist-only read of non-secret network fields from ~/.claude/settings.json and settings.local.json
+# shellcheck disable=SC2088
 read_safe_claude_settings "$SETTINGS_PATH" "~/.claude/settings.json"
+# shellcheck disable=SC2088
 read_safe_claude_settings "$SETTINGS_LOCAL_PATH" "~/.claude/settings.local.json"
 
 if [ "$HAS_API_KEY_SET" -eq 1 ] && [ "$HAS_AUTH_TOKEN_SET" -eq 1 ]; then
@@ -2218,7 +2280,7 @@ if [ -n "$SETTINGS_NO_PROXY" ]; then
 fi
 
 SETTINGS_PROXY_CONFLICT=0
-if [ -n "$SETTINGS_PROXY" ] && [ -n "$ENV_PRIMARY_SAFE" ] && [ "$SETTINGS_PROXY" != "$ENV_PRIMARY_SAFE" ]; then
+if [ -n "$SETTINGS_PROXY" ] && [ -n "$ENV_PRIMARY_SAFE" ] && [ "$(normalize_proxy_hp "$SETTINGS_PROXY")" != "$(normalize_proxy_hp "$ENV_PRIMARY_SAFE")" ]; then
   SETTINGS_PROXY_CONFLICT=1
 fi
 
@@ -2709,6 +2771,7 @@ if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ]; then
       "env.NO_PROXY inside Claude Code settings will force direct connections." \
       "Remove Anthropic/wildcard entries from env.NO_PROXY in ~/.claude/settings.json."
   else
+    # shellcheck disable=SC2088
     add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
       "~/.claude/settings.json 中的 NO_PROXY 绕过了 Anthropic" \
       "Claude Code 配置文件内的 env.NO_PROXY 会覆盖直连策略导致裸连。" \
@@ -2718,10 +2781,12 @@ fi
 
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
+    # shellcheck disable=SC2088
     add_finding "claude_settings_proxy_conflict" "warn" 5 \
       "~/.claude/settings.json proxy differs from shell proxy" \
       "settings.json sets ${SETTINGS_PROXY}, which differs from your active shell proxy." ""
   else
+    # shellcheck disable=SC2088
     add_finding "claude_settings_proxy_conflict" "warn" 5 \
       "~/.claude/settings.json 代理配置与终端不一致" \
       "settings.json 指定了 ${SETTINGS_PROXY}，与当前终端代理不一致。" ""
@@ -2886,10 +2951,7 @@ if [ "$JSON_MODE" -eq 1 ]; then
   printf '  },\n'
   printf '  "findings": ['
   first_f=1
-  OLD_IFS="$IFS"
-  IFS='
-'
-  for row in $FINDINGS_RAW; do
+  while IFS= read -r row; do
     [ -z "$row" ] && continue
     fid="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $1}')"
     fsev="$(printf '%s' "$row" | awk -F"$US_SEP" '{print $2}')"
@@ -2903,8 +2965,9 @@ if [ "$JSON_MODE" -eq 1 ]; then
     fi
     printf '    { "id": "%s", "severity": "%s", "deduction": %s, "title": "%s" }' \
       "$(json_escape "$fid")" "$(json_escape "$fsev")" "$fpts" "$(json_escape "$ftitle")"
-  done
-  IFS="$OLD_IFS"
+  done <<EOF_FINDINGS_JSON
+$FINDINGS_RAW
+EOF_FINDINGS_JSON
   if [ "$first_f" -eq 0 ]; then
     printf '\n  '
   fi
@@ -3011,7 +3074,7 @@ else
     V_EGRESS="${ACTIVE_CC:-?} · ${ACTIVE_ASN:+${ACTIVE_ASN} }${T_ASN}"
   else
     V_ACTIVE="$T_SRC"
-    V_EGRESS="Lookup failed"
+    [ "$LANG_MODE" = "en" ] && V_EGRESS="Lookup failed" || V_EGRESS="探测失败"
   fi
   if [ "$IPV6_REACHABLE" -eq 1 ]; then
     V_IPV6="${IPV6_IP_OUT} (${IPV6_CC:-?})"
@@ -3099,14 +3162,12 @@ V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
   if [ -n "$FINDINGS_RAW" ]; then
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_FINDINGS"
-    OLD_IFS="$IFS"
-    IFS='
-'
-    for row in $FINDINGS_RAW; do
+    while IFS= read -r row; do
       [ -z "$row" ] && continue
       printf 'FINDING%s%s\n' "$US_SEP" "$row"
-    done
-    IFS="$OLD_IFS"
+    done <<EOF_FINDINGS_TXT
+$FINDINGS_RAW
+EOF_FINDINGS_TXT
   fi
   if [ "$TZ_MISMATCH" -eq 1 ] || [ "$HAS_WARN_OR_FAIL" -eq 1 ]; then
     printf 'SEP\n'
