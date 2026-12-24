@@ -157,17 +157,62 @@ function Invoke-ClaudeEnvCheck {
     }
     return $acc
   }
+  function Is-AsciiWord([char]$c) {
+    $n = [int]$c
+    return (($n -ge 48 -and $n -le 57) -or ($n -ge 65 -and $n -le 90) -or ($n -ge 97 -and $n -le 122))
+  }
   function Wrap-Emit([string]$text, [int]$maxW, [string]$prefix, [string]$contPrefix = '') {
     $t = $text.Trim()
     if (-not $t) { return }
     if ($contPrefix -eq '') { $contPrefix = $prefix }
+    $noStart = (_U '\u3002\uff0c\u3001\uff1b\uff1a\uff01\uff1f\uff09\u300b\u3011\u300d\u300f\u201d\u2019') + '.,;:!?)'
     $cur = ''; $cw = 0; $emitted = $false
     foreach ($ch in $t.ToCharArray()) {
+      if ($ch -eq "`n") {
+        Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur.TrimEnd(' '))
+        $emitted = $true; $cur = ''; $cw = 0
+        continue
+      }
       $w = Get-DispW ([string]$ch)
       if ($cw + $w -gt $maxW) {
-        Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur)
-        $emitted = $true
-        if ($ch -eq ' ') { $cur = ''; $cw = 0 } else { $cur = [string]$ch; $cw = $w }
+        $handled = $false
+        if ($ch -eq ' ') {
+          Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur.TrimEnd(' '))
+          $emitted = $true; $cur = ''; $cw = 0
+          $handled = $true
+        } elseif ((Is-AsciiWord $ch) -and $cur.Length -gt 0 -and (Is-AsciiWord $cur[$cur.Length - 1])) {
+          $idx = $cur.Length - 1
+          while ($idx -gt 0 -and (Is-AsciiWord $cur[$idx - 1])) { $idx-- }
+          $wordLen = $cur.Length - $idx
+          if ($idx -gt 0 -and $wordLen -le [int]($maxW * 0.45)) {
+            $head = $cur.Substring(0, $idx).TrimEnd(' ')
+            if ($head) {
+              Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $head)
+              $emitted = $true
+              $cur = $cur.Substring($idx) + $ch
+              $cw = Get-DispW $cur
+              $handled = $true
+            }
+          }
+        } elseif ($noStart.IndexOf($ch) -ge 0 -and $cur.Length -ge 2) {
+          $idx = $cur.Length
+          $moved = 0
+          while ($idx -gt 1 -and $moved -lt 4 -and $noStart.IndexOf($cur[$idx - 1]) -ge 0) { $idx--; $moved++ }
+          if ($idx -gt 1 -and $moved -lt 4 -and $cur[$idx - 1] -ne ' ') { $idx--; $moved++ }
+          $head = $cur.Substring(0, $idx).TrimEnd(' ')
+          if ($head) {
+            Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $head)
+            $emitted = $true
+            $cur = $cur.Substring($idx) + $ch
+            $cw = Get-DispW $cur
+            $handled = $true
+          }
+        }
+        if (-not $handled) {
+          Box-Line ($(if ($emitted) { $contPrefix } else { $prefix }) + $cur.TrimEnd(' '))
+          $emitted = $true
+          $cur = [string]$ch; $cw = $w
+        }
       } else {
         $cur += $ch; $cw += $w
       }
@@ -918,13 +963,24 @@ function Invoke-ClaudeEnvCheck {
       if ($activeEgress.regionStatus -eq 'unsupported') {
         Add-Finding 'egress_unsupported_region' 'fail' 45 $(if($isEn){'Egress country is unsupported by Anthropic'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0d\u5728 Anthropic \u652f\u6301\u5217\u8868\u5185')}) $(if($isEn){"Active egress is $($activeEgress.cc)."}else{(_U "\u5f53\u524d\u4e3b\u51fa\u53e3\u5730\u533a\u4e3a $($activeEgress.cc)\uff0c\u76f4\u63a5\u8bbf\u95ee\u4f1a\u89e6\u53d1\u98ce\u63a7\u3002")}) $(if($isEn){'Switch proxy to US/JP/SG/GB.'}else{(_U '\u8bf7\u5c06\u4ee3\u7406\u5207\u6362\u81f3 US / JP / SG / GB \u7b49\u53d7\u652f\u6301\u5730\u533a\u8282\u70b9\u3002')})
       }
+      $asnOwner = (@($activeEgress.asn, $activeEgress.org) | Where-Object { $_ }) -join ' '
       if ($activeEgress.asnType -eq 'datacenter') {
-        $relayMsg = if ($activeEgress.isRelayVps) { if($isEn){' (shared/relay VPS ASN, medium-high risk)'}else{(_U '\uff08\u5e38\u89c1\u4e2d\u8f6c/\u673a\u623f ASN\uff0c\u4e2d\u9ad8\u98ce\u9669\uff09')} } else { '' }
-        Add-Finding 'egress_datacenter_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a Datacenter / VPS ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5e38\u89c1\u673a\u623f / VPS ASN')}) "$($activeEgress.asn) $($activeEgress.org)$relayMsg" $null
+        $dcDetail = if ($activeEgress.isRelayVps) {
+          if ($isEn) { "Owner: $asnOwner (common relay VPS). Best kept as an upstream transit hop rather than your direct Claude exit." }
+          else { (_U "\u5f52\u5c5e $asnOwner\uff08\u5e38\u89c1\u4e2d\u8f6c\u673a\u623f ASN\uff09\u3002\u8fd9\u7c7b\u8282\u70b9\u66f4\u9002\u5408\u505a\u524d\u7f6e\u4e2d\u8f6c\u62c9\u6d41\uff0c\u4e0d\u5efa\u8bae\u76f4\u51fa\u767b\u5f55\u6216\u6ce8\u518c Claude\u3002") }
+        } else {
+          if ($isEn) { "Owner: $asnOwner. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs." }
+          else { (_U "\u5f52\u5c5e $asnOwner\u3002\u673a\u623f\u5171\u4eab IP \u6613\u88ab\u591a\u4eba\u5171\u7528\u89e6\u53d1\u9891\u7e41\u9a8c\u8bc1\u6216\u964d\u6743\uff0c\u5efa\u8bae\u4f18\u5148\u9009\u4f4f\u5b85\u5bbd\u5e26\u6216\u5e72\u51c0\u72ec\u4eab\u7ebf\u8def\u3002") }
+        }
+        Add-Finding 'egress_datacenter_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a Datacenter / VPS ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5e38\u89c1\u673a\u623f / VPS ASN')}) $dcDetail $null
       } elseif ($activeEgress.asnType -eq 'transit') {
-        Add-Finding 'egress_transit_asn' 'warn' 10 $(if($isEn){'Exit IP belongs to a backbone / transit ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u9aa8\u5e72\u8f6c\u63a5/\u6258\u7ba1\u5546 ASN')}) "$($activeEgress.asn) $($activeEgress.org)" $null
+        $trDetail = if ($isEn) { "Owner: $asnOwner. Backbone/transit carriers often back commercial proxies rather than native home broadband and face higher KYC rates." }
+          else { (_U "\u5f52\u5c5e $asnOwner\u3002\u867d\u7136\u540d\u79f0\u7c7b\u4f3c\u8fd0\u8425\u5546\uff0c\u4f46\u5b9e\u9645\u5e38\u4e3a\u673a\u623f\u4e0a\u6e38\u6216\u5ec9\u4ef7\u5e7f\u64ad\u4f4f\u5b85\u6bb5\uff0c\u5f39 KYC \u6982\u7387\u9ad8\u4e8e\u539f\u751f\u6d88\u8d39\u8005\u5bb6\u5bbd\u3002") }
+        Add-Finding 'egress_transit_asn' 'warn' 10 $(if($isEn){'Exit IP belongs to a backbone / transit ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u9aa8\u5e72\u8f6c\u63a5/\u6258\u7ba1\u5546 ASN')}) $trDetail $null
       } elseif ($activeEgress.asnType -eq 'vpn') {
-        Add-Finding 'egress_vpn_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a commercial VPN ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')}) "$($activeEgress.asn) $($activeEgress.org)" $null
+        $vpnDetail = if ($isEn) { "Owner: $asnOwner. Shared public VPN exits face higher abuse/risk scoring." }
+          else { (_U "\u5f52\u5c5e $asnOwner\u3002\u516c\u5171 VPN \u51fa\u53e3\u5e76\u53d1\u6df7\u6742\u5ea6\u9ad8\uff0c\u66f4\u5bb9\u6613\u9047\u5230\u98ce\u63a7\u6821\u9a8c\u3002") }
+        Add-Finding 'egress_vpn_asn' 'warn' 20 $(if($isEn){'Exit IP belongs to a commercial VPN ASN'}else{(_U '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')}) $vpnDetail $null
       } elseif ($activeEgress.asnType -eq 'unknown') {
         $ownerTxt = (@($activeEgress.asn, $activeEgress.org) | Where-Object { $_ }) -join ' '
         $uDetail = if ($ownerTxt) {
