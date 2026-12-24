@@ -11,11 +11,11 @@ export function parseCloudflareTrace(body) {
       fields[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
     }
   }
-  if (!fields.ip) return null;
+  if (!net.isIP(fields.ip || '') || !/^[a-z]{2}$/i.test(fields.loc || '')) return null;
   return {
     ip: fields.ip,
-    countryCode: fields.loc || null,
-    colo: fields.colo || null,
+    countryCode: fields.loc.toUpperCase(),
+    colo: /^[A-Z]{3}$/.test(fields.colo) ? fields.colo : null,
     warp: fields.warp || null,
     tls: fields.tls || null,
     country: null,
@@ -264,6 +264,7 @@ async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, d
   return {
     ok: true,
     provider: providerName,
+    evidence: providerName === 'claude.ai-trace' ? 'verified' : 'reference',
     timingMs,
     ...merged,
     regionStatus,
@@ -332,7 +333,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
       });
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const parsed = provider.parse(res.body);
-        if (parsed && parsed.ip) {
+        if (parsed && net.isIP(parsed.ip) && /^[A-Z]{2}$/i.test(parsed.countryCode)) {
           return await finalizeEgressResult(
             parsed,
             provider.name,
@@ -351,6 +352,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
   return {
     ok: false,
     provider: null,
+    evidence: 'unavailable',
     ip: null,
     countryCode: null,
     colo: null,
@@ -405,7 +407,7 @@ async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
     });
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const parsed = parseCloudflareTrace(res.body);
-      if (parsed && parsed.ip) {
+      if (parsed && net.isIP(parsed.ip) && /^[A-Z]{2}$/i.test(parsed.countryCode)) {
         return {
           ok: true,
           ip: parsed.ip,
@@ -423,8 +425,8 @@ async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
 }
 
 export function evaluateWebApiSplit(active, apiTrace) {
-  if (!active?.ok || !apiTrace?.ok) {
-    return { status: 'pass', code: 'unavailable' };
+  if (!active?.ok || active.provider !== 'claude.ai-trace' || !apiTrace?.ok) {
+    return { status: 'info', code: 'unavailable' };
   }
   if (active.countryCode && apiTrace.countryCode && active.countryCode !== apiTrace.countryCode) {
     return {
@@ -450,17 +452,17 @@ export function evaluateWebApiSplit(active, apiTrace) {
  * @param {{ proxyConfig: any, timeoutMs?: number, offline?: boolean }} input
  * @param {{ httpClient?: typeof requestUrl }} [deps]
  */
-export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline = false }, deps = {}) {
-  if (offline) {
+export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline = false, full = false }, deps = {}) {
+  if (offline || (!full && !proxyConfig?.env?.rawPrimary && !proxyConfig?.system?.rawUrl)) {
     return {
-      offline: true,
+      offline,
       direct: null,
       envProxy: null,
       systemProxy: null,
       active: null,
       apiTrace: null,
-      webApiSplit: { status: 'pass', code: 'offline' },
-      activeSource: 'offline',
+      webApiSplit: { status: 'info', code: offline ? 'offline' : 'unavailable' },
+      activeSource: offline ? 'offline' : 'unverified',
       activeProxyUrl: null,
       envProxyFailed: false,
       systemProxyFailed: false,
@@ -472,7 +474,7 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
   const sysRawUrl = proxyConfig?.system?.rawUrl || null;
   const hasExplicitProxy = Boolean(envRawUrl || sysRawUrl);
 
-  const directPromise = probeEgressIp(
+  const directPromise = !full ? null : probeEgressIp(
     {
       proxyUrl: null,
       family: 4,

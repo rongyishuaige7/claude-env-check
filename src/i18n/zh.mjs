@@ -2,6 +2,7 @@ export const zh = {
   title: 'Claude 环境与网络健康体检',
   subtitle: '仅本地只读检测 · 不读写凭证与历史记录',
   scoreLabel: '健康评分',
+  coverage: { offline: '仅本地检查', incomplete: '检测不完整', skipped: '未检测', proxy: '仅显式代理，已跳过直连、IPv6和本地DNS' },
   grades: {
     low_risk: '低风险（环境健康）',
     medium_risk: '中风险（建议排查）',
@@ -56,7 +57,7 @@ export const zh = {
   antiMythSummary:
     '本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。',
   footer:
-    '只读·默认遮罩IP · --en | --watch 断网测试 | --cleanup-check 残留',
+    '只读·默认遮罩IP · --en | --watch 出口监测 | --cleanup-check 残留',
   findings: {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',
@@ -159,15 +160,8 @@ export const zh = {
           : '当前直连与系统代理同出口（可能开启了 TUN 模式）或离线未核对。若日后关闭 TUN，Claude Code 将直接裸连。',
       fix: '建议同时在 shell 配置 HTTPS_PROXY / ALL_PROXY，或确保 TUN 始终开启。',
     },
-    proxy_env_unreachable: {
-      title: '终端代理端口不可达（系统代理正常）',
-      detail: (m) =>
-        `终端环境变量指向 ${m.envProxy || '无效代理'} 但探测失败，而系统代理 (${m.sysProxy || '已开启'}) 正常；Claude Code 在当前终端将无法联网。`,
-      fix: (_m, platform) =>
-        platform === 'win32'
-          ? '检查并修正 $env:HTTPS_PROXY / $env:ALL_PROXY，使其指向当前活跃代理端口。'
-          : '检查并修正 ~/.zshrc 中的 HTTPS_PROXY / ALL_PROXY，使其与系统代理端口一致。',
-    },
+    proxy_env_unreachable: { title: '终端代理探测失败', detail: '请检查终端代理地址和连接状态。' },
+    proxy_system_unreachable: { title: '系统代理探测失败', detail: '请检查系统代理地址和连接状态。' },
     proxy_system_env_mismatch: {
       title: '系统代理与终端代理出口地区不一致',
       detail: (m) => `系统代理出口为 ${m.sysCountry || '?'}，终端环境变量出口为 ${m.envCountry || '?'}，网页与 Claude Code 同号双地登录易触发风控。`,
@@ -306,14 +300,16 @@ export const zh = {
     },
   },
   watch: {
-    banner: '实时断网保护 (Kill Switch) 与出口漂移监测 · 按 Ctrl+C 结束',
+    banner: '实时连接与出口监测 · 按 Ctrl+C 结束',
     proxyHint: (src) => `当前监控模式: ${src}`,
     ok: '出口稳定',
     drift: '出口漂移',
-    leak: '裸连泄露！断网保护未生效',
-    blocked: '断网保护生效（请求已阻断，未回落直连）',
-    error: '请求超时/不可达（无基线）',
-    summary: (s) => `监测结束 · 共 ${s.ticks} 次 | 漂移 ${s.drifts} | 裸连泄露 ${s.leaks} | 断网阻断 ${s.blocked}`,
+    leak: '出口位于不支持的地区',
+    proxy_down: '无可用代理',
+    timeout: '请求超时',
+    http_error: '站点响应异常',
+    unknown: '无法确认出口',
+    summary: (s) => `监测结束 · 共 ${s.ticks} 次 | 漂移 ${s.drifts} | 不支持地区 ${s.leaks} | 异常 ${s.errors}`,
   },
   cleanup: {
     title: 'Claude 换号前本地残留只读审计',

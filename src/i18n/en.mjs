@@ -2,6 +2,7 @@ export const en = {
   title: 'Claude Environment & Network Check',
   subtitle: 'Read-only local check · Zero credentials or history accessed',
   scoreLabel: 'Health Score',
+  coverage: { offline: 'Local checks only', incomplete: 'Incomplete checks', skipped: 'Not tested', proxy: 'Proxy only. Direct, IPv6 and local DNS skipped.' },
   grades: {
     low_risk: 'Low Risk (Clean)',
     medium_risk: 'Medium Risk (Review)',
@@ -157,15 +158,8 @@ export const en = {
           : 'Direct IP currently matches system proxy (likely masked by TUN mode). Disabling TUN would expose Claude Code.',
       fix: 'Also export HTTPS_PROXY / ALL_PROXY in your shell profile as a safeguard.',
     },
-    proxy_env_unreachable: {
-      title: 'Terminal proxy port unreachable (OS proxy works)',
-      detail: (m) =>
-        `Shell proxy (${m.envProxy || 'configured'}) failed while OS system proxy (${m.sysProxy || 'ON'}) is working; Claude Code in this shell will fail to connect.`,
-      fix: (_m, platform) =>
-        platform === 'win32'
-          ? 'Update $env:HTTPS_PROXY / $env:ALL_PROXY to match your running proxy port.'
-          : 'Update HTTPS_PROXY / ALL_PROXY in your shell profile to match your active proxy port.',
-    },
+    proxy_env_unreachable: { title: 'Terminal proxy probe failed', detail: 'Check the terminal proxy address and connectivity.' },
+    proxy_system_unreachable: { title: 'System proxy probe failed', detail: 'Check the system proxy address and connectivity.' },
     proxy_system_env_mismatch: {
       title: 'System proxy and terminal proxy exit in different countries',
       detail: (m) => `System proxy exits in ${m.sysCountry || '?'}, terminal env exits in ${m.envCountry || '?'}.`,
@@ -304,14 +298,16 @@ export const en = {
     },
   },
   watch: {
-    banner: 'Live Kill Switch & Egress Drift Monitor · Ctrl+C to stop',
+    banner: 'Live Connectivity & Egress Monitor · Ctrl+C to stop',
     proxyHint: (src) => `Probe mode: ${src}`,
     ok: 'Exit stable',
     drift: 'Egress drifted',
-    leak: 'DIRECT LEAK! Kill Switch failed',
-    blocked: 'Kill Switch OK (blocked, no direct fallback)',
-    error: 'Timeout / unreachable (no baseline)',
-    summary: (s) => `Stopped · ${s.ticks} ticks | drifts ${s.drifts} | leaks ${s.leaks} | blocked ${s.blocked}`,
+    leak: 'Unsupported exit region',
+    proxy_down: 'Proxy unavailable',
+    timeout: 'Request timed out',
+    http_error: 'HTTP error',
+    unknown: 'Unverified exit',
+    summary: (s) => `Stopped · ${s.ticks} ticks | drifts ${s.drifts} | leaks ${s.leaks} | errors ${s.errors}`,
   },
   cleanup: {
     title: 'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)',

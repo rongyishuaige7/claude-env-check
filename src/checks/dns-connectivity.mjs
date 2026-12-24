@@ -257,16 +257,26 @@ export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {},
   };
 }
 
-async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
+async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
   const dnsLookup = deps.dnsLookup || dns.lookup;
   const httpClient = deps.httpClient || requestUrl;
 
   let records = [];
   let dnsError = null;
-  try {
-    records = await dnsLookup(host, { all: true });
-  } catch (err) {
-    dnsError = err.message;
+  let timer;
+  if (full) {
+    try {
+      records = await Promise.race([
+        dnsLookup(host, { all: true }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+        }),
+      ]);
+    } catch (err) {
+      dnsError = err.message === 'timeout' ? 'timeout' : 'lookup_failed';
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const resolvedIps = (records || []).map((r) => ({
@@ -306,7 +316,9 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
     tlsAuthorized = res.tlsAuthorized;
 
     // 451 Unavailable For Legal Reasons indicates geo/network block; normal 2xx/3xx/401/403/404 from TLS-verified endpoint is reachable
-    if (statusCode === 451) {
+    if (statusCode >= 500 || statusCode === 429) {
+      httpError = 'HTTP ' + statusCode;
+    } else if (statusCode === 451) {
       reachable = false;
       httpError = 'HTTP 451 Unavailable For Legal Reasons';
     } else if (statusCode > 0 && tlsAuthorized !== false) {
@@ -338,6 +350,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
 
   return {
     host,
+    dnsChecked: full,
     dnsError,
     resolvedIps,
     hasFakeIp,
@@ -359,14 +372,14 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
  * @param {{ dnsLookup?: Function, dnsResolveTxt?: Function, httpClient?: typeof requestUrl, execFile?: Function, readFile?: Function, platform?: string }} [deps]
  */
 export async function runDnsConnectivityCheck(
-  { proxyUrl = null, activeEgressCountry = null, timeoutMs = 5000, offline = false },
+  { proxyUrl = null, activeEgressCountry = null, timeoutMs = 5000, offline = false, full = false },
   deps = {}
 ) {
   const systemDns = await detectSystemDnsServers(deps);
 
-  if (offline) {
+  if (offline || (!full && !proxyUrl)) {
     return {
-      offline: true,
+      offline,
       endpoints: [],
       status: systemDns.hasDomesticCn ? 'warn' : 'info',
       hasFakeIp: false,
@@ -374,13 +387,13 @@ export async function runDnsConnectivityCheck(
       maxRttMs: null,
       systemDns,
       dnsEgress: null,
-      leakStatus: systemDns.hasDomesticCn ? 'domestic_resolver' : 'clean',
+      leakStatus: systemDns.hasDomesticCn ? 'domestic_resolver' : 'unverified',
     };
   }
 
   const [endpoints, dnsEgress] = await Promise.all([
-    Promise.all(TARGET_HOSTS.map((host) => probeEndpoint({ host, proxyUrl, timeoutMs }, deps))),
-    probeDnsEgress({ proxyUrl, timeoutMs }, deps),
+    Promise.all(TARGET_HOSTS.map((host) => probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps))),
+    full ? probeDnsEgress({ proxyUrl, timeoutMs }, deps) : null,
   ]);
 
   const hasHijack = endpoints.some((e) => e.hasHijack);
@@ -392,12 +405,11 @@ export async function runDnsConnectivityCheck(
   const maxRttMs = rtts.length > 0 ? Math.max(...rtts) : null;
 
   const hasDomesticOsDns = Boolean(systemDns.hasDomesticCn);
-  let leakStatus = 'clean';
+  let leakStatus = dnsEgress?.countryCode ? 'clean' : 'unverified';
 
-  if (!hasFakeIp && dnsEgress?.regionStatus === 'unsupported') {
+  if (dnsEgress?.regionStatus === 'unsupported') {
     leakStatus = 'leak_unsupported';
   } else if (
-    !hasFakeIp &&
     activeEgressCountry &&
     dnsEgress?.countryCode &&
     dnsEgress.countryCode !== activeEgressCountry &&

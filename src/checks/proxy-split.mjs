@@ -600,13 +600,13 @@ export async function detectProxyConfig(deps = {}) {
 
 /**
  * Evaluate proxy split risk by comparing system proxy, terminal env proxy, TUN state, and egress probe outcomes.
- * @param {{ proxyConfig: any, egress: any, dnsHasFakeIp?: boolean }} input
+ * @param {{ proxyConfig: any, egress: any }} input
  */
-export function evaluateProxySplit({ proxyConfig, egress, dnsHasFakeIp = false }) {
+export function evaluateProxySplit({ proxyConfig, egress }) {
   const sysOn = Boolean(proxyConfig?.system?.enabled);
   const envOn = Boolean(proxyConfig?.env?.enabled);
   const noProxyBypass = Boolean(proxyConfig?.noProxyRisk?.bypassed);
-  const tunActive = Boolean(proxyConfig?.tun?.active || dnsHasFakeIp);
+  const tunActive = Boolean(proxyConfig?.tun?.active);
   const loopbackMissing = Boolean(proxyConfig?.loopbackRisk?.missing);
   const loopbackSources = proxyConfig?.loopbackRisk?.sources || [];
   const loopbackMissingItems = proxyConfig?.loopbackRisk?.missingItems || [];
@@ -638,7 +638,16 @@ export function evaluateProxySplit({ proxyConfig, egress, dnsHasFakeIp = false }
     };
   }
 
-  // Classic trap: browser/Desktop uses system proxy, but terminal has no proxy env vars
+  if (egress?.systemProxyFailed || egress?.envProxyFailed) {
+    const code = egress.systemProxyFailed
+      ? (egress.envProxyFailed ? 'both_proxies_unreachable' : 'system_proxy_unreachable')
+      : 'env_proxy_unreachable';
+    return { status: 'fail', code, sysOn, envOn, ...extra };
+  }
+  if (proxyConfig?.system?.pacEnabled || egress?.offline || egress?.activeSource === 'unverified') {
+    return { status: 'info', code: 'unverified', sysOn, envOn, ...extra };
+  }
+
   if (sysOn && !envOn) {
     const directCountry = direct?.countryCode || null;
     const sysCountry = sysProbe?.countryCode || null;
@@ -684,17 +693,6 @@ export function evaluateProxySplit({ proxyConfig, egress, dnsHasFakeIp = false }
 
   // Both set: catch broken/dead terminal proxy even when system proxy succeeds, or region divergence
   if (sysOn && envOn) {
-    if (egress?.envProxyFailed && sysProbe?.ok) {
-      return {
-        status: 'warn',
-        code: 'env_proxy_unreachable',
-        sysOn,
-        envOn,
-        envProxy: proxyConfig?.env?.primary || null,
-        sysProxy: proxyConfig?.system?.url || null,
-        ...extra,
-      };
-    }
     const envCountry = envProbe?.countryCode || null;
     const sysCountry = sysProbe?.countryCode || null;
     if (envCountry && sysCountry && envCountry !== sysCountry) {

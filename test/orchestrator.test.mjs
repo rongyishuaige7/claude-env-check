@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runEnvCheck } from '../src/index.mjs';
 
-test('full offline mocked pipeline: masks IP by default and correlates TUN Fake-IP', async () => {
+test('full mocked pipeline: masks IP by default and separates Fake-IP from route evidence', async () => {
   const report = await runEnvCheck(
-    { timeoutMs: 1000 },
+    { full: true, timeoutMs: 1000 },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -48,14 +48,14 @@ test('full offline mocked pipeline: masks IP by default and correlates TUN Fake-
   assert.equal(report.score, 100);
   assert.equal(report.grade, 'low_risk');
   assert.equal(report.masked, true);
-  assert.equal(report.checks.egress.activeSource, 'tun_proxy');
+  assert.equal(report.checks.egress.activeSource, 'direct');
   assert.equal(report.checks.egress.active.ip, '73.15.*.*');
   assert.ok(!JSON.stringify(report).includes('73.15.44.88'));
 });
 
-test('full offline mocked pipeline: --show-ip (maskIp: false) returns full IP', async () => {
+test('full mocked pipeline: --show-ip (maskIp: false) returns full IP', async () => {
   const report = await runEnvCheck(
-    { maskIp: false, timeoutMs: 1000 },
+    { full: true, maskIp: false, timeoutMs: 1000 },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -98,9 +98,9 @@ test('full offline mocked pipeline: --show-ip (maskIp: false) returns full IP', 
   assert.ok(!JSON.stringify(report).includes('secretpass'));
 });
 
-test('full offline mocked pipeline: claude.ai trace + ipwho.is enrichment + api.anthropic.com split', async () => {
+test('full mocked pipeline: claude.ai trace + ipwho.is enrichment + api.anthropic.com split', async () => {
   const report = await runEnvCheck(
-    { timeoutMs: 1000 },
+    { full: true, timeoutMs: 1000 },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -148,18 +148,18 @@ test('full offline mocked pipeline: claude.ai trace + ipwho.is enrichment + api.
     }
   );
 
-  assert.equal(report.checks.egress.activeSource, 'tun_proxy');
+  assert.equal(report.checks.egress.activeSource, 'direct');
   assert.equal(report.checks.egress.active.provider, 'claude.ai-trace');
   assert.equal(report.checks.egress.active.colo, 'EWR');
   assert.equal(report.checks.egress.active.ip, '170.100.*.*');
   assert.equal(report.checks.egress.webApiSplit.code, 'region_split');
-  assert.equal(report.score, 75);
+  assert.equal(report.score, 30);
   assert.ok(report.findings.some((f) => f.id === 'anthropic_web_api_region_split'));
 });
 
-test('full offline mocked pipeline: proxy split + IPv6 leak triggers high_risk', async () => {
+test('full mocked pipeline: proxy split + IPv6 leak triggers high_risk', async () => {
   const report = await runEnvCheck(
-    { timeoutMs: 1000 },
+    { full: true, timeoutMs: 1000 },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -248,9 +248,9 @@ test('offline mode skips external network calls cleanly', async () => {
   assert.equal(report.score, 100);
 });
 
-test('full offline mocked pipeline: detects route TUN interface and masks DNS leak resolver IP', async () => {
+test('full mocked pipeline: detects route TUN interface and masks DNS leak resolver IP', async () => {
   const report = await runEnvCheck(
-    { maskIp: true },
+    { full: true, maskIp: true },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -304,7 +304,7 @@ test('full offline mocked pipeline: detects route TUN interface and masks DNS le
   assert.ok(!JSON.stringify(report).includes('112.25.12.139'));
 });
 
-test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk fallback and caps unresolved unknown at 95', async () => {
+test('full mocked pipeline: upgrades unknown ASN via real-time IP risk fallback and caps unresolved unknown at 95', async () => {
   const mkDeps = (riskHandler) => ({
     platform: 'linux',
     homeDir: '/nonexistent',
@@ -345,7 +345,7 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
   });
 
   const dcReport = await runEnvCheck(
-    { maskIp: true },
+    { full: true, maskIp: true },
     mkDeps((url) => {
       if (url.includes('api.ipquery.io')) {
         return {
@@ -362,7 +362,7 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
   assert.equal(dcReport.score, 80);
 
   const fallbackReport = await runEnvCheck(
-    { maskIp: true },
+    { full: true, maskIp: true },
     mkDeps((url) => {
       if (url.includes('api.ipquery.io')) {
         return {
@@ -382,7 +382,7 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
   assert.equal(fallbackReport.score, 80);
 
   const unknownReport = await runEnvCheck(
-    { maskIp: true },
+    { full: true, maskIp: true },
     mkDeps(() => ({ statusCode: 500, body: '' }))
   );
   assert.equal(unknownReport.checks.egress.active.asnProfile.type, 'unknown');
@@ -390,10 +390,10 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
   assert.equal(unknownReport.score, 95);
 });
 
-test('full offline mocked pipeline: detects dead terminal env proxy even when OS system proxy works, with zero plaintext HTTP calls', async () => {
+test('full mocked pipeline: detects dead terminal env proxy even when OS system proxy works, with zero plaintext HTTP calls', async () => {
   const seenUrls = [];
   const report = await runEnvCheck(
-    { timeoutMs: 1000 },
+    { full: true, timeoutMs: 1000 },
     {
       platform: 'darwin',
       homeDir: '/nonexistent',
@@ -447,5 +447,5 @@ test('full offline mocked pipeline: detects dead terminal env proxy even when OS
   assert.ok(seenUrls.every((u) => u.startsWith('https://')), `Unexpected plaintext HTTP probe: ${seenUrls.join(', ')}`);
   assert.equal(report.checks.proxy.code, 'env_proxy_unreachable');
   assert.ok(report.findings.some((f) => f.id === 'proxy_env_unreachable' && f.deduction === 15));
-  assert.equal(report.score, 85);
+  assert.equal(report.score, 80);
 });

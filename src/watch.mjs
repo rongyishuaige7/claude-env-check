@@ -5,23 +5,10 @@ import { maskIp as maskIpAddr } from './net/redact.mjs';
 import { createStyler } from './render/ansi.mjs';
 import { getMessages } from './i18n/index.mjs';
 
-function parseTraceBody(body) {
-  const fields = {};
-  for (const line of String(body || '').split(/\r?\n/)) {
-    const idx = line.indexOf('=');
-    if (idx > 0) {
-      fields[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
-    }
-  }
-  return fields;
-}
+import { parseCloudflareTrace } from './checks/egress-ip.mjs';
 
-/**
- * Execute a single live probe tick against `https://claude.ai/cdn-cgi/trace`.
- * Classifies outcome against an optional baseline `{ ip, countryCode }`.
- */
 export async function probeWatchTick(
-  { proxyUrl = null, timeoutMs = 4000, maskIp = true, baseline = null } = {},
+  { full = false, proxyUrl = null, timeoutMs = 4000, maskIp = true, baseline = null } = {},
   deps = {}
 ) {
   const httpClient = deps.httpClient || requestUrl;
@@ -33,7 +20,12 @@ export async function probeWatchTick(
     ? `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
     : timestamp.slice(11, 19);
 
+  let failure = 'unknown';
   try {
+    if (!proxyUrl && !full) {
+      failure = 'proxy_down';
+      throw new Error('No explicit proxy');
+    }
     const res = await httpClient('https://claude.ai/cdn-cgi/trace', {
       method: 'GET',
       proxyUrl,
@@ -41,17 +33,13 @@ export async function probeWatchTick(
       timeoutMs,
     });
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw new Error(`HTTP ${res.statusCode}`);
+      failure = 'http_error';
+      throw new Error('HTTP ' + res.statusCode);
     }
-    const fields = parseTraceBody(res.body);
-    if (!fields.ip) {
-      throw new Error('Missing ip in trace response');
-    }
-
-    const rawIp = fields.ip;
-    const countryCode = fields.loc ? fields.loc.toUpperCase() : null;
-    const colo = fields.colo || null;
-    const regionStatus = classifyRegion(countryCode);
+    const trace = parseCloudflareTrace(res.body);
+    const regionStatus = classifyRegion(trace?.countryCode);
+    if (regionStatus === 'unknown') throw new Error('Invalid trace');
+    const { ip: rawIp, countryCode, colo } = trace;
     const displayIp = maskIp ? maskIpAddr(rawIp) : rawIp;
 
     let state = 'ok';
@@ -78,18 +66,21 @@ export async function probeWatchTick(
       timingMs: res.timingMs ?? null,
     };
   } catch (err) {
+    const message = [err?.code, err?.message].join(' ');
+    if (/timeout|timedout/i.test(message)) failure = 'timeout';
+    else if (proxyUrl && /ECONNREFUSED|proxy CONNECT failed|SOCKS5.*failed/i.test(message)) failure = 'proxy_down';
     return {
       timestamp,
       clock,
       reachable: false,
-      state: baseline ? 'blocked' : 'error',
+      state: failure,
       rawIp: null,
       ip: null,
       countryCode: null,
       colo: null,
       regionStatus: 'unknown',
       timingMs: null,
-      error: err?.message || String(err),
+      error: failure === 'http_error' && /^HTTP \d{3}$/.test(err.message) ? err.message : failure,
     };
   }
 }
@@ -108,10 +99,8 @@ function formatWatchLine(tick, { lang, styler }) {
   if (tick.state === 'leak') {
     return `${styler.dim(tick.clock)}  ${styler.red('✖ LEAK   ')}  ${tick.ip} (${loc})  ${styler.red(t.leak)}`;
   }
-  if (tick.state === 'blocked') {
-    return `${styler.dim(tick.clock)}  ${styler.cyan('■ BLOCKED')}  ---  ${styler.cyan(t.blocked)}`;
-  }
-  return `${styler.dim(tick.clock)}  ${styler.yellow('▲ ERROR  ')}  ---  ${styler.dim(`${t.error} (${tick.error || 'err'})`)}`;
+  const detail = tick.state === 'http_error' ? ' ' + tick.error : '';
+  return [styler.dim(tick.clock), styler.yellow(tick.state.toUpperCase()), t[tick.state] + detail].join('  ');
 }
 
 /**
@@ -120,6 +109,7 @@ function formatWatchLine(tick, { lang, styler }) {
  */
 export async function runWatchMode(options = {}, deps = {}) {
   const {
+    full = false,
     intervalSec = 3,
     count = 0,
     timeoutMs = 4000,
@@ -129,6 +119,7 @@ export async function runWatchMode(options = {}, deps = {}) {
     json = false,
   } = options;
 
+  if (options.offline) throw new Error('--watch conflicts with --offline');
   const log = deps.log || ((line) => console.log(line));
   const styler = createStyler(!noColor);
   const t = getMessages(lang).watch;
@@ -138,9 +129,9 @@ export async function runWatchMode(options = {}, deps = {}) {
   let activeProxyUrl = envPinnedProxy || initialProxyConfig.system?.rawUrl || null;
   const modeLabel = initialProxyConfig.env?.enabled
     ? 'ENV Proxy'
-    : initialProxyConfig.system?.enabled
+    : activeProxyUrl
       ? 'System Proxy'
-      : initialProxyConfig.tun?.active
+      : !full ? t.proxy_down : initialProxyConfig.tun?.active
         ? `TUN (${initialProxyConfig.tun.iface})`
         : 'Direct / TUN';
 
@@ -180,7 +171,7 @@ export async function runWatchMode(options = {}, deps = {}) {
   }
 
   let baseline = null;
-  const stats = { ticks: 0, ok: 0, drifts: 0, leaks: 0, blocked: 0, errors: 0 };
+  const stats = { ticks: 0, ok: 0, drifts: 0, leaks: 0, errors: 0, proxy_down: 0, timeout: 0, http_error: 0, unknown: 0 };
   const MAX_CONTINUOUS_EVENTS = 500;
   const events = [];
 
@@ -197,7 +188,7 @@ export async function runWatchMode(options = {}, deps = {}) {
       }
 
       const tick = await probeWatchTick(
-        { proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
+        { full, proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
         deps
       );
 
@@ -209,8 +200,10 @@ export async function runWatchMode(options = {}, deps = {}) {
       if (tick.state === 'ok') stats.ok += 1;
       else if (tick.state === 'drift') stats.drifts += 1;
       else if (tick.state === 'leak') stats.leaks += 1;
-      else if (tick.state === 'blocked') stats.blocked += 1;
-      else stats.errors += 1;
+      else {
+        stats.errors += 1;
+        stats[tick.state] += 1;
+      }
 
       const publicTick = {
         timestamp: tick.timestamp,

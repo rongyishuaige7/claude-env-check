@@ -288,7 +288,7 @@ export async function runEnvConsistencyCheck(
 
   const tlsVerificationDisabled = Boolean(claudeCode.tlsVerificationDisabled);
   let localGatewayReachable = null;
-  if (baseUrlKind === 'local_gateway' && (!offline || typeof deps.probeLocalTcpPort === 'function')) {
+  if (baseUrlKind === 'local_gateway' && !offline) {
     localGatewayReachable = await probeTcp(activeBaseUrl);
   }
 

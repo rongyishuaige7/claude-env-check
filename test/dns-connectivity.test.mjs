@@ -19,7 +19,7 @@ test('recognizes Clash Fake-IP 198.18.0.0/15 separately from DNS hijack', () => 
 
 test('passes with Clash Fake-IP and reachable TLS endpoints (even on HTTP 403 challenge)', async () => {
   const res = await runDnsConnectivityCheck(
-    { proxyUrl: null, timeoutMs: 1000 },
+    { full: true, proxyUrl: null, timeoutMs: 1000 },
     {
       skipSystemDns: true,
       skipDnsEgress: true,
@@ -39,7 +39,7 @@ test('passes with Clash Fake-IP and reachable TLS endpoints (even on HTTP 403 ch
 
 test('fails on loopback DNS hijack', async () => {
   const res = await runDnsConnectivityCheck(
-    { proxyUrl: null, timeoutMs: 1000 },
+    { full: true, proxyUrl: null, timeoutMs: 1000 },
     {
       skipSystemDns: true,
       skipDnsEgress: true,
@@ -55,7 +55,7 @@ test('fails on loopback DNS hijack', async () => {
 
 test('passes at 1400ms and warns only when RTT exceeds 2000ms', async () => {
   const normal = await runDnsConnectivityCheck(
-    { proxyUrl: null, timeoutMs: 3000 },
+    { full: true, proxyUrl: null, timeoutMs: 3000 },
     {
       skipSystemDns: true,
       skipDnsEgress: true,
@@ -71,7 +71,7 @@ test('passes at 1400ms and warns only when RTT exceeds 2000ms', async () => {
   assert.equal(normal.status, 'pass');
 
   const slow = await runDnsConnectivityCheck(
-    { proxyUrl: null, timeoutMs: 3000 },
+    { full: true, proxyUrl: null, timeoutMs: 3000 },
     {
       skipSystemDns: true,
       skipDnsEgress: true,
@@ -109,7 +109,7 @@ resolver #2
 
 test('detects real DNS leak without Fake-IP vs harmless Fake-IP underlying domestic DNS', async () => {
   const leakRes = await runDnsConnectivityCheck(
-    { proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
+    { full: true, proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
     {
       platform: 'darwin',
       execFile: async () => ({ stdout: 'nameserver[0] : 114.114.114.114\n' }),
@@ -127,7 +127,7 @@ test('detects real DNS leak without Fake-IP vs harmless Fake-IP underlying domes
   assert.equal(leakRes.status, 'fail');
 
   const safeFakeIp = await runDnsConnectivityCheck(
-    { proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
+    { full: true, proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
     {
       platform: 'darwin',
       execFile: async () => ({ stdout: 'nameserver[0] : 114.114.114.114\n' }),
@@ -141,8 +141,8 @@ test('detects real DNS leak without Fake-IP vs harmless Fake-IP underlying domes
       },
     }
   );
-  assert.equal(safeFakeIp.leakStatus, 'fakeip_domestic_underlying');
-  assert.equal(safeFakeIp.status, 'pass');
+  assert.equal(safeFakeIp.leakStatus, 'leak_unsupported');
+  assert.equal(safeFakeIp.status, 'fail');
 });
 
 test('ignores macOS scoped DNS when global DNS exists and avoids false dns_hijack when explicit proxy succeeds', async () => {
@@ -158,7 +158,7 @@ resolver #1
 
   // Pure HTTP proxy resolves DNS remotely; poisoned local ISP DNS must NOT trigger -25 dns_hijack if HTTPS via proxy works
   const proxied = await runDnsConnectivityCheck(
-    { proxyUrl: 'http://127.0.0.1:7890', timeoutMs: 1000 },
+    { full: true, proxyUrl: 'http://127.0.0.1:7890', timeoutMs: 1000 },
     {
       skipSystemDns: true,
       skipDnsEgress: true,

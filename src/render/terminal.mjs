@@ -85,8 +85,13 @@ export function renderTerminalReport(report, options = {}) {
   const scoreStr = gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
   const barStr = buildProgressBar(report.score, s, report.grade);
   const verdictStr = gColor(s.bold(t.grades[report.grade] || report.grade));
-  pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
+  if (report.coverage?.complete === false) {
+    const label = report.offline ? t.coverage.offline : t.coverage.incomplete;
+    pushLine(s.yellow(label + ' · ' + report.score + ' / 100'));
+    if (!report.offline) pushLine(truncateToWidth(report.coverage.missing.join(', '), INNER_WIDTH));
+  } else pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
 
+  if (report.mode === 'proxy') pushLine(s.dim(t.coverage.proxy));
   // Metadata summary lines
   const egress = report.checks.egress;
   const proxy = report.checks.proxy;
@@ -100,7 +105,7 @@ export function renderTerminalReport(report, options = {}) {
       const locTag = active.colo ? `${active.countryCode || '?'}·${active.colo}` : (active.countryCode || '?');
       activeDesc = `${active.ip} (${locTag}) · ${asnType} · ${srcLabel}`;
     } else {
-      activeDesc = t.egressSources[egress.activeSource] || 'Probe failed';
+      activeDesc = egress.activeSource === 'unverified' ? t.coverage.skipped : t.labels.lookupFailed;
     }
   }
   pushLine(
@@ -130,7 +135,7 @@ export function renderTerminalReport(report, options = {}) {
       const asnPart = active.asn ? `${active.asn} ` : '';
       egressVal = `${active.countryCode || '?'} · ${asnPart}${t.asnTypes[active.asnProfile?.type || 'unknown']}`;
     } else {
-      egressVal = t.labels.lookupFailed;
+      egressVal = egress.activeSource === 'unverified' ? t.coverage.skipped : t.labels.lookupFailed;
     }
   }
   pushLine(formatRow({ status: egress.status, label: t.labels.egress, value: egressVal, s, t }));
@@ -139,7 +144,8 @@ export function renderTerminalReport(report, options = {}) {
   const ipv6 = report.checks.ipv6;
   let ipv6Val = t.labels.offlineTag;
   if (!report.offline) {
-    if (ipv6.reachable) {
+    if (ipv6.skipped) ipv6Val = t.coverage.skipped;
+    else if (ipv6.reachable) {
       ipv6Val = `${ipv6.ip} (${ipv6.countryCode || '?'})`;
     } else if (ipv6.code === 'ipv6_local_enabled') {
       ipv6Val = t.labels.ipv6LocalOn;
@@ -164,7 +170,8 @@ export function renderTerminalReport(report, options = {}) {
     egress.activeSource === 'tun_proxy' || proxy.tunActive ? t.labels.tunActive : `${t.labels.proxyMode} OK`;
 
   let proxyWarnTitle = null;
-  if (webApiSplit?.code === 'region_split') {
+  if (egress.systemProxyFailed) proxyWarnTitle = t.findings.proxy_system_unreachable.title;
+  else if (webApiSplit?.code === 'region_split') {
     proxyWarnTitle = t.findings.anthropic_web_api_region_split.title;
   } else if (webApiSplit?.code === 'ip_split') {
     proxyWarnTitle = t.findings.anthropic_web_api_ip_split.title;
@@ -191,7 +198,8 @@ export function renderTerminalReport(report, options = {}) {
     proxyWarnTitle = t.findings.tun_not_active.title;
   }
 
-  const proxySummary = effectiveProxyStatus === 'pass' ? proxyOkText : proxyWarnTitle;
+  const proxySummary = effectiveProxyStatus === 'pass'
+    ? (proxy.code === 'unverified' ? t.coverage.skipped : proxyOkText) : proxyWarnTitle;
   pushLine(formatRow({ status: effectiveProxyStatus, label: t.labels.proxy, value: proxySummary, s, t }));
 
   // 4. DNS & Connectivity
@@ -204,7 +212,7 @@ export function renderTerminalReport(report, options = {}) {
       if (!ep.reachable) return `${shortHost}:err`;
       return `${shortHost}:${ep.timingMs ?? '?'}ms`;
     });
-    dnsVal = epTexts.join(' · ');
+    dnsVal = epTexts.join(' · ') || t.coverage.skipped;
     if (dns.hasFakeIp) dnsVal += ' (Fake-IP)';
     if (dns.leakStatus === 'leak_unsupported') dnsVal += ` ${t.labels.dnsLeakTag}`;
   }

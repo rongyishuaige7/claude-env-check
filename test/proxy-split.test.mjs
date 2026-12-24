@@ -223,6 +223,6 @@ test('handles macOS netstat Expire column, 198.18/15 CIDR, ExcludeSimpleHostname
       systemProxy: { ok: true, countryCode: 'US' },
     },
   });
-  assert.equal(deadEnv.status, 'warn');
+  assert.equal(deadEnv.status, 'fail');
   assert.equal(deadEnv.code, 'env_proxy_unreachable');
 });

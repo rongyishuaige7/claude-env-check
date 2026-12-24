@@ -8,10 +8,10 @@ function toLocalClock(iso) {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
-test('probeWatchTick classifies ok, leak, drift, and Kill Switch blocked states with IP masking', async () => {
+test('probeWatchTick classifies ok, leak, drift, and proxy unavailable states with IP masking', async () => {
   const fixedIso = '2026-12-17T08:00:00.000Z';
   const okTick = await probeWatchTick(
-    { maskIp: true },
+    { proxyUrl: 'http://proxy.invalid', maskIp: true },
     {
       now: () => new Date(fixedIso),
       httpClient: async () => ({
@@ -28,7 +28,7 @@ test('probeWatchTick classifies ok, leak, drift, and Kill Switch blocked states 
   const baseline = { rawIp: okTick.rawIp, countryCode: okTick.countryCode };
 
   const driftTick = await probeWatchTick(
-    { maskIp: true, baseline },
+    { proxyUrl: 'http://proxy.invalid', maskIp: true, baseline },
     {
       httpClient: async () => ({
         statusCode: 200,
@@ -41,7 +41,7 @@ test('probeWatchTick classifies ok, leak, drift, and Kill Switch blocked states 
   assert.equal(driftTick.ip, '45.76.*.*');
 
   const leakTick = await probeWatchTick(
-    { maskIp: true, baseline },
+    { proxyUrl: 'http://proxy.invalid', maskIp: true, baseline },
     {
       httpClient: async () => ({
         statusCode: 200,
@@ -52,15 +52,15 @@ test('probeWatchTick classifies ok, leak, drift, and Kill Switch blocked states 
   );
   assert.equal(leakTick.state, 'leak');
 
-  const blockedTick = await probeWatchTick(
-    { maskIp: true, baseline },
+  const failedTick = await probeWatchTick(
+    { proxyUrl: 'http://proxy.invalid', maskIp: true, baseline },
     {
       httpClient: async () => {
         throw new Error('ECONNREFUSED');
       },
     }
   );
-  assert.equal(blockedTick.state, 'blocked');
+  assert.equal(failedTick.state, 'proxy_down');
 });
 
 test('runWatchMode emits formatted text lines and NDJSON events cleanly across --count ticks', async () => {
@@ -74,7 +74,7 @@ test('runWatchMode emits formatted text lines and NDJSON events cleanly across -
   const textLogs = [];
   let idx = 0;
   const textRes = await runWatchMode(
-    { count: 4, intervalSec: 3, lang: 'zh', noColor: true, maskIp: true, json: false },
+    { full: true, count: 4, intervalSec: 3, lang: 'zh', noColor: true, maskIp: true, json: false },
     {
       platform: 'darwin',
       env: {},
@@ -95,7 +95,7 @@ test('runWatchMode emits formatted text lines and NDJSON events cleanly across -
   assert.equal(textRes.stats.ok, 1);
   assert.equal(textRes.stats.drifts, 1);
   assert.equal(textRes.stats.leaks, 1);
-  assert.equal(textRes.stats.blocked, 1);
+  assert.equal(textRes.stats.errors, 1);
   assert.ok(textLogs.some((l) => l.includes(toLocalClock('2026-12-17T08:00:05.000Z')) && l.includes('73.15.*.*')));
   assert.ok(!textLogs.join('\n').includes('73.15.20.44'));
   assert.ok(!textLogs.join('\n').includes('undefined'));
@@ -103,7 +103,7 @@ test('runWatchMode emits formatted text lines and NDJSON events cleanly across -
   const jsonLogs = [];
   idx = 0;
   await runWatchMode(
-    { count: 2, intervalSec: 3, json: true, maskIp: true },
+    { full: true, count: 2, intervalSec: 3, json: true, maskIp: true },
     {
       platform: 'darwin',
       env: {},
@@ -130,7 +130,7 @@ test('runWatchMode refreshes OS system proxy per tick so quitting proxy exposes 
   let scutilCalls = 0;
   const seenProxyUrls = [];
   const res = await runWatchMode(
-    { count: 2, intervalSec: 1, json: true, maskIp: true },
+    { full: true, count: 2, intervalSec: 1, json: true, maskIp: true },
     {
       platform: 'darwin',
       env: {},
@@ -163,5 +163,5 @@ test('runWatchMode refreshes OS system proxy per tick so quitting proxy exposes 
   assert.deepEqual(seenProxyUrls, ['http://127.0.0.1:7890', null]);
   assert.equal(res.stats.ok, 1);
   assert.equal(res.stats.leaks, 1);
-  assert.equal(res.stats.blocked, 0);
+  assert.equal(res.stats.errors, 0);
 });

@@ -1,3 +1,4 @@
+import { classifyRegion } from './data/anthropic-regions.mjs';
 /**
  * Deterministic 100-point risk scoring engine for claude-env-check.
  */
@@ -23,7 +24,22 @@ export function computeScoreAndFindings({
   };
 
   // 1. Egress IP region & ASN checks
-  if (!offline && egress) {
+  let critical = false;
+  if (!offline && egress && egress.activeSource !== 'unverified') {
+    const unsupported = [egress.active, egress.envProxy, egress.systemProxy, egress.apiTrace]
+      .find(entry => entry?.regionStatus === 'unsupported' || classifyRegion(entry?.countryCode) === 'unsupported');
+    if (unsupported) {
+      critical = true;
+      if (unsupported !== egress.active && egress.active?.regionStatus !== 'unsupported') {
+        deduct('egress_unsupported_region', 'fail', 'egress', 45, {
+          countryCode: unsupported.countryCode,
+          source: unsupported === egress.apiTrace ? 'api' : unsupported === egress.systemProxy ? 'system_proxy' : 'env_proxy',
+        });
+      }
+    }
+    if (egress.systemProxyFailed) deduct('proxy_system_unreachable', 'fail', 'proxy', 15);
+    if (egress.envProxyFailed) deduct('proxy_env_unreachable', 'fail', 'proxy', 15);
+
     const active = egress.active;
     if (!active || !active.ok) {
       deduct('egress_probe_failed', 'warn', 'egress', 25, {
@@ -120,11 +136,6 @@ export function computeScoreAndFindings({
       deduct('proxy_env_missing_tun_masked', 'warn', 'proxy', 10, {
         code: proxySplit.code,
         tunActive: Boolean(proxySplit.tunActive),
-      });
-    } else if (proxySplit.code === 'env_proxy_unreachable') {
-      deduct('proxy_env_unreachable', 'warn', 'proxy', 15, {
-        envProxy: proxySplit.envProxy || null,
-        sysProxy: proxySplit.sysProxy || null,
       });
     } else if (proxySplit.code === 'system_env_region_mismatch') {
       deduct('proxy_system_env_mismatch', 'warn', 'proxy', 10, {
@@ -254,7 +265,7 @@ export function computeScoreAndFindings({
   score = Math.max(0, Math.min(100, score));
 
   let grade = 'low_risk';
-  if (score < 60) grade = 'high_risk';
+  if (critical || ipv6?.code === 'ipv6_unsupported_leak' || dns?.leakStatus === 'leak_unsupported' || score < 60) grade = 'high_risk';
   else if (score < 85) grade = 'medium_risk';
 
   return {

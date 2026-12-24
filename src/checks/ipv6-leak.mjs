@@ -1,3 +1,4 @@
+import net from 'node:net';
 import os from 'node:os';
 import { requestUrl } from '../net/http-client.mjs';
 import { classifyRegion } from '../data/anthropic-regions.mjs';
@@ -132,7 +133,7 @@ export async function runIpv6LeakCheck(
       });
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const parsed = provider.parse(res.body);
-        if (parsed && parsed.ip) {
+        if (parsed && net.isIPv6(parsed.ip)) {
           directV6 = { ...parsed, provider: provider.name };
           break;
         }

@@ -53,6 +53,7 @@ function sanitizeProxyConfig(proxyConfig) {
  * Run all read-only environment and network checks for Claude Web, Desktop, and Claude Code.
  * @param {{
  *   offline?: boolean,
+ *   full?: boolean,
  *   maskIp?: boolean,
  *   timeoutMs?: number,
  * }} [options]
@@ -61,16 +62,19 @@ function sanitizeProxyConfig(proxyConfig) {
 export async function runEnvCheck(options = {}, deps = {}) {
   const {
     offline = false,
+    full = false,
     maskIp: shouldMaskIp = true,
     timeoutMs = 5000,
   } = options;
 
+  if (offline && full) throw new Error('--offline conflicts with --full');
+  const mode = offline ? 'offline' : full ? 'full' : 'proxy';
   const proxyConfig = await detectProxyConfig(deps);
-  const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline }, deps);
+  const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline, full }, deps);
 
   const [ipv6, dns, envConsistency] = await Promise.all([
     runIpv6LeakCheck(
-      { activeIpv4Egress: egress.active, timeoutMs, offline },
+      { activeIpv4Egress: egress.active, timeoutMs, offline: !full },
       deps
     ),
     runDnsConnectivityCheck(
@@ -78,6 +82,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
         proxyUrl: egress.activeProxyUrl,
         activeEgressCountry: egress.active?.countryCode || null,
         timeoutMs,
+        full,
         offline,
       },
       deps
@@ -92,14 +97,18 @@ export async function runEnvCheck(options = {}, deps = {}) {
     ),
   ]);
 
+  if (!full) {
+    ipv6.skipped = true;
+    ipv6.offline = offline;
+    if (!offline && !ipv6.hasLocalGlobalV6) ipv6.code = 'unverified';
+  }
   const proxySplit = evaluateProxySplit({
     proxyConfig,
     egress,
-    dnsHasFakeIp: dns.hasFakeIp,
   });
 
   // Correlate Clash/Mihomo/Surge TUN (route table OR Fake-IP) when OS & ENV proxies are unset
-  const tunActive = Boolean(proxyConfig.tun?.active || dns.hasFakeIp);
+  const tunActive = Boolean(proxyConfig.tun?.active);
   const resolvedActiveSource =
     !offline && egress.activeSource === 'direct' && tunActive
       ? 'tun_proxy'
@@ -119,7 +128,28 @@ export async function runEnvCheck(options = {}, deps = {}) {
     offline,
   });
 
+  const missing = [];
+  const code = envConsistency.claudeCode;
+  if (egress.active?.evidence !== 'verified') missing.push('web_trace');
+  if (!egress.apiTrace?.ok) missing.push('api_trace');
+  if (egress.envProxyFailed) missing.push('env_proxy');
+  if (egress.systemProxyFailed) missing.push('system_proxy');
+  if (proxyConfig.system.pacEnabled) missing.push('pac');
+  if (dns.endpoints.length !== 2 || dns.endpoints.some(ep => !ep.reachable)) missing.push('connectivity');
+  if (full && (!dns.dnsEgress?.countryCode || dns.endpoints.some(ep => !ep.resolvedIps.length))) missing.push('dns');
+  if (full && ['ipv6_local_enabled', 'ipv6_unknown_region'].includes(ipv6.code)) missing.push('ipv6');
+  if (code.parseError) missing.push('settings');
+  if (code.baseUrlKind?.endsWith('_gateway') || code.cloudProviderOverride.length) missing.push('upstream');
+  if (code.settingsProxy && (code.proxyConflict || !proxyConfig.env.enabled)) missing.push('settings_proxy');
+  const coverage = {
+    complete: missing.length === 0,
+    missing,
+    skipped: full ? [] : ['direct', 'ipv6', 'local_dns', ...(egress.active ? [] : ['web', 'api'])],
+  };
+
   const sanitizedEgress = {
+    envProxyFailed: egress.envProxyFailed,
+    systemProxyFailed: egress.systemProxyFailed,
     offline: egress.offline,
     activeSource: resolvedActiveSource,
     status: egress.status,
@@ -183,6 +213,8 @@ export async function runEnvCheck(options = {}, deps = {}) {
     platform: deps.platform || process.platform,
     nodeVersion: process.version,
     offline,
+    mode,
+    coverage,
     masked: shouldMaskIp,
     score,
     grade,

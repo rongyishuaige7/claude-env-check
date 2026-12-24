@@ -22,10 +22,11 @@ Options:
   --no-color       Disable ANSI colors
   --show-ip        Show full unmasked IP addresses (IPs are masked by default)
   --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
+  --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
   --strict         Exit with code 1 if high_risk or any check fails
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
-  --watch          Continuously monitor Kill Switch & egress drift
+  --watch          Continuously monitor egress and connectivity
   --interval <sec> Polling interval in seconds for --watch (1-60, default: 3)
   --count <n>      Stop --watch after N probes (default: 0 = unlimited)
   --cleanup-check  Audit local Claude Code/Desktop residue & env var names (read-only)
@@ -48,10 +49,11 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工�
   --no-color       关闭终端 ANSI 彩色输出
   --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
   --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
+  --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         存在高危项或评分处于高风险区间时返回退出码 1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
-  --watch          实时监测断网保护 (Kill Switch) 与出口漂移
+  --watch          实时监测连接状态与出口漂移
   --interval <sec> --watch 检测间隔秒数（1-60，默认: 3）
   --count <n>      --watch 探测指定次数后自动退出（默认: 0 不限次数）
   --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，绝不读取凭证）
@@ -91,6 +93,7 @@ function parseArgs(argv) {
     else if (arg === '--no-color') opts.noColor = true;
     else if (arg === '--mask-ip') opts.maskIp = true;
     else if (arg === '--show-ip' || arg === '--full-ip') opts.maskIp = false;
+    else if (arg === '--full') opts.full = true;
     else if (arg === '--offline') opts.offline = true;
     else if (arg === '--strict') opts.strict = true;
     else if (arg === '--watch') opts.watch = true;
@@ -124,6 +127,9 @@ function parseArgs(argv) {
     }
   }
 
+  if (opts.offline && (opts.watch || opts.full)) {
+    throw new Error('--offline conflicts with --watch and --full');
+  }
   if (opts.watch && opts.cleanupCheck) {
     throw new Error('--watch and --cleanup-check cannot be combined');
   }
@@ -174,8 +180,13 @@ async function main() {
     return;
   }
 
+  if (opts.full && !opts.json) {
+    console.error(opts.lang === 'en' ? 'Direct probes may expose your real IP.' : '完整模式可能暴露真实IP。');
+  }
   if (opts.watch) {
+
     const res = await runWatchMode({
+      full: opts.full,
       intervalSec: opts.intervalSec,
       count: opts.count,
       timeoutMs: opts.timeoutExplicit ? opts.timeoutMs : Math.min(opts.timeoutMs, 4000),
@@ -184,14 +195,14 @@ async function main() {
       noColor: opts.noColor,
       json: opts.json,
     });
-    const allErrors = res.stats.ticks > 0 && res.stats.errors === res.stats.ticks;
-    if (opts.strict && (res.stats.leaks > 0 || allErrors)) {
+    if (opts.strict && (res.stats.leaks > 0 || res.stats.errors > 0)) {
       process.exitCode = 1;
     }
     return;
   }
 
   const report = await runEnvCheck({
+    full: opts.full,
     offline: opts.offline,
     maskIp: opts.maskIp,
     timeoutMs: opts.timeoutMs,
@@ -210,7 +221,7 @@ async function main() {
 
   if (opts.strict) {
     const hasFail = report.findings.some((f) => f.severity === 'fail');
-    if (report.grade === 'high_risk' || hasFail) {
+    if (report.grade === 'high_risk' || hasFail || !report.coverage.complete) {
       process.exitCode = 1;
     }
   }

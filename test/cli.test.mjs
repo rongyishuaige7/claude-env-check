@@ -33,6 +33,8 @@ test('CLI rejects invalid arguments including fractional --interval and incompat
     ['--timeout', '100'],
     ['--lang', 'jp'],
     ['--watch', '--cleanup-check'],
+    ['--watch', '--offline'],
+    ['--full', '--offline'],
     ['--bogus-flag'],
   ]) {
     await assert.rejects(
