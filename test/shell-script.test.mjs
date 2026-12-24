@@ -333,3 +333,326 @@ test('check.ps1 is BOM-free pure 7-bit ASCII and avoids PS 5.1 iex traps', async
   assert.ok(text.includes("CLAUDE_ENV_CHECK_ARGS"));
   assert.ok(text.includes("function _U([string]$s)"));
 });
+
+test('check.sh online (mocked curl/DNS): socks5h rewrite, proxy hijack suppression, env_proxy_unreachable, ipv6_unknown_region, and api.ipapi.is HTTPS fallback', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-online-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  const projDir = path.join(tmpDir, 'project');
+  const curlLog = path.join(tmpDir, 'curl.log');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.mkdir(path.join(projDir, '.claude'), { recursive: true });
+    await fs.writeFile(
+      path.join(projDir, '.claude', 'settings.json'),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://proj-gw.example.com/v1', CLAUDE_CODE_USE_BEDROCK: 'FALSE' } }),
+      'utf8'
+    );
+
+    // Mock DNS resolver returning poisoned 127.0.0.1 locally
+    for (const cmd of ['dscacheutil', 'getent', 'nslookup']) {
+      await fs.writeFile(
+        path.join(fakeBin, cmd),
+        cmd === 'dscacheutil'
+          ? '#!/bin/sh\necho "ip_address: 127.0.0.1"\n'
+          : cmd === 'getent'
+            ? '#!/bin/sh\necho "127.0.0.1 STREAM claude.ai"\n'
+            : '#!/bin/sh\necho "Server: 1.1.1.1"\necho "Address: 1.1.1.1#53"\necho "Address: 127.0.0.1"\n',
+        { mode: 0o755 }
+      );
+    }
+    await fs.writeFile(path.join(fakeBin, 'dig'), '#!/bin/sh\necho "\\"ns\\" \\"1.1.1.1\\""\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ip'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 192.168.1.1 UGSc en0"\n', { mode: 0o755 });
+
+    // Scenario A: socks5:// env proxy -> must be rewritten to socks5h://, local DNS poison suppressed when proxy HTTPS succeeds
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+echo "$*" >> "${curlLog}"
+proxy=""
+is_head=0
+is_v6=0
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -x) proxy="$2"; shift 2 ;;
+    -I) is_head=1; shift ;;
+    -6) is_v6=1; shift ;;
+    -w|-o|--max-time|--noproxy) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+if [ "$is_v6" -eq 1 ]; then
+  exit 7
+fi
+if [ "$is_head" -eq 1 ]; then
+  printf '200 0.120'
+  exit 0
+fi
+case "$url" in
+  https://claude.ai/cdn-cgi/trace|https://api.anthropic.com/cdn-cgi/trace)
+    if [ -n "$proxy" ]; then
+      printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\nwarp=off\\n'
+    else
+      printf 'ip=114.80.10.5\\nloc=CN\\ncolo=SHA\\nwarp=off\\n'
+    fi
+    exit 0
+    ;;
+  https://ipwho.is/73.15.20.10)
+    printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast Cable","isp":"Comcast"}}'
+    exit 0
+    ;;
+  https://ipwho.is/1.1.1.1)
+    printf '{"success":true,"ip":"1.1.1.1","country_code":"US","connection":{"asn":13335,"org":"Cloudflare"}}'
+    exit 0
+    ;;
+esac
+exit 22
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--proxy" ]; then
+  printf '<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n'
+elif [ "$1" = "--dns" ]; then
+  printf 'DNS configuration\\n  nameserver[0] : 1.1.1.1\\nDNS configuration (for scoped queries)\\n  nameserver[0] : 223.5.5.5\\n'
+fi
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(path.join(fakeBin, 'gsettings'), '#!/bin/sh\necho "\'none\'"\n', { mode: 0o755 });
+
+    const envA = {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env.PATH || ''}`,
+      HOME: tmpDir,
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      https_proxy: '',
+      HTTP_PROXY: '',
+      http_proxy: '',
+      ALL_PROXY: 'socks5://127.0.0.1:7891',
+      all_proxy: '',
+      NO_PROXY: 'localhost,127.0.0.1',
+      no_proxy: '',
+      ANTHROPIC_BASE_URL: '',
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      NODE_TLS_REJECT_UNAUTHORIZED: '',
+      CLAUDE_CODE_USE_BEDROCK: 'FALSE',
+      CLAUDE_CODE_USE_VERTEX: '',
+      CLAUDE_CODE_USE_FOUNDRY: '',
+    };
+
+    // First verify socks5:// alone gets rewritten to socks5h://
+    const { stdout: jsonSocks } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+      cwd: projDir,
+      env: { ...envA, HTTPS_PROXY: 'socks5://127.0.0.1:7891', ALL_PROXY: '' },
+    });
+    const parsedSocks = JSON.parse(jsonSocks);
+    const curlArgsText = await fs.readFile(curlLog, 'utf8');
+    assert.ok(curlArgsText.includes('-x socks5h://127.0.0.1:7891'), `Expected socks5h:// rewrite, got:\n${curlArgsText}`);
+    assert.ok(!curlArgsText.includes('-x socks5://'), 'Must never pass raw socks5:// to curl');
+    assert.equal(parsedSocks.checks.dns.hasHijack, false, 'Local DNS poison must be suppressed when explicit proxy HTTPS succeeds');
+    assert.equal(parsedSocks.checks.dns.systemDnsHasDomestic, false, 'Scoped 223.5.5.5 must be ignored when unscoped 1.1.1.1 exists');
+    assert.equal(parsedSocks.checks.egress.active.asnProfile.type, 'residential');
+    assert.equal(parsedSocks.checks.egress.webApiSplit.code, 'aligned');
+    assert.ok(Array.isArray(parsedSocks.deductions));
+    assert.ok(Array.isArray(parsedSocks.checks.proxy.envConflicts));
+    assert.ok(Array.isArray(parsedSocks.checks.env.cloudProviderOverrides));
+    assert.equal(parsedSocks.checks.env.cloudProviderOverrides.length, 0);
+    assert.ok(parsedSocks.findings.some((f) => f.id === 'claude_custom_base_url'));
+
+    // Adjacent loopback dual-port (7890 http + 7891 socks5) must NOT trigger env var conflict
+    const { stdout: jsonDual } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+      cwd: projDir,
+      env: envA,
+    });
+    const parsedDual = JSON.parse(jsonDual);
+    assert.deepEqual(parsedDual.checks.proxy.envConflicts, []);
+
+    // Scenario B: envProxy unreachable while systemProxy works + api.ipapi.is HTTPS fallback + ipv6_unknown_region
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--proxy" ]; then
+  cat <<'EOF'
+<dictionary> {
+  ExcludeSimpleHostnames : 1
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+  }
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+}
+EOF
+elif [ "$1" = "--dns" ]; then
+  printf 'DNS configuration\\n  nameserver[0] : 1.1.1.1\\n'
+fi
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'gsettings'),
+      `#!/bin/sh
+case "$*" in
+  *"proxy mode"*) echo "'manual'" ;;
+  *"proxy.https host"*|*"proxy.http host"*) echo "'127.0.0.1'" ;;
+  *"proxy.https port"*|*"proxy.http port"*) echo "7890" ;;
+  *"ignore-hosts"*) echo "['localhost', '127.0.0.1']" ;;
+  *) echo "''" ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+proxy=""
+is_head=0
+is_v6=0
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -x) proxy="$2"; shift 2 ;;
+    -I) is_head=1; shift ;;
+    -6) is_v6=1; shift ;;
+    -w|-o|--max-time|--noproxy) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+if [ "$proxy" = "http://127.0.0.1:9999" ]; then
+  exit 7
+fi
+if [ "$is_v6" -eq 1 ]; then
+  case "$url" in
+    https://api6.ipify.org*) printf '{"ip":"2606:4700::1"}'; exit 0 ;;
+    *) exit 7 ;;
+  esac
+fi
+if [ "$is_head" -eq 1 ]; then
+  printf '200 0.100'
+  exit 0
+fi
+case "$url" in
+  https://claude.ai/cdn-cgi/trace|https://api.anthropic.com/cdn-cgi/trace)
+    printf 'ip=198.51.100.77\\nloc=US\\ncolo=LAX\\nwarp=off\\n'
+    exit 0
+    ;;
+  https://ipwho.is/198.51.100.77)
+    printf '{"success":true,"ip":"198.51.100.77","country_code":"US","connection":{"asn":64512,"org":"Example Cloudless","isp":"Example Net"}}'
+    exit 0
+    ;;
+  https://api.ipquery.io/*)
+    exit 22
+    ;;
+  https://api.ipapi.is/*)
+    printf '{"asn":{"asn":64512,"org":"Example Telecom"},"company":{"name":"Example Telecom"},"is_datacenter":true}'
+    exit 0
+    ;;
+  https://ipwho.is/1.1.1.1)
+    printf '{"success":true,"ip":"1.1.1.1","country_code":"US"}'
+    exit 0
+    ;;
+esac
+exit 22
+`,
+      { mode: 0o755 }
+    );
+
+    const { stdout: jsonB } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+      cwd: projDir,
+      env: { ...envA, HTTPS_PROXY: 'http://127.0.0.1:9999', ALL_PROXY: '' },
+    });
+    const parsedB = JSON.parse(jsonB);
+    assert.equal(parsedB.checks.proxy.code, 'env_proxy_unreachable');
+    assert.equal(parsedB.checks.proxy.loopbackMissing, false);
+    assert.ok(parsedB.findings.some((f) => f.id === 'proxy_env_unreachable'));
+    assert.equal(parsedB.checks.egress.active.asnType, 'datacenter', 'HTTPS api.ipapi.is is_datacenter must not be overridden by weak Telecom keyword');
+    assert.equal(parsedB.checks.ipv6.code, 'ipv6_unknown_region');
+    assert.ok(parsedB.findings.some((f) => f.id === 'ipv6_unknown_region'));
+
+    // Scenario C: --watch refreshes OS system proxy on subsequent ticks (catches direct leak when proxy turns off)
+    const tickFile = path.join(tmpDir, 'watch-tick');
+    await fs.writeFile(tickFile, '0', 'utf8');
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--proxy" ]; then
+  n="$(cat "${tickFile}" 2>/dev/null || echo 0)"
+  n=$((n + 1))
+  echo "$n" > "${tickFile}"
+  if [ "$n" -le 1 ]; then
+    printf '<dictionary> {\\n  HTTPEnable : 1\\n  HTTPPort : 7890\\n  HTTPProxy : 127.0.0.1\\n  HTTPSEnable : 1\\n  HTTPSPort : 7890\\n  HTTPSProxy : 127.0.0.1\\n}\\n'
+  else
+    printf '<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n'
+  fi
+fi
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'gsettings'),
+      `#!/bin/sh
+if [ "$2" = "org.gnome.system.proxy" ] && [ "$3" = "mode" ]; then
+  n="$(cat "${tickFile}" 2>/dev/null || echo 0)"
+  n=$((n + 1))
+  echo "$n" > "${tickFile}"
+  if [ "$n" -le 1 ]; then echo "'manual'"; else echo "'none'"; fi
+  exit 0
+fi
+case "$*" in
+  *"host"*) echo "'127.0.0.1'" ;;
+  *"port"*) echo "7890" ;;
+  *) echo "''" ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+proxy=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -x) proxy="$2"; shift 2 ;;
+    -w|-o|--max-time|--noproxy) shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -n "$proxy" ]; then
+  printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n__TIME__=0.100\\n'
+else
+  printf 'ip=114.80.10.5\\nloc=CN\\ncolo=SHA\\n__TIME__=0.080\\n'
+fi
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const { stdout: watchOut } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--watch', '--interval', '1', '--count', '2', '--json'],
+      { cwd: projDir, env: { ...envA, HTTPS_PROXY: '', ALL_PROXY: '' } }
+    );
+    const watchEvents = watchOut.trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(watchEvents.length, 2);
+    assert.equal(watchEvents[0].state, 'ok');
+    assert.equal(watchEvents[1].state, 'leak', 'Disabling OS system proxy on tick 2 must report direct leak, not false blocked');
+
+    // Mutual exclusion: --watch + --cleanup-check must fail
+    await assert.rejects(
+      () => execFile('/bin/bash', [SCRIPT_PATH, '--watch', '--cleanup-check'], { env: envA }),
+      /cannot be combined/
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
