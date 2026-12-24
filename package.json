@@ -48,6 +48,6 @@
   ],
   "scripts": {
     "start": "node bin/claude-env-check.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test"
   }
 }
