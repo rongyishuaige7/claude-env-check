@@ -286,7 +286,7 @@ exit 0
       const macParsed = JSON.parse(macJson);
       assert.equal(macParsed.checks.proxy.system.enabled, true);
       assert.equal(macParsed.checks.proxy.system.url, 'http://127.0.0.1:7890');
-      assert.equal(macParsed.checks.proxy.code, 'system_on_env_empty_unverified');
+      assert.equal(macParsed.checks.proxy.code, 'unverified');
       assert.equal(macParsed.checks.proxy.loopbackMissing, true);
     }
 
@@ -447,8 +447,25 @@ fi
       CLAUDE_CODE_USE_FOUNDRY: '',
     };
 
+    for (const args of [['--offline', '--watch'], ['--offline', '--full']]) {
+      await assert.rejects(execFile('/bin/bash', [SCRIPT_PATH, ...args, '--count', '1'], { env: envA }));
+    }
+    const noProxy = { ...envA, HTTPS_PROXY: '', ALL_PROXY: '' };
+    const local = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: projDir, env: noProxy });
+    assert.equal(JSON.parse(local.stdout).coverage.complete, false);
+    await assert.rejects(execFile('/bin/bash', [SCRIPT_PATH, '--watch', '--strict', '--json', '--count', '1'],
+      { env: noProxy }), e => e.code === 1 && JSON.parse(e.stdout).state === 'proxy_down');
+    await assert.rejects(fs.access(curlLog));
+    const safe = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: projDir, env: { ...envA, NO_PROXY: '*' } });
+    const safeReport = JSON.parse(safe.stdout);
+    assert.equal(safeReport.mode, 'proxy');
+    assert.equal(safeReport.checks.egress.active.evidence, 'verified');
+    assert.equal(safeReport.checks.proxy.code, 'no_proxy_bypass');
+    const calls = (await fs.readFile(curlLog, 'utf8')).trim().split('\n');
+    assert.ok(calls.length >= 4 && calls.every(line => line.startsWith('-q --noproxy  ') && line.includes(' -x ')));
+
     // First verify socks5:// alone gets rewritten to socks5h://
-    const { stdout: jsonSocks } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+    const { stdout: jsonSocks } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
       cwd: projDir,
       env: { ...envA, HTTPS_PROXY: 'socks5://127.0.0.1:7891', ALL_PROXY: '' },
     });
@@ -467,7 +484,7 @@ fi
     assert.ok(parsedSocks.findings.some((f) => f.id === 'claude_custom_base_url'));
 
     // Adjacent loopback dual-port (7890 http + 7891 socks5) must NOT trigger env var conflict
-    const { stdout: jsonDual } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+    const { stdout: jsonDual } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
       cwd: projDir,
       env: envA,
     });
@@ -568,7 +585,7 @@ exit 22
       { mode: 0o755 }
     );
 
-    const { stdout: jsonB } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+    const { stdout: jsonB } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
       cwd: projDir,
       env: { ...envA, HTTPS_PROXY: 'http://127.0.0.1:9999', ALL_PROXY: '' },
     });
@@ -639,7 +656,7 @@ exit 0
     );
     const { stdout: watchOut } = await execFile(
       '/bin/bash',
-      [SCRIPT_PATH, '--watch', '--interval', '1', '--count', '2', '--json'],
+      [SCRIPT_PATH, '--full', '--watch', '--interval', '1', '--count', '2', '--json'],
       { cwd: projDir, env: { ...envA, HTTPS_PROXY: '', ALL_PROXY: '' } }
     );
     const watchEvents = watchOut.trim().split('\n').map((l) => JSON.parse(l));
