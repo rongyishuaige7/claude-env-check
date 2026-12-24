@@ -135,3 +135,32 @@ test('local settings override flags and use the shell proxy priority without aut
   assert.ok(report.coverage.missing.includes('upstream'));
   assert.ok(report.coverage.missing.includes('settings_proxy'));
 });
+
+test('refused proxy stops retries, including endpoint and provider fallbacks', async () => {
+  let calls = 0;
+  const report = await runEnvCheck({}, { ...local, env,
+    httpClient: async () => { calls++; throw new Error('ECONNREFUSED'); } });
+  assert.equal(calls, 1);
+  assert.equal(report.coverage.complete, false);
+});
+
+test('metadata is reused for the same resolver and exit only on the same route and run', async () => {
+  const queries = [];
+  const deps = { ...local, env,
+    dnsResolveTxt: async () => [['ns', '192.0.2.1']],
+    dnsLookup: async () => [{ address: '192.0.2.5', family: 4 }],
+    httpClient: async (url, opts) => {
+      if (opts.family === 6) throw new Error('ENETUNREACH');
+      if (url === 'https://ipwho.is/192.0.2.1') {
+        queries.push(opts.proxyUrl);
+        return { statusCode: 200, body: '{"ip":"192.0.2.1","country_code":"US","connection":{"asn":7922}}' };
+      }
+      return trace;
+    },
+  };
+  for (let i = 0; i < 2; i++) {
+    const result = await runEnvCheck({ full: true }, deps);
+    assert.equal(result.checks.dns.dnsEgress.countryCode, 'US');
+  }
+  assert.deepEqual(queries, [env.HTTPS_PROXY, env.HTTPS_PROXY]);
+});

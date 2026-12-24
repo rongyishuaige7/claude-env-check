@@ -115,7 +115,7 @@ async function enrichIpMetadata(ip, { proxyUrl = null, family = 4, timeoutMs = 5
       });
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const meta = target.parse(res.body);
-        if (meta) return meta;
+        if (meta?.ip === ip) return meta;
       }
     } catch {
       // Ignore enrichment errors; caller still keeps claude.ai trace IP & country
@@ -281,8 +281,15 @@ async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, d
  * @param {{ httpClient?: typeof requestUrl }} [deps]
  */
 export async function probeEgressIp(opts = {}, deps = {}) {
-  const httpClient = deps.httpClient || requestUrl;
   const { proxyUrl = null, family = 4, timeoutMs = 5000, enrich = true } = opts;
+  const send = deps.httpClient || requestUrl;
+  const deadline = performance.now() + timeoutMs;
+  const httpClient = (url, options) => {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) throw new Error('Provider timeout');
+    return send(url, { ...options, timeoutMs: Math.min(remaining, options.timeoutMs) });
+  };
+  deps = { ...deps, httpClient };
   const errors = [];
   const errorKind = err => /timeout|timedout/i.test(err.message) ? 'timeout' : 'request_failed';
 
@@ -530,13 +537,17 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     activeProxyUrl = sysRawUrl;
   }
 
-  const apiTrace = await probeApiTrace({ proxyUrl: activeProxyUrl, timeoutMs }, deps);
+  const apiTrace = active?.errors?.includes('proxy_down')
+    ? null : await probeApiTrace({ proxyUrl: activeProxyUrl, timeoutMs }, deps);
   const webApiSplit = evaluateWebApiSplit(active, apiTrace);
   const envProxyFailed = Boolean(envRawUrl && !envProxy?.ok);
   const systemProxyFailed = Boolean(sysRawUrl && !systemProxy?.ok);
 
   let status = 'pass';
-  if (!active?.ok) {
+  if ([envProxy, systemProxy].some(p => p?.regionStatus === 'unsupported') ||
+      classifyRegion(apiTrace?.countryCode) === 'unsupported') {
+    status = 'fail';
+  } else if (!active?.ok || active.evidence !== 'verified') {
     status = 'warn';
   } else if (active.regionStatus === 'unsupported' || webApiSplit.status === 'fail') {
     status = 'fail';

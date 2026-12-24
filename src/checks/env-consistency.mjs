@@ -263,12 +263,6 @@ export async function runEnvConsistencyCheck(
   const localTimezone = resolved.timeZone || 'unknown';
   const localLocale = resolved.locale || env.LANG || 'unknown';
   const tzCountry = inferCountryFromTz(localTimezone);
-  const egressCountry = activeEgress?.countryCode || null;
-
-  const timezoneMismatch = Boolean(
-    tzCountry && egressCountry && tzCountry !== egressCountry
-  );
-
   const claudeCode = await readSafeClaudeCodeSettings({ env, homeDir, cwd, readFile });
 
   const activeBaseUrl = claudeCode.settingsBaseUrl || claudeCode.envBaseUrl || null;
@@ -303,19 +297,16 @@ export async function runEnvConsistencyCheck(
   ) {
     status = 'warn';
   } else if (
-    timezoneMismatch ||
     (baseUrlKind && baseUrlKind !== 'official') ||
     claudeCode.cloudProviderOverride.length > 0
   ) {
     status = 'info';
   }
 
-  return {
+  return correlateTimezone({
     localTimezone,
     localLocale,
     tzCountry,
-    egressCountry,
-    timezoneMismatch,
     tlsVerificationDisabled,
     claudeCode: {
       ...claudeCode,
@@ -327,5 +318,14 @@ export async function runEnvConsistencyCheck(
       proxyConflict,
     },
     status,
+  }, activeEgress);
+}
+
+export function correlateTimezone(result, activeEgress) {
+  const egressCountry = activeEgress?.countryCode || null;
+  const timezoneMismatch = Boolean(result.tzCountry && egressCountry && result.tzCountry !== egressCountry);
+  return {
+    ...result, egressCountry, timezoneMismatch,
+    status: timezoneMismatch && result.status === 'pass' ? 'info' : result.status,
   };
 }

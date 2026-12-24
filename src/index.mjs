@@ -3,9 +3,10 @@ import { detectProxyConfig, evaluateProxySplit } from './checks/proxy-split.mjs'
 import { runEgressChecks } from './checks/egress-ip.mjs';
 import { runIpv6LeakCheck } from './checks/ipv6-leak.mjs';
 import { runDnsConnectivityCheck } from './checks/dns-connectivity.mjs';
-import { runEnvConsistencyCheck } from './checks/env-consistency.mjs';
+import { runEnvConsistencyCheck, correlateTimezone } from './checks/env-consistency.mjs';
 import { runCleanupAudit } from './checks/cleanup-audit.mjs';
 import { computeScoreAndFindings } from './scoring.mjs';
+import { createProbeSession } from './net/probe-session.mjs';
 import { maskIp } from './net/redact.mjs';
 import { runWatchMode } from './watch.mjs';
 import { renderCleanupReport } from './render/cleanup.mjs';
@@ -69,10 +70,13 @@ export async function runEnvCheck(options = {}, deps = {}) {
 
   if (offline && full) throw new Error('--offline conflicts with --full');
   const mode = offline ? 'offline' : full ? 'full' : 'proxy';
+  deps = { ...deps, httpClient: createProbeSession({ full, offline, timeoutMs }, deps.httpClient) };
   const proxyConfig = await detectProxyConfig(deps);
+  const localCheck = runEnvConsistencyCheck({ shellProxyPrimary: proxyConfig.env.primary, offline }, deps);
+
   const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline, full }, deps);
 
-  const [ipv6, dns, envConsistency] = await Promise.all([
+  const [ipv6, dns, localResult] = await Promise.all([
     runIpv6LeakCheck(
       { activeIpv4Egress: egress.active, timeoutMs, offline: !full },
       deps
@@ -87,15 +91,9 @@ export async function runEnvCheck(options = {}, deps = {}) {
       },
       deps
     ),
-    runEnvConsistencyCheck(
-      {
-        activeEgress: egress.active,
-        shellProxyPrimary: proxyConfig.env.primary,
-        offline,
-      },
-      deps
-    ),
+    localCheck,
   ]);
+  const envConsistency = correlateTimezone(localResult, egress.active);
 
   if (!full) {
     ipv6.skipped = true;
@@ -107,7 +105,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     egress,
   });
 
-  // Correlate Clash/Mihomo/Surge TUN (route table OR Fake-IP) when OS & ENV proxies are unset
+  // A synthetic DNS response is not evidence of a TUN route.
   const tunActive = Boolean(proxyConfig.tun?.active);
   const resolvedActiveSource =
     !offline && egress.activeSource === 'direct' && tunActive
@@ -137,7 +135,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
   if (proxyConfig.system.pacEnabled) missing.push('pac');
   if (dns.endpoints.length !== 2 || dns.endpoints.some(ep => !ep.reachable)) missing.push('connectivity');
   if (full && (!dns.dnsEgress?.countryCode || dns.endpoints.some(ep => !ep.resolvedIps.length))) missing.push('dns');
-  if (full && ['ipv6_local_enabled', 'ipv6_unknown_region'].includes(ipv6.code)) missing.push('ipv6');
+  if (full && ['ipv6_local_enabled', 'ipv6_unknown_region', 'ipv6_unverified'].includes(ipv6.code)) missing.push('ipv6');
   if (code.parseError) missing.push('settings');
   if (code.baseUrlKind?.endsWith('_gateway') || code.cloudProviderOverride.length) missing.push('upstream');
   if (code.settingsProxy && (code.proxyConflict || !proxyConfig.env.enabled)) missing.push('settings_proxy');
@@ -181,6 +179,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
   const { settingsNoProxy, ...publicCode } = code;
   const sanitizedDns = {
     ...dns,
+    fakeIpByHost: Object.fromEntries(dns.endpoints.map(ep => [ep.host, ep.hasFakeIp])),
     systemDns: {
       ...dns.systemDns,
       servers: dns.systemDns.servers.map(safeIp),

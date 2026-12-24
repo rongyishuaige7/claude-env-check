@@ -364,12 +364,19 @@ function Invoke-ClaudeEnvCheck {
   }
   $CurlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
 
+  $refused = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
   function Invoke-HttpProbe([string]$Url, [string]$ProxyUrl, [string]$Method = 'GET', [int]$ReqTimeoutMs = 5000, [int]$Family = 0) {
+    if ($ProxyUrl -and $refused[$ProxyUrl] -and -not $WatchMode) { return @{ ok = $false; error = 'proxy_down' } }
     if ($Offline -or (-not $Full -and [string]::IsNullOrWhiteSpace($ProxyUrl))) {
       return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
     }
     if ($ProxyUrl -match '://' -and $ProxyUrl -notmatch '^(https?|socks5?h?)://') {
       return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
+    }
+    if ($providerClock) {
+      $left = $reqMs - $providerClock.ElapsedMilliseconds
+      if ($left -le 0) { return @{ ok = $false; statusCode = 0; error = 'timeout' } }
+      $ReqTimeoutMs = [math]::Min($ReqTimeoutMs, [int]$left)
     }
     $useCurl = [bool]$CurlCmd
     if (-not $useCurl -and $ProxyUrl -match '^socks') {
@@ -394,6 +401,7 @@ function Invoke-ClaudeEnvCheck {
         $sw.Stop()
         if ($curlExit -ne 0 -and $curlExit -notin @(35,51,60,77)) {
           $cause = if ($curlExit -eq 28) { 'timeout' } elseif ($ProxyUrl -and $curlExit -in @(5,7,97)) { 'proxy_down' } else { 'unknown' }
+          if ($cause -eq 'proxy_down' -and -not $WatchMode) { $refused[$ProxyUrl] = $true }
           return @{ ok = $false; statusCode = 0; body = ''; error = $cause }
         }
         if ($curlExit -in @(35, 51, 60, 77)) {
@@ -705,12 +713,21 @@ function Invoke-ClaudeEnvCheck {
     }
   }
 
+  $metadata = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   function Enrich-IpMeta([string]$Ip, [string]$ProxyUrl) {
+    $key = "$ProxyUrl|$Ip"
+    if (-not $metadata.ContainsKey($key)) {
+      $metadata[$key] = Read-IpMeta $Ip $ProxyUrl
+    }
+    return $metadata[$key]
+  }
+
+  function Read-IpMeta([string]$Ip, [string]$ProxyUrl) {
     $res = Invoke-HttpProbe "https://ipwho.is/$Ip" $ProxyUrl 'GET' ([math]::Min($TimeoutMs, 4000)) 4
     if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
       try {
         $d = $res.body | ConvertFrom-Json
-        if ($d.success -ne $false -and $d.ip) {
+        if ($d.success -ne $false -and $d.ip -eq $Ip) {
           return @{ asn = $(if($d.connection.asn){"AS$($d.connection.asn)"}else{''}); org = [string]$d.connection.org; isp = [string]$d.connection.isp; cc = ([string]$d.country_code).ToUpperInvariant() }
         }
       } catch {}
@@ -719,7 +736,7 @@ function Invoke-ClaudeEnvCheck {
     if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
       try {
         $d = $res.body | ConvertFrom-Json
-        if ($d.ip) {
+        if ($d.ip -eq $Ip) {
           $asnStr = ''; $orgStr = [string]$d.org
           if ($orgStr -match '^(AS\d+)\s*(.*)$') { $asnStr = $Matches[1].ToUpperInvariant(); $orgStr = $Matches[2] }
           return @{ asn = $asnStr; org = $orgStr; isp = ''; cc = ([string]$d.country).ToUpperInvariant() }
@@ -793,7 +810,9 @@ function Invoke-ClaudeEnvCheck {
     return @{ asnType = $at; asn = $Asn; org = $Org; isp = $Isp }
   }
 
+  $providerClock = $null
   function Probe-EgressV4([string]$ProxyUrl, [bool]$Enrich = $true) {
+    $providerClock = [Diagnostics.Stopwatch]::StartNew()
     $reqMs = if ($Enrich) { $TimeoutMs } else { $FastTimeoutMs }
     $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $ProxyUrl 'GET' $reqMs 4
     if ($tRes.error -eq 'proxy_down') { return @{ ok = $false; evidence = 'unavailable' } }
@@ -1155,6 +1174,7 @@ function Invoke-ClaudeEnvCheck {
   $dnsStatus = 'info'; $dnsFakeIp = $false; $dnsHijack = $false; $dnsTlsErr = $false; $dnsUnreach = @(); $dnsMaxRtt = 0
   $dnsResolverIp = ''; $dnsResolverCc = ''; $dnsLeakStatus = 'unverified'
   $epSummaries = @{}
+  $fakeByHost = @{ 'claude.ai' = $false; 'api.anthropic.com' = $false }
   $dnsMissing = $false
   if (-not $probeEnabled) {
     if ($osDnsHasDomestic) {
@@ -1175,7 +1195,7 @@ function Invoke-ClaudeEnvCheck {
         foreach ($ipObj in $addrs) {
           $sIp = $ipObj.IPAddressToString
           if ($sIp -match '^(127\.|0\.0\.0\.0$|::1$|::$|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|fe80:|fc|fd)') { $localPoison = $true }
-          elseif ($sIp -match '^198\.(18|19)\.') { $dnsFakeIp = $true }
+          elseif ($sIp -match '^198\.(18|19)\.') { $dnsFakeIp = $true; $fakeByHost[$h] = $true }
         }
       } catch { $dnsMissing = $true }
       $probe = Invoke-HttpProbe "https://$h/" $activeProxyUrl 'HEAD' $TimeoutMs
@@ -1210,7 +1230,7 @@ function Invoke-ClaudeEnvCheck {
           if ($nsOut -match '"ns"\s+"([0-9a-fA-F:.]+)"') { $dnsResolverIp = $Matches[1] }
         } catch {}
       }
-      if ($dnsResolverIp) {
+      if ((Test-ProbeIp $dnsResolverIp) -and $dnsResolverIp -notmatch '^(127\.|0\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|::1$|::$|fe80:|fc|fd|198\.(18|19)\.)') {
         $resMeta = Enrich-IpMeta $dnsResolverIp $activeProxyUrl
         if ($resMeta -and $resMeta.cc) { $dnsResolverCc = $resMeta.cc }
       }
@@ -1610,7 +1630,7 @@ function Invoke-ClaudeEnvCheck {
         egress = @{ offline = $Offline; activeSource = $activeSource; status = $egressStatus; active = $activeJson; direct = $directJson; webApiSplit = $webApiSplit }
         ipv6 = @{ reachable = $ipv6Reachable; ip = (Mask-Ip $ipv6Ip); countryCode = $ipv6Cc; status = $ipv6Status; code = $ipv6Code; localGlobalEnabled = $hasLocalGlobalV6; hasCnGlobalPrefix = $hasCnGlobalV6 }
         proxy = @{ status = $proxyStatus; code = $proxyCode; tunActive = $tunActive; tunIface = $tunIface; missingTunWarning = $missingTunWarn; loopbackMissing = $loopbackMissing; envConflicts = @($envConflicts); system = @{ enabled = $sysEnabled; url = $sysUrlSafe; pacEnabled = $sysPac }; env = @{ enabled = $envEnabled; primary = $envPrimarySafe } }
-        dns = @{ status = $dnsStatus; hasFakeIp = $dnsFakeIp; hasHijack = $dnsHijack; maxRttMs = $dnsMaxRtt; leakStatus = $dnsLeakStatus; resolverIp = (Mask-Ip $dnsResolverIp); resolverCountry = $dnsResolverCc; systemDnsHasDomestic = $osDnsHasDomestic }
+        dns = @{ status = $dnsStatus; fakeIpByHost = $fakeByHost; hasFakeIp = $dnsFakeIp; hasHijack = $dnsHijack; maxRttMs = $dnsMaxRtt; leakStatus = $dnsLeakStatus; resolverIp = (Mask-Ip $dnsResolverIp); resolverCountry = $dnsResolverCc; systemDnsHasDomestic = $osDnsHasDomestic }
         env = @{ localTimezone = $localTz; localLocale = $localLocale; timezoneMismatch = $tzMismatch; localSettingsFound = $localSettingsFound; tlsVerificationDisabled = $tlsVerifDisabled; authEnvConflict = $authEnvConflict; cloudProviderOverrides = @($cloudOverrides); localGatewayReachable = $localGwReachable; status = $envStatus }
       }
       findings = @($script:findings)

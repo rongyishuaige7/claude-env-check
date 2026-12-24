@@ -238,7 +238,7 @@ export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {},
       const res = await httpClient(gp.url, { method: 'GET', proxyUrl, timeoutMs: probeTimeout });
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const info = gp.parse(res.body);
-        if (info && info.countryCode) {
+        if (info && /^[a-z]{2}$/i.test(info.countryCode)) {
           countryCode = info.countryCode;
           org = info.org;
           break;
@@ -398,6 +398,7 @@ export async function runDnsConnectivityCheck(
 
   const hasHijack = endpoints.some((e) => e.hasHijack);
   const hasFakeIp = endpoints.some((e) => e.hasFakeIp);
+  const allFakeIp = endpoints.every(e => e.resolvedIps.length && e.resolvedIps.every(ip => ip.classification === 'fake_ip'));
   const anyFail = endpoints.some((e) => e.status === 'fail');
   const anyWarn = endpoints.some((e) => e.status === 'warn');
 
@@ -416,9 +417,9 @@ export async function runDnsConnectivityCheck(
     hasDomesticOsDns
   ) {
     leakStatus = 'leak_mismatch';
-  } else if (!hasFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
+  } else if (!allFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
     leakStatus = 'domestic_resolver';
-  } else if (hasFakeIp && (dnsEgress?.regionStatus === 'unsupported' || hasDomesticOsDns)) {
+  } else if (allFakeIp && hasDomesticOsDns) {
     leakStatus = 'fakeip_domestic_underlying';
   }
 

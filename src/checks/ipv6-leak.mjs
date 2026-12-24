@@ -120,6 +120,7 @@ export async function runIpv6LeakCheck(
   const totalBudgetMs = Math.min(timeoutMs, 3500);
   const deadline = performance.now() + totalBudgetMs;
   let directV6 = null;
+  let noRoute = false;
 
   for (const provider of IPV6_PROVIDERS) {
     const remaining = Math.ceil(deadline - performance.now());
@@ -142,6 +143,7 @@ export async function runIpv6LeakCheck(
       const msg = `${err?.code || ''} ${err?.message || ''}`;
       // OS explicitly reports no IPv6 route — no point probing more IPv6 hosts
       if (NO_IPV6_ROUTE_RE.test(msg)) {
+        noRoute = true;
         break;
       }
     }
@@ -170,8 +172,8 @@ export async function runIpv6LeakCheck(
       ip: null,
       countryCode: null,
       regionStatus: 'unknown',
-      status: 'pass',
-      code: 'ipv6_unreachable',
+      status: noRoute ? 'pass' : 'info',
+      code: noRoute ? 'ipv6_unreachable' : 'ipv6_unverified',
     };
   }
 

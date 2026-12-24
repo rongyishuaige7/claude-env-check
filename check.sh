@@ -253,6 +253,28 @@ probe_curl() {
     fi
     prev="$arg"
   done
+  local remaining=""
+  if [ -n "${provider_start:-}" ]; then
+    remaining=$((TIMEOUT_MS - (SECONDS - provider_start) * 1000))
+  elif [ -n "${v6_start:-}" ]; then
+    remaining=$((v6_budget * 1000 - (SECONDS - v6_start) * 1000))
+  fi
+  if [ -n "$remaining" ]; then
+    [ "$remaining" -gt 0 ] || return 28
+    if [ "$remaining" -lt "$TIMEOUT_MS" ]; then
+      local -a bounded
+      bounded=()
+      prev=""
+      for arg in "$@"; do
+        if [ "$prev" = "--max-time" ]; then
+          arg="$(LC_ALL=C awk -v rem="$remaining" -v cap="$arg" 'BEGIN { print (rem/1000 < cap ? rem/1000 : cap) }')"
+        fi
+        bounded+=("$arg")
+        prev="$arg"
+      done
+      set -- "${bounded[@]}"
+    fi
+  fi
   if [ "$proxied" -eq 1 ]; then
     command curl -q --noproxy '' "$@"
   elif [ "$FULL_MODE" -eq 1 ]; then
@@ -1633,13 +1655,14 @@ enrich_ip_meta() {
   else
     e_body="$(probe_curl -4 --noproxy '*' -fsS --max-time "$META_TIMEOUT" "https://ipwho.is/${target_ip}" 2>/dev/null || true)"
   fi
-  if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+  if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ "$(json_get_path "$e_body" "ip")" = "$target_ip" ]; then
     local asn_raw
     asn_raw="$(json_get_path "$e_body" "connection.asn")"
     [ -n "$asn_raw" ] && RES_ASN="AS$asn_raw"
     RES_ORG="$(json_get_path "$e_body" "connection.org")"
     RES_ISP="$(json_get_path "$e_body" "connection.isp")"
-    [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country_code")")"
+    RES_META_CC="$(to_upper "$(json_get_path "$e_body" "country_code")")"
+    [ -z "$RES_CC" ] && RES_CC="$RES_META_CC"
     return 0
   fi
 
@@ -1648,13 +1671,14 @@ enrich_ip_meta() {
   else
     e_body="$(probe_curl -4 --noproxy '*' -fsS --max-time "$META_TIMEOUT" "https://ipinfo.io/${target_ip}/json" 2>/dev/null || true)"
   fi
-  if [ -n "$e_body" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+  if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "ip")" = "$target_ip" ]; then
     local org_full
     org_full="$(json_get_path "$e_body" "org")"
     RES_ASN="$(printf '%s' "$org_full" | sed -nE 's/^([Aa][Ss][0-9]+)[[:space:]]*.*$/\1/p' | tr '[:lower:]' '[:upper:]')"
     RES_ORG="$(printf '%s' "$org_full" | sed -E 's/^[Aa][Ss][0-9]+[[:space:]]*//')"
     [ -z "$RES_ORG" ] && RES_ORG="$org_full"
-    [ -z "$RES_CC" ] && RES_CC="$(to_upper "$(json_get_path "$e_body" "country")")"
+    RES_META_CC="$(to_upper "$(json_get_path "$e_body" "country")")"
+    [ -z "$RES_CC" ] && RES_CC="$RES_META_CC"
     return 0
   fi
   return 1
@@ -1751,9 +1775,11 @@ probe_egress_v4() {
   local enrich_mode="${2:-1}"
   local c_proxy=""
   [ -n "$proxy_arg" ] && c_proxy="$(curl_proxy_arg "$proxy_arg")"
+  local provider_start=$SECONDS
   local req_t="$TIMEOUT_SEC"
   [ "$enrich_mode" -eq 0 ] && req_t="$FAST_TIMEOUT_SEC"
 
+  RES_META_CC=""
   RES_EVIDENCE=unavailable
   RES_OK=0
   RES_IP=""
@@ -1890,6 +1916,7 @@ probe_egress_v4() {
 write_egress_file() {
   local out_file="$1"
   {
+    printf '%s\n' "$(sanitize_field "$RES_META_CC")"
     printf '%s\n' "$RES_EVIDENCE"
     printf '%s\n' "$(sanitize_field "$RES_OK")"
     printf '%s\n' "$(sanitize_field "$RES_IP")"
@@ -1906,11 +1933,13 @@ write_egress_file() {
 
 read_egress_file() {
   local in_file="$1"
+  RES_META_CC=""
   RES_EVIDENCE=unavailable
   RES_OK=0; RES_IP=""; RES_CC=""; RES_COLO=""; RES_WARP=""
   RES_ASN=""; RES_ORG=""; RES_ISP=""; RES_REGION_STATUS="unknown"; RES_ASN_TYPE="unknown"
   [ -f "$in_file" ] || return 0
   {
+    IFS= read -r RES_META_CC || RES_META_CC=""
     IFS= read -r RES_EVIDENCE || RES_EVIDENCE=unavailable
     IFS= read -r RES_OK || RES_OK=0
     IFS= read -r RES_IP || true
@@ -1945,6 +1974,7 @@ ensure_active_enriched() {
       probe_ip_risk "$RES_IP" "$ACTIVE_PROXY_URL" || true
     fi
   fi
+  ACTIVE_META_CC="$RES_META_CC"
   ACTIVE_CC="$RES_CC"; ACTIVE_ASN="$RES_ASN"; ACTIVE_ORG="$RES_ORG"; ACTIVE_ISP="$RES_ISP"
   ACTIVE_REGION_STATUS="$(classify_region "$ACTIVE_CC")"
   ACTIVE_ASN_TYPE="$RES_ASN_TYPE"
@@ -1954,7 +1984,8 @@ probe_ipv6_direct_to_file() {
   local out_file="$1"
   local v6_reach=0 v6_ip="" v6_cc="" v6_body=""
   local v6_start=$SECONDS
-  local v6_budget=6
+  local v6_budget=$(( (TIMEOUT_MS + 999) / 1000 ))
+  [ "$v6_budget" -gt 4 ] && v6_budget=4
 
   v6_body="$(probe_curl -6 --noproxy '*' -fsS --max-time "$IPV6_TIMEOUT_SEC" "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)"
   if [ -n "$v6_body" ]; then
@@ -2010,6 +2041,7 @@ probe_ipv6_direct_to_file() {
     fi
   fi
 
+  if ! is_valid_ip "$v6_ip"; then v6_reach=0; v6_ip=""; v6_cc=""; fi
   {
     printf '%s\n' "$v6_reach"
     printf '%s\n' "$(sanitize_field "$v6_ip")"
@@ -2022,6 +2054,7 @@ ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_WARP=""; ENV_ASN=""; ENV_ORG=""
 SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_WARP=""; SYS_ASN=""; SYS_ORG=""; SYS_ISP=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"
 
 ACTIVE_OK=0; ACTIVE_IP=""; ACTIVE_CC=""; ACTIVE_COLO=""; ACTIVE_WARP=""; ACTIVE_ASN=""; ACTIVE_ORG=""; ACTIVE_ISP=""; ACTIVE_REGION_STATUS="unknown"; ACTIVE_ASN_TYPE="unknown"; ACTIVE_IS_RELAY_VPS=0
+ACTIVE_META_CC=""
 ACTIVE_EVIDENCE=unavailable
 ACTIVE_SOURCE="offline"
 PROBE_ENABLED=0
@@ -2096,20 +2129,20 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
   done
 
   read_egress_file "${TMP_PROBE_DIR}/direct.out"
-  DIRECT_EVIDENCE=$RES_EVIDENCE; DIRECT_OK=$RES_OK; DIRECT_IP="$RES_IP"; DIRECT_CC="$RES_CC"; DIRECT_COLO="$RES_COLO"; DIRECT_WARP="$RES_WARP"; DIRECT_ASN="$RES_ASN"; DIRECT_ORG="$RES_ORG"; DIRECT_ISP="$RES_ISP"; DIRECT_REGION_STATUS="$RES_REGION_STATUS"; DIRECT_ASN_TYPE="$RES_ASN_TYPE"
+  DIRECT_META_CC=$RES_META_CC; DIRECT_EVIDENCE=$RES_EVIDENCE; DIRECT_OK=$RES_OK; DIRECT_IP="$RES_IP"; DIRECT_CC="$RES_CC"; DIRECT_COLO="$RES_COLO"; DIRECT_WARP="$RES_WARP"; DIRECT_ASN="$RES_ASN"; DIRECT_ORG="$RES_ORG"; DIRECT_ISP="$RES_ISP"; DIRECT_REGION_STATUS="$RES_REGION_STATUS"; DIRECT_ASN_TYPE="$RES_ASN_TYPE"
 
   if [ -n "$ENV_RAW_PRIMARY" ]; then
     read_egress_file "${TMP_PROBE_DIR}/env.out"
-    ENV_EVIDENCE=$RES_EVIDENCE; ENV_OK=$RES_OK; ENV_IP="$RES_IP"; ENV_CC="$RES_CC"; ENV_COLO="$RES_COLO"; ENV_WARP="$RES_WARP"; ENV_ASN="$RES_ASN"; ENV_ORG="$RES_ORG"; ENV_ISP="$RES_ISP"; ENV_REGION_STATUS="$RES_REGION_STATUS"; ENV_ASN_TYPE="$RES_ASN_TYPE"
+    ENV_META_CC=$RES_META_CC; ENV_EVIDENCE=$RES_EVIDENCE; ENV_OK=$RES_OK; ENV_IP="$RES_IP"; ENV_CC="$RES_CC"; ENV_COLO="$RES_COLO"; ENV_WARP="$RES_WARP"; ENV_ASN="$RES_ASN"; ENV_ORG="$RES_ORG"; ENV_ISP="$RES_ISP"; ENV_REGION_STATUS="$RES_REGION_STATUS"; ENV_ASN_TYPE="$RES_ASN_TYPE"
     [ "$ENV_OK" -ne 1 ] && ENV_PROXY_FAILED=1
   fi
 
   if [ -n "$SYS_PROXY_URL" ]; then
     if [ "$SYS_PROXY_URL" = "$ENV_RAW_PRIMARY" ]; then
-      SYS_EVIDENCE=$ENV_EVIDENCE; SYS_OK=$ENV_OK; SYS_IP="$ENV_IP"; SYS_CC="$ENV_CC"; SYS_COLO="$ENV_COLO"; SYS_WARP="$ENV_WARP"; SYS_ASN="$ENV_ASN"; SYS_ORG="$ENV_ORG"; SYS_ISP="$ENV_ISP"; SYS_REGION_STATUS="$ENV_REGION_STATUS"; SYS_ASN_TYPE="$ENV_ASN_TYPE"
+      SYS_META_CC=$ENV_META_CC; SYS_EVIDENCE=$ENV_EVIDENCE; SYS_OK=$ENV_OK; SYS_IP="$ENV_IP"; SYS_CC="$ENV_CC"; SYS_COLO="$ENV_COLO"; SYS_WARP="$ENV_WARP"; SYS_ASN="$ENV_ASN"; SYS_ORG="$ENV_ORG"; SYS_ISP="$ENV_ISP"; SYS_REGION_STATUS="$ENV_REGION_STATUS"; SYS_ASN_TYPE="$ENV_ASN_TYPE"
     else
       read_egress_file "${TMP_PROBE_DIR}/sys.out"
-      SYS_EVIDENCE=$RES_EVIDENCE; SYS_OK=$RES_OK; SYS_IP="$RES_IP"; SYS_CC="$RES_CC"; SYS_COLO="$RES_COLO"; SYS_WARP="$RES_WARP"; SYS_ASN="$RES_ASN"; SYS_ORG="$RES_ORG"; SYS_ISP="$RES_ISP"; SYS_REGION_STATUS="$RES_REGION_STATUS"; SYS_ASN_TYPE="$RES_ASN_TYPE"
+      SYS_META_CC=$RES_META_CC; SYS_EVIDENCE=$RES_EVIDENCE; SYS_OK=$RES_OK; SYS_IP="$RES_IP"; SYS_CC="$RES_CC"; SYS_COLO="$RES_COLO"; SYS_WARP="$RES_WARP"; SYS_ASN="$RES_ASN"; SYS_ORG="$RES_ORG"; SYS_ISP="$RES_ISP"; SYS_REGION_STATUS="$RES_REGION_STATUS"; SYS_ASN_TYPE="$RES_ASN_TYPE"
     fi
     [ "$SYS_OK" -ne 1 ] && SYS_PROXY_FAILED=1
   fi
@@ -2126,10 +2159,10 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
   active_was_light=0
   if [ -n "$ENV_RAW_PRIMARY" ] && [ "$ENV_OK" -eq 1 ]; then
     ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"
-    ACTIVE_EVIDENCE=$ENV_EVIDENCE; ACTIVE_OK=$ENV_OK; ACTIVE_IP="$ENV_IP"; ACTIVE_CC="$ENV_CC"; ACTIVE_COLO="$ENV_COLO"; ACTIVE_WARP="$ENV_WARP"; ACTIVE_ASN="$ENV_ASN"; ACTIVE_ORG="$ENV_ORG"; ACTIVE_ISP="$ENV_ISP"; ACTIVE_REGION_STATUS="$ENV_REGION_STATUS"; ACTIVE_ASN_TYPE="$ENV_ASN_TYPE"
+    ACTIVE_META_CC=$ENV_META_CC; ACTIVE_EVIDENCE=$ENV_EVIDENCE; ACTIVE_OK=$ENV_OK; ACTIVE_IP="$ENV_IP"; ACTIVE_CC="$ENV_CC"; ACTIVE_COLO="$ENV_COLO"; ACTIVE_WARP="$ENV_WARP"; ACTIVE_ASN="$ENV_ASN"; ACTIVE_ORG="$ENV_ORG"; ACTIVE_ISP="$ENV_ISP"; ACTIVE_REGION_STATUS="$ENV_REGION_STATUS"; ACTIVE_ASN_TYPE="$ENV_ASN_TYPE"
   elif [ -n "$SYS_PROXY_URL" ] && [ "$SYS_OK" -eq 1 ]; then
     ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"
-    ACTIVE_EVIDENCE=$SYS_EVIDENCE; ACTIVE_OK=$SYS_OK; ACTIVE_IP="$SYS_IP"; ACTIVE_CC="$SYS_CC"; ACTIVE_COLO="$SYS_COLO"; ACTIVE_WARP="$SYS_WARP"; ACTIVE_ASN="$SYS_ASN"; ACTIVE_ORG="$SYS_ORG"; ACTIVE_ISP="$SYS_ISP"; ACTIVE_REGION_STATUS="$SYS_REGION_STATUS"; ACTIVE_ASN_TYPE="$SYS_ASN_TYPE"
+    ACTIVE_META_CC=$SYS_META_CC; ACTIVE_EVIDENCE=$SYS_EVIDENCE; ACTIVE_OK=$SYS_OK; ACTIVE_IP="$SYS_IP"; ACTIVE_CC="$SYS_CC"; ACTIVE_COLO="$SYS_COLO"; ACTIVE_WARP="$SYS_WARP"; ACTIVE_ASN="$SYS_ASN"; ACTIVE_ORG="$SYS_ORG"; ACTIVE_ISP="$SYS_ISP"; ACTIVE_REGION_STATUS="$SYS_REGION_STATUS"; ACTIVE_ASN_TYPE="$SYS_ASN_TYPE"
     [ "$sys_enrich" -eq 0 ] && active_was_light=1
   elif [ -n "$ENV_RAW_PRIMARY" ]; then
     ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"
@@ -2139,7 +2172,7 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
     ACTIVE_OK=$SYS_OK
   else
     ACTIVE_SOURCE="direct"; ACTIVE_PROXY_URL=""
-    ACTIVE_EVIDENCE=$DIRECT_EVIDENCE; ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_WARP="$DIRECT_WARP"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_ISP="$DIRECT_ISP"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"
+    ACTIVE_META_CC=$DIRECT_META_CC; ACTIVE_EVIDENCE=$DIRECT_EVIDENCE; ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_WARP="$DIRECT_WARP"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_ISP="$DIRECT_ISP"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"
     [ "$direct_enrich" -eq 0 ] && active_was_light=1
   fi
 
@@ -2292,6 +2325,8 @@ resolve_host_ips() {
 DNS_STATUS="info"
 DNS_HAS_HIJACK=0
 DNS_HAS_FAKE_IP=0
+DNS_LOOKUPS=0
+WEB_FAKE=false; API_FAKE=false
 DNS_HAS_TLS_ERR=0
 DNS_UNREACHABLE_HOSTS=""
 DNS_MAX_RTT=0
@@ -2368,7 +2403,9 @@ probe_dns_egress_to_file() {
     is_valid_ip "$r_ip" || r_ip=""
   fi
 
-  if [ -n "$r_ip" ]; then
+  if [ -n "$r_ip" ] && [ "$r_ip" = "$ACTIVE_IP" ] && [ -n "$ACTIVE_META_CC" ]; then
+    r_cc="$ACTIVE_META_CC"
+  elif [ -n "$r_ip" ] && [ "$(classify_resolved_ip "$r_ip")" = public ]; then
     local c_proxy=""
     [ -n "$ACTIVE_PROXY_URL" ] && c_proxy="$(curl_proxy_arg "$ACTIVE_PROXY_URL")"
     local e_body=""
@@ -2377,7 +2414,7 @@ probe_dns_egress_to_file() {
     else
       e_body="$(probe_curl -4 --noproxy '*' -fsS --max-time "$FAST_TIMEOUT_SEC" "https://ipwho.is/${r_ip}" 2>/dev/null || true)"
     fi
-    if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+    if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "success")" != "false" ] && [ "$(json_get_path "$e_body" "ip")" = "$r_ip" ]; then
       r_cc="$(to_upper "$(json_get_path "$e_body" "country_code")")"
     else
       if [ -n "$c_proxy" ]; then
@@ -2385,7 +2422,7 @@ probe_dns_egress_to_file() {
       else
         e_body="$(probe_curl -4 --noproxy '*' -fsS --max-time "$FAST_TIMEOUT_SEC" "https://ipinfo.io/${r_ip}/json" 2>/dev/null || true)"
       fi
-      if [ -n "$e_body" ] && [ -n "$(json_get_path "$e_body" "ip")" ]; then
+      if [ -n "$e_body" ] && [ "$(json_get_path "$e_body" "ip")" = "$r_ip" ]; then
         r_cc="$(to_upper "$(json_get_path "$e_body" "country")")"
       fi
     fi
@@ -2478,6 +2515,7 @@ probe_endpoint_to_file() {
     printf '%s\n' "$tls_err"
     printf '%s\n' "$(sanitize_field "$ep_unreach")"
     printf '%s\n' "$ep_rtt"
+    [ -n "$ips" ] && printf '1\n' || printf '0\n'
   } > "$out_file"
 }
 
@@ -2568,7 +2606,9 @@ else
       IFS= read -r ep_t || ep_t=0
       IFS= read -r ep_u || true
       IFS= read -r ep_r || ep_r=0
+      IFS= read -r ep_lookup || ep_lookup=0
     } < "$ep_file"
+    [ "${ep_lookup:-0}" -eq 1 ] && DNS_LOOKUPS=$((DNS_LOOKUPS + 1))
     [ "${ep_h:-0}" -eq 1 ] && DNS_HAS_HIJACK=1
     [ "${ep_f:-0}" -eq 1 ] && DNS_HAS_FAKE_IP=1
     [ "${ep_t:-0}" -eq 1 ] && DNS_HAS_TLS_ERR=1
@@ -2576,8 +2616,10 @@ else
     [ "${ep_r:-0}" -gt "$DNS_MAX_RTT" ] && DNS_MAX_RTT="$ep_r"
     if [ "$ep_file" = "${TMP_PROBE_DIR}/ep_web.out" ]; then
       CLAUDE_AI_SUMMARY="$ep_sum"
+      [ "$ep_f" -eq 1 ] && WEB_FAKE=true
     else
       API_ANTHROPIC_SUMMARY="$ep_sum"
+      [ "$ep_f" -eq 1 ] && API_FAKE=true
     fi
   done
 
@@ -3520,7 +3562,7 @@ missing_check() { MISSING="${MISSING:+$MISSING, }$1"; }
 [ "$SYS_PROXY_PAC" -eq 1 ] && missing_check pac
 if [ "$PROBE_ENABLED" -ne 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ "$DNS_HAS_HIJACK" -eq 1 ]; then missing_check connectivity; fi
 if [ "$FULL_MODE" -eq 1 ]; then
-  [ -n "$DNS_RESOLVER_CC" ] || missing_check dns
+  { [ -n "$DNS_RESOLVER_CC" ] && [ "$DNS_LOOKUPS" -eq 2 ]; } || missing_check dns
   case "$IPV6_CODE" in ipv6_local_enabled|ipv6_unknown_region) missing_check ipv6 ;; esac
 else
   SKIPPED="direct, ipv6, local_dns"
@@ -3614,8 +3656,8 @@ EOF_DEDUCTIONS_JSON
   printf '      "env": { "enabled": %s, "primary": "%s" }\n' \
     "$([ "$ENV_PROXY_ENABLED" -eq 1 ] && echo true || echo false)" "$(json_escape "$ENV_PRIMARY_SAFE")"
   printf '    },\n'
-  printf '    "dns": { "status": "%s", "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
-    "$DNS_STATUS" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
+  printf '    "dns": { "status": "%s", "fakeIpByHost": {"claude.ai": %s, "api.anthropic.com": %s}, "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
+    "$DNS_STATUS" "$WEB_FAKE" "$API_FAKE" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
     "$DNS_LEAK_STATUS" "$(json_escape "$DNS_RESOLVER_IP_OUT")" "$(json_escape "$DNS_RESOLVER_CC")" "$([ "$OS_DNS_HAS_DOMESTIC" -eq 1 ] && echo true || echo false)"
   printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": %s, "localGatewayReachable": %s, "status": "%s" }\n' \
     "$(json_escape "$LOCAL_TZ")" "$(json_escape "$LOCAL_LOCALE")" "$([ "$TZ_MISMATCH" -eq 1 ] && echo true || echo false)" \
