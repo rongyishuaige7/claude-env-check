@@ -91,6 +91,7 @@ test('requestUrl supports SOCKS5 auth handshake and rejects unsupported auth met
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
   const upstreamPort = upstream.address().port;
 
+  let tunneled = false;
   let authUser = '';
   let authPass = '';
   const socksServer = net.createServer((client) => {
@@ -117,6 +118,7 @@ test('requestUrl supports SOCKS5 auth handshake and rejects unsupported auth met
         client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
         stage = 3;
         upstreamSock = net.connect({ host: '127.0.0.1', port: upstreamPort });
+        client.once('data', () => { tunneled = true; });
         client.pipe(upstreamSock);
         upstreamSock.pipe(client);
       }
@@ -143,6 +145,7 @@ test('requestUrl supports SOCKS5 auth handshake and rejects unsupported auth met
     });
     assert.equal(res.statusCode, 200);
     assert.equal(res.body, 'socks5-ok');
+    assert.equal(tunneled, true);
     assert.equal(authUser, 'bob');
     assert.equal(authPass, 's3cr3t');
 

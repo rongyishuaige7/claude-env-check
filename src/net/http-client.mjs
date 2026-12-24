@@ -326,12 +326,12 @@ function readExact(socket, length, timeoutMs) {
   });
 }
 
-async function openSocks5Tunnel({ proxyUrlObj, targetHost, targetPort, timeoutMs }) {
+async function openSocks5Tunnel({ proxyUrlObj, targetHost, targetPort, remainingTimeoutMs }) {
   const proxyPort = normalizePort(proxyUrlObj);
   const socket = await connectSocket({
     host: stripIpv6Brackets(proxyUrlObj.hostname),
     port: proxyPort,
-    timeoutMs,
+    timeoutMs: remainingTimeoutMs(),
   });
 
   try {
@@ -339,7 +339,7 @@ async function openSocks5Tunnel({ proxyUrlObj, targetHost, targetPort, timeoutMs
     const methods = hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]);
     socket.write(methods);
 
-    const greeting = await readExact(socket, 2, timeoutMs);
+    const greeting = await readExact(socket, 2, remainingTimeoutMs());
     if (greeting[0] !== 0x05) {
       throw new Error(`Invalid SOCKS version: ${greeting[0]}`);
     }
@@ -363,7 +363,7 @@ async function openSocks5Tunnel({ proxyUrlObj, targetHost, targetPort, timeoutMs
         passBuf,
       ]);
       socket.write(authReq);
-      const authRes = await readExact(socket, 2, timeoutMs);
+      const authRes = await readExact(socket, 2, remainingTimeoutMs());
       if (authRes[1] !== 0x00) {
         throw new Error('SOCKS5 username/password authentication failed');
       }
@@ -392,19 +392,19 @@ async function openSocks5Tunnel({ proxyUrlObj, targetHost, targetPort, timeoutMs
     ]);
     socket.write(connectReq);
 
-    const head = await readExact(socket, 4, timeoutMs);
+    const head = await readExact(socket, 4, remainingTimeoutMs());
     if (head[1] !== 0x00) {
       throw new Error(`SOCKS5 CONNECT failed with reply code 0x${head[1].toString(16)}`);
     }
 
     const atyp = head[3];
     if (atyp === 0x01) {
-      await readExact(socket, 6, timeoutMs);
+      await readExact(socket, 6, remainingTimeoutMs());
     } else if (atyp === 0x03) {
-      const lenBuf = await readExact(socket, 1, timeoutMs);
-      await readExact(socket, lenBuf[0] + 2, timeoutMs);
+      const lenBuf = await readExact(socket, 1, remainingTimeoutMs());
+      await readExact(socket, lenBuf[0] + 2, remainingTimeoutMs());
     } else if (atyp === 0x04) {
-      await readExact(socket, 18, timeoutMs);
+      await readExact(socket, 18, remainingTimeoutMs());
     } else {
       throw new Error(`Unsupported SOCKS5 address type: 0x${atyp.toString(16)}`);
     }
@@ -439,7 +439,7 @@ function performHttpOverStream({ stream, urlObj, method, headers, timeoutMs }) {
     const req = transport.request({
       host: stripIpv6Brackets(urlObj.hostname),
       port: normalizePort(urlObj),
-      agent: false,
+      // agent:false creates a new Agent and bypasses the supplied tunnel.
       createConnection: () => stream,
       method,
       path: `${urlObj.pathname}${urlObj.search}`,
@@ -563,7 +563,7 @@ export async function requestUrl(url, options = {}) {
           proxyUrlObj,
           targetHost: urlObj.hostname,
           targetPort,
-          timeoutMs: remainingTimeoutMs(),
+          remainingTimeoutMs,
         });
       } else {
         throw new Error(`Unsupported proxy protocol: ${proxyUrlObj.protocol}`);
