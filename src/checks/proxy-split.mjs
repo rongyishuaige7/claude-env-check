@@ -51,6 +51,7 @@ export function parseMacScutilProxy(stdout) {
 
   const primary = https || http || socks || null;
   const pacEnabled = map.ProxyAutoConfigEnable === '1';
+  const excludeSimpleHostnames = map.ExcludeSimpleHostnames === '1';
 
   return {
     enabled: Boolean(primary || pacEnabled),
@@ -59,6 +60,7 @@ export function parseMacScutilProxy(stdout) {
     https,
     socks,
     pacEnabled,
+    excludeSimpleHostnames,
     exceptions,
   };
 }
@@ -179,16 +181,42 @@ export function parseLinuxGsettingsProxy(values = {}) {
   };
 }
 
-function normalizeProxyHostPort(rawUrl) {
+export function normalizeProxyHostPort(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   try {
     const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl.trim())
       ? rawUrl.trim()
       : `http://${rawUrl.trim()}`;
     const u = new URL(withScheme);
-    return `${u.hostname.toLowerCase()}:${u.port || ''}`;
+    const bareHost = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    return `${bareHost}:${u.port || ''}`;
   } catch {
     return rawUrl.trim().toLowerCase();
+  }
+}
+
+function isAdjacentLoopbackDualPort(rawA, rawB) {
+  try {
+    const parse = (r) => {
+      const s = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(r.trim()) ? r.trim() : `http://${r.trim()}`;
+      return new URL(s);
+    };
+    const a = parse(rawA);
+    const b = parse(rawB);
+    const hostA = a.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const hostB = b.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const isLoop = (h) => h === '127.0.0.1' || h === 'localhost' || h === '::1';
+    if (!isLoop(hostA) || !isLoop(hostB)) return false;
+    const isHttp = (p) => p === 'http:' || p === 'https:';
+    const isSocks = (p) => p === 'socks:' || p === 'socks5:' || p === 'socks5h:';
+    const differentProtoFamily = (isHttp(a.protocol) && isSocks(b.protocol)) || (isSocks(a.protocol) && isHttp(b.protocol));
+    if (!differentProtoFamily) return false;
+    const portA = Number(a.port);
+    const portB = Number(b.port);
+    // Standard dual-port proxy clients (ClashX 7890/7891, v2rayN 10809/10808, Surge 6152/6153, SSX-NG 1087/1086)
+    return Number.isInteger(portA) && Number.isInteger(portB) && Math.abs(portA - portB) === 1;
+  } catch {
+    return false;
   }
 }
 
@@ -226,7 +254,12 @@ export function readEnvProxies(env = process.env) {
   if (allUpper && allLower && normalizeProxyHostPort(allUpper) !== normalizeProxyHostPort(allLower)) {
     conflicts.push('ALL_PROXY vs all_proxy');
   }
-  if (httpsProxyRaw && allProxyRaw && normalizeProxyHostPort(httpsProxyRaw) !== normalizeProxyHostPort(allProxyRaw)) {
+  if (
+    httpsProxyRaw &&
+    allProxyRaw &&
+    normalizeProxyHostPort(httpsProxyRaw) !== normalizeProxyHostPort(allProxyRaw) &&
+    !isAdjacentLoopbackDualPort(httpsProxyRaw, allProxyRaw)
+  ) {
     conflicts.push('HTTPS_PROXY vs ALL_PROXY');
   }
 
@@ -285,7 +318,7 @@ export function checkNoProxyRisk(noProxy) {
  * Missing loopback bypass can break Claude Code OAuth browser callbacks and local loopback gateways.
  * @param {string[] | string | null | undefined} entriesOrCsv
  */
-export function checkLoopbackBypass(entriesOrCsv) {
+export function checkLoopbackBypass(entriesOrCsv, opts = {}) {
   const rawList = Array.isArray(entriesOrCsv)
     ? entriesOrCsv
     : typeof entriesOrCsv === 'string'
@@ -295,10 +328,19 @@ export function checkLoopbackBypass(entriesOrCsv) {
   const tokens = rawList.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
   const hasWildcard = tokens.includes('*');
   const hasLocalhost =
-    hasWildcard || tokens.some((t) => t === 'localhost' || t === '.localhost' || t === '<local>');
+    hasWildcard ||
+    Boolean(opts.excludeSimpleHostnames) ||
+    tokens.some((t) => t === 'localhost' || t === '.localhost' || t === '*.localhost' || t === '<local>');
   const has127 =
     hasWildcard ||
-    tokens.some((t) => t === '127.0.0.1' || t === '127.0.0.0/8' || t === '127.0.0.1/32');
+    tokens.some(
+      (t) =>
+        t === '127.0.0.1' ||
+        t === '127.0.0.0/8' ||
+        t === '127.0.0.1/32' ||
+        t === '127/8' ||
+        t.startsWith('127.0.0.')
+    );
 
   const missingItems = [];
   if (!hasLocalhost) missingItems.push('localhost');
@@ -312,6 +354,7 @@ export function checkLoopbackBypass(entriesOrCsv) {
 
 /**
  * Parse macOS `netstat -rn -f inet` output to detect active TUN/VPN default or split-default routes.
+ * Note: Column 4 (`cols[3]`) is always Netif; an optional column 5 (`Expire`) may follow.
  * @param {string} stdout
  */
 export function parseMacNetstatTun(stdout) {
@@ -324,14 +367,15 @@ export function parseMacNetstatTun(stdout) {
     const cols = trimmed.split(/\s+/);
     if (cols.length < 4) continue;
     const dest = cols[0];
-    const iface = cols[cols.length - 1];
+    const iface = cols[3];
     const isTunIface = /^(u?tun\d+|wg\d+|ipsec\d+|ppp\d+)$/i.test(iface);
     const isOverlayDest =
       dest === 'default' ||
       dest === '0/1' ||
       dest === '128.0/1' ||
       dest === '1' ||
-      dest.startsWith('198.18.');
+      dest.startsWith('198.18.') ||
+      dest.startsWith('198.18/');
     if (isTunIface && isOverlayDest) {
       return { active: true, iface, mode: 'route_table' };
     }
@@ -419,7 +463,7 @@ export async function detectTunInterface(deps = {}) {
         [
           '-NoProfile',
           '-Command',
-          "Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','0.0.0.0/1','128.0.0.0/1' } | Select-Object DestinationPrefix,InterfaceAlias | ConvertTo-Json -Compress",
+          "Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','0.0.0.0/1','128.0.0.0/1','198.18.0.0/15' } | Select-Object DestinationPrefix,InterfaceAlias | ConvertTo-Json -Compress",
         ],
         { timeout: 3000 }
       );
@@ -515,8 +559,10 @@ export async function detectProxyConfig(deps = {}) {
 
   const loopbackSources = [];
   const missingItemsSet = new Set();
-  if (systemProxy.enabled && !systemProxy.pacEnabled && systemProxy.exceptions.length > 0) {
-    const sysLoop = checkLoopbackBypass(systemProxy.exceptions);
+  if (systemProxy.enabled && !systemProxy.pacEnabled) {
+    const sysLoop = checkLoopbackBypass(systemProxy.exceptions, {
+      excludeSimpleHostnames: Boolean(systemProxy.excludeSimpleHostnames),
+    });
     if (sysLoop.missingLoopback) {
       loopbackSources.push('system');
       for (const item of sysLoop.missingItems) missingItemsSet.add(item);
@@ -636,8 +682,19 @@ export function evaluateProxySplit({ proxyConfig, egress, dnsHasFakeIp = false }
     };
   }
 
-  // Both set, check whether they diverge to different exit regions
+  // Both set: catch broken/dead terminal proxy even when system proxy succeeds, or region divergence
   if (sysOn && envOn) {
+    if (egress?.envProxyFailed && sysProbe?.ok) {
+      return {
+        status: 'warn',
+        code: 'env_proxy_unreachable',
+        sysOn,
+        envOn,
+        envProxy: proxyConfig?.env?.primary || null,
+        sysProxy: proxyConfig?.system?.url || null,
+        ...extra,
+      };
+    }
     const envCountry = envProbe?.countryCode || null;
     const sysCountry = sysProbe?.countryCode || null;
     if (envCountry && sysCountry && envCountry !== sysCountry) {

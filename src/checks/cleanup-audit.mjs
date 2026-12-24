@@ -41,8 +41,11 @@ async function detectRunningClaudeProcesses({ platform, execFile, ownPid }) {
         // Ignore this diagnostic tool itself
         if (/(claude-env-check|check\.sh|cleanup-audit)/i.test(comm)) continue;
         const base = path.basename(comm);
-        if (/^claude$/i.test(base) || /Claude\.app|AnthropicClaude|claudefordesktop/i.test(comm)) {
-          hits.push(base || 'claude');
+        if (
+          /^claude$/i.test(base) ||
+          /Claude\.app|AnthropicClaude|claudefordeskto|\/claude\/versions\//i.test(comm)
+        ) {
+          hits.push(/\/claude\/versions\//i.test(comm) ? 'claude' : base || 'claude');
         }
       }
       return [...new Set(hits)];
@@ -53,7 +56,7 @@ async function detectRunningClaudeProcesses({ platform, execFile, ownPid }) {
         [
           '-NoProfile',
           '-Command',
-          "Get-Process | Where-Object { $_.ProcessName -match '^claude' } | Select-Object -ExpandProperty ProcessName",
+          "Get-Process | Where-Object { $_.ProcessName -match '^(claude|AnthropicClaude)$' } | Select-Object -ExpandProperty ProcessName",
         ],
         { timeout: 2500 }
       );
@@ -144,7 +147,10 @@ export async function runCleanupAudit(deps = {}) {
     path.join(homeDir, '.claude', 'CLAUDE.md'),
     path.join(homeDir, '.claude', 'skills'),
     path.join(homeDir, '.claude', 'settings.json'),
+    path.join(homeDir, '.claude', 'settings.local.json'),
     path.join(homeDir, '.claude', 'mcp.json'),
+    path.join(homeDir, '.claude', 'agents'),
+    path.join(homeDir, '.claude', 'commands'),
   ];
   const backupChecks = await Promise.all(
     backupTargets.map(async (p) => ((await pathExists(p, accessFn)) ? formatDisplayPath(p, homeDir) : null))

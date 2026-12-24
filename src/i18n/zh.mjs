@@ -43,6 +43,7 @@ export const zh = {
     off: '未设置',
     unreachable: '不可达（无泄露）',
     ipv6LocalOn: '未泄露（但网卡 IPv6 未关）',
+    lookupFailed: '探测失败',
     reachable: '可达',
     dnsLeakTag: '(DNS泄露)',
     fakeIpTag: 'Clash/Mihomo Fake-IP（正常代理接管）',
@@ -60,7 +61,7 @@ export const zh = {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',
       detail: '所有公网 IP 查询源均超时或失败，请检查代理端口是否存活或放宽 --timeout。',
-      fix: 'node bin/claude-env-check.mjs --timeout 8000',
+      fix: 'claude-env-check --timeout 8000',
     },
     egress_unsupported_region: {
       title: '出口地区不在 Anthropic 支持列表内',
@@ -102,7 +103,22 @@ export const zh = {
     ipv6_unsupported_leak: {
       title: '检测到 IPv6 裸连泄露（高危）',
       detail: (m) => `直连 IPv6 出口落在 ${m.countryCode || '不受支持地区'}，而代理仅接管了 IPv4；双栈请求可能直接暴露真实地区。`,
-      fix: 'macOS 排查命令: networksetup -setv6off "Wi-Fi"  (或在代理中开启 IPv6 接管)',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '请在 Windows 网卡属性中取消勾选 IPv6，或在代理客户端开启 IPv6 接管。'
+          : platform === 'linux'
+            ? 'sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1  (或在代理中开启 IPv6 接管)'
+            : 'macOS 排查命令: networksetup -setv6off "Wi-Fi"  (或在代理中开启 IPv6 接管)',
+    },
+    ipv6_unknown_region: {
+      title: '检测到直连 IPv6 可达但归属地区未知',
+      detail: '直连 IPv6 未被代理阻断，但查询源未能确认其所属国家/地区，存在绕过代理泄露风险。',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '建议在 Windows 网卡属性中禁用 IPv6，或确认代理已接管 IPv6 流量。'
+          : platform === 'linux'
+            ? '建议关闭系统 IPv6 或确认代理客户端已接管 IPv6 流量。'
+            : 'macOS 关闭 Wi-Fi IPv6: networksetup -setv6off "Wi-Fi"',
     },
     ipv6_region_split: {
       title: 'IPv4 与 IPv6 出口地区不一致',
@@ -115,7 +131,12 @@ export const zh = {
         m.hasCnGlobalV6
           ? '当前探测未直连，但本地网卡分配了国内运营商 IPv6 地址；代理崩溃或电脑休眠唤醒瞬间可能通过 IPv6 裸连。'
           : '当前探测未直连，但本地网卡已启用公网 IPv6；为防代理抖动瞬间泄漏，建议关闭系统网卡 IPv6。',
-      fix: 'macOS 关闭 Wi-Fi IPv6: networksetup -setv6off "Wi-Fi"',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '建议在 Windows 网络适配器属性中取消勾选 Internet 协议版本 6 (TCP/IPv6)。'
+          : platform === 'linux'
+            ? 'Linux 临时禁用: sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1'
+            : 'macOS 关闭 Wi-Fi IPv6: networksetup -setv6off "Wi-Fi"',
     },
     no_proxy_bypass: {
       title: 'NO_PROXY 规则绕过了 Anthropic 域名',
@@ -125,12 +146,27 @@ export const zh = {
     proxy_split_system_vs_terminal: {
       title: '浏览器走了代理，但终端直连（分流分裂）',
       detail: (m) => `系统代理已开启（出口 ${m.sysCountry || '?'}），但终端未设置 HTTP(S)_PROXY（直连出口 ${m.directCountry || '?'}）。Claude 网页版正常，Claude Code 会直接裸连封号。`,
-      fix: 'export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '$env:HTTPS_PROXY="http://127.0.0.1:<端口>"; $env:HTTP_PROXY="http://127.0.0.1:<端口>"'
+          : 'export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>',
     },
     proxy_env_missing_tun_masked: {
       title: '系统代理已开但终端环境变量为空',
-      detail: '当前直连与系统代理同出口（可能开启了 TUN 模式）。若日后关闭 TUN，Claude Code 将直接裸连。',
-      fix: '建议同时在 ~/.zshrc 配置 HTTPS_PROXY / ALL_PROXY，或确保 TUN 始终开启。',
+      detail: (m) =>
+        m.tunActive
+          ? '当前已检测到 TUN 接管且直连与系统代理同出口，但若日后关闭 TUN，Claude Code 将直接裸连。'
+          : '当前直连与系统代理同出口（可能开启了 TUN 模式）或离线未核对。若日后关闭 TUN，Claude Code 将直接裸连。',
+      fix: '建议同时在 shell 配置 HTTPS_PROXY / ALL_PROXY，或确保 TUN 始终开启。',
+    },
+    proxy_env_unreachable: {
+      title: '终端代理端口不可达（系统代理正常）',
+      detail: (m) =>
+        `终端环境变量指向 ${m.envProxy || '无效代理'} 但探测失败，而系统代理 (${m.sysProxy || '已开启'}) 正常；Claude Code 在当前终端将无法联网。`,
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '检查并修正 $env:HTTPS_PROXY / $env:ALL_PROXY，使其指向当前活跃代理端口。'
+          : '检查并修正 ~/.zshrc 中的 HTTPS_PROXY / ALL_PROXY，使其与系统代理端口一致。',
     },
     proxy_system_env_mismatch: {
       title: '系统代理与终端代理出口地区不一致',
@@ -156,12 +192,18 @@ export const zh = {
     proxy_env_var_conflict: {
       title: '终端代理环境变量存在多值或大小写冲突',
       detail: (m) => `检测到配置冲突: ${(m.conflicts || []).join('、')}，不同 CLI 程序可能分别走了不同端口。`,
-      fix: '执行 env | grep -i proxy 核对并统一大小写及端口配置。',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '执行 Get-ChildItem Env:*proxy* 核对并统一端口配置。'
+          : '执行 env | grep -i proxy 核对并统一大小写及端口配置。',
     },
     dns_hijack: {
       title: 'Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）',
       detail: 'claude.ai 或 api.anthropic.com 被解析到了本地回环/私网地址，请检查本机 hosts 或 DNS 设置。',
-      fix: '检查命令: grep -E "claude|anthropic" /etc/hosts',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '检查 hosts 文件: C:\\Windows\\System32\\drivers\\etc\\hosts'
+          : '检查命令: grep -E "claude|anthropic" /etc/hosts',
     },
     tls_verification_failed: {
       title: 'HTTPS 证书校验失败',
@@ -196,11 +238,6 @@ export const zh = {
         `Fake-IP 模式下 claude.ai 由代理远端代解析，风险较低；但系统底层 DNS 探测出口仍在 ${m.resolverCountry || '国内'}，关闭 TUN 后将立即回落直出。`,
       fix: null,
     },
-    clash_fake_ip_detected: {
-      title: '检测到 Fake-IP 解析 (198.18.0.0/15)',
-      detail: '这是 Clash / Mihomo / Surge TUN 模式的正常虚 IP 接管，并非 DNS 劫持。',
-      fix: null,
-    },
     tls_reject_unauthorized_disabled: {
       title: '检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（证书校验被关闭）',
       detail: '该环境变量会让 Node/Claude Code 跳过 HTTPS 证书验证，极易导致 TLS 异常或中间人风险。',
@@ -216,14 +253,19 @@ export const zh = {
       detail: (m) => `已启用 ${(m.keys || []).join(', ')}，请求将路由至云厂商托管端点而非 claude.ai 个人订阅。`,
       fix: null,
     },
+    claude_settings_parse_error: {
+      title: 'Claude Code 配置文件存在 JSON 语法错误',
+      detail: (m) => `无法解析 ${(m.files || ['~/.claude/settings.json']).join(', ')}，其中配置的代理或网关规则可能已静默失效。`,
+      fix: '请检查该 JSON 文件是否有尾随逗号、注释或语法错误。',
+    },
     claude_settings_no_proxy_bypass: {
-      title: '~/.claude/settings.json 中的 NO_PROXY 绕过了 Anthropic',
-      detail: 'Claude Code 配置文件内的 env.NO_PROXY 会覆盖直连策略导致裸连。',
-      fix: '请检查 ~/.claude/settings.json 中的 env.NO_PROXY 字段（无需改任何密钥）。',
+      title: 'Claude Code 配置中的 NO_PROXY 绕过了 Anthropic',
+      detail: (m) => `${m.source || '~/.claude/settings.json'} 内的 env.NO_PROXY 会覆盖直连策略导致裸连。`,
+      fix: (m) => `请检查 ${m.source || '~/.claude/settings.json'} 中的 env.NO_PROXY 字段（无需改任何密钥）。`,
     },
     claude_settings_proxy_conflict: {
-      title: '~/.claude/settings.json 代理配置与终端不一致',
-      detail: (m) => `settings.json 指定了 ${m.settingsProxy}，与当前终端代理不一致。`,
+      title: 'Claude Code 代理配置与终端不一致',
+      detail: (m) => `${m.source || '~/.claude/settings.json'} 指定了 ${m.settingsProxy}，与当前终端代理不一致。`,
       fix: null,
     },
     claude_local_gateway: {

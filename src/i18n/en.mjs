@@ -43,6 +43,7 @@ export const en = {
     off: 'OFF',
     unreachable: 'Unreachable (Safe)',
     ipv6LocalOn: 'No leak (NIC IPv6 ON)',
+    lookupFailed: 'Lookup failed',
     reachable: 'Reachable',
     dnsLeakTag: '(DNS leak)',
     fakeIpTag: 'Clash/Mihomo Fake-IP (Valid TUN)',
@@ -60,7 +61,7 @@ export const en = {
     egress_probe_failed: {
       title: 'Could not determine public egress IP',
       detail: 'All public IP lookup providers failed or timed out. Verify proxy reachability or raise --timeout.',
-      fix: 'node bin/claude-env-check.mjs --en --timeout 8000',
+      fix: 'claude-env-check --en --timeout 8000',
     },
     egress_unsupported_region: {
       title: 'Egress country is unsupported by Anthropic',
@@ -102,7 +103,20 @@ export const en = {
     ipv6_unsupported_leak: {
       title: 'Direct IPv6 leak into unsupported region',
       detail: (m) => `Direct IPv6 resolves from ${m.countryCode || 'unsupported region'} while your proxy only covers IPv4.`,
-      fix: 'Disable IPv6 on the active interface or route IPv6 through your proxy/TUN.',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Disable IPv6 in Windows network adapter properties or route IPv6 through your proxy/TUN.'
+          : platform === 'linux'
+            ? 'sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1 (or route IPv6 via proxy/TUN)'
+            : 'macOS: networksetup -setv6off "Wi-Fi" (or route IPv6 through your proxy/TUN)',
+    },
+    ipv6_unknown_region: {
+      title: 'Direct IPv6 reachable with unverified region',
+      detail: 'Direct IPv6 bypasses your proxy, but the lookup provider could not verify its country code.',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Disable IPv6 on the active Windows adapter or route IPv6 via TUN.'
+          : 'Disable interface IPv6 or ensure your proxy/TUN handles IPv6 traffic.',
     },
     ipv6_region_split: {
       title: 'IPv4 and IPv6 egress countries differ',
@@ -115,7 +129,12 @@ export const en = {
         m.hasCnGlobalV6
           ? 'Direct IPv6 probe is currently blocked, but a domestic ISP IPv6 prefix is bound locally and can leak during proxy reconnect or sleep wake.'
           : 'Direct IPv6 probe is blocked, but a global IPv6 address remains enabled locally; disable NIC IPv6 to prevent reconnect leaks.',
-      fix: 'macOS: networksetup -setv6off "Wi-Fi" (or uncheck IPv6 in Windows adapter properties)',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Uncheck Internet Protocol Version 6 (TCP/IPv6) in Windows adapter properties.'
+          : platform === 'linux'
+            ? 'Linux: sudo sysctl -w net.ipv6.conf.all.disable_ipv6=1'
+            : 'macOS: networksetup -setv6off "Wi-Fi"',
     },
     no_proxy_bypass: {
       title: 'NO_PROXY bypasses Anthropic domains',
@@ -125,12 +144,27 @@ export const en = {
     proxy_split_system_vs_terminal: {
       title: 'Proxy split: Browser proxied, terminal direct',
       detail: (m) => `System proxy is ON (${m.sysCountry || '?'}) while terminal proxy env is empty (direct ${m.directCountry || '?'}). Claude Web works, but Claude Code leaks direct.`,
-      fix: 'export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '$env:HTTPS_PROXY="http://127.0.0.1:<PORT>"; $env:HTTP_PROXY="http://127.0.0.1:<PORT>"'
+          : 'export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>',
     },
     proxy_env_missing_tun_masked: {
       title: 'System proxy ON, terminal env vars unset',
-      detail: 'Direct IP currently matches system proxy (likely masked by TUN mode). Disabling TUN would expose Claude Code.',
+      detail: (m) =>
+        m.tunActive
+          ? 'Active TUN takeover matches your system proxy today, but disabling TUN would expose Claude Code directly.'
+          : 'Direct IP currently matches system proxy (likely masked by TUN mode). Disabling TUN would expose Claude Code.',
       fix: 'Also export HTTPS_PROXY / ALL_PROXY in your shell profile as a safeguard.',
+    },
+    proxy_env_unreachable: {
+      title: 'Terminal proxy port unreachable (OS proxy works)',
+      detail: (m) =>
+        `Shell proxy (${m.envProxy || 'configured'}) failed while OS system proxy (${m.sysProxy || 'ON'}) is working; Claude Code in this shell will fail to connect.`,
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Update $env:HTTPS_PROXY / $env:ALL_PROXY to match your running proxy port.'
+          : 'Update HTTPS_PROXY / ALL_PROXY in your shell profile to match your active proxy port.',
     },
     proxy_system_env_mismatch: {
       title: 'System proxy and terminal proxy exit in different countries',
@@ -156,12 +190,18 @@ export const en = {
     proxy_env_var_conflict: {
       title: 'Conflicting proxy environment variables',
       detail: (m) => `Detected mismatch across ${(m.conflicts || []).join(', ')}; different CLI tools may hit different exits.`,
-      fix: 'Run env | grep -i proxy and align uppercase/lowercase variables.',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Run Get-ChildItem Env:*proxy* and align proxy port settings.'
+          : 'Run env | grep -i proxy and align uppercase/lowercase variables.',
     },
     dns_hijack: {
       title: 'Anthropic DNS resolves to loopback or private IP',
       detail: 'claude.ai or api.anthropic.com resolved to a local/private address (possible hosts override or DNS hijack).',
-      fix: 'Inspect local hosts file: grep -E "claude|anthropic" /etc/hosts',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Inspect hosts file: C:\\Windows\\System32\\drivers\\etc\\hosts'
+          : 'Inspect local hosts file: grep -E "claude|anthropic" /etc/hosts',
     },
     tls_verification_failed: {
       title: 'TLS certificate verification failed',
@@ -196,11 +236,6 @@ export const en = {
         `Fake-IP proxies claude.ai lookups safely, though raw DNS egress still hits ${m.resolverCountry || 'domestic'} ISP if TUN stops.`,
       fix: null,
     },
-    clash_fake_ip_detected: {
-      title: 'Fake-IP detected (198.18.0.0/15)',
-      detail: 'Normal virtual IP assignment from Clash / Mihomo / Surge TUN mode, not DNS hijacking.',
-      fix: null,
-    },
     tls_reject_unauthorized_disabled: {
       title: 'NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS checks',
       detail: 'TLS certificate validation is turned off globally, exposing Claude Code to MITM or handshake errors.',
@@ -216,14 +251,19 @@ export const en = {
       detail: (m) => `Enabled ${(m.keys || []).join(', ')}; traffic routes to cloud provider endpoints instead of claude.ai.`,
       fix: null,
     },
+    claude_settings_parse_error: {
+      title: 'Invalid JSON syntax in Claude Code settings',
+      detail: (m) => `Failed to parse ${(m.files || ['~/.claude/settings.json']).join(', ')}; proxy or gateway rules inside may be ignored.`,
+      fix: 'Fix JSON syntax errors (such as trailing commas or comments) in the affected settings file.',
+    },
     claude_settings_no_proxy_bypass: {
-      title: 'NO_PROXY in ~/.claude/settings.json bypasses Anthropic',
-      detail: 'env.NO_PROXY inside Claude Code settings will force direct connections.',
-      fix: 'Remove Anthropic/wildcard entries from env.NO_PROXY in ~/.claude/settings.json.',
+      title: 'NO_PROXY in Claude Code settings bypasses Anthropic',
+      detail: (m) => `env.NO_PROXY inside ${m.source || '~/.claude/settings.json'} will force direct connections.`,
+      fix: (m) => `Remove Anthropic/wildcard entries from env.NO_PROXY in ${m.source || '~/.claude/settings.json'}.`,
     },
     claude_settings_proxy_conflict: {
-      title: '~/.claude/settings.json proxy differs from shell proxy',
-      detail: (m) => `settings.json sets ${m.settingsProxy}, which differs from your active shell proxy.`,
+      title: 'Claude Code settings proxy differs from shell proxy',
+      detail: (m) => `${m.source || '~/.claude/settings.json'} sets ${m.settingsProxy}, which differs from your active shell proxy.`,
       fix: null,
     },
     claude_local_gateway: {

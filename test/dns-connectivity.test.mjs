@@ -21,6 +21,8 @@ test('passes with Clash Fake-IP and reachable TLS endpoints (even on HTTP 403 ch
   const res = await runDnsConnectivityCheck(
     { proxyUrl: null, timeoutMs: 1000 },
     {
+      skipSystemDns: true,
+      skipDnsEgress: true,
       dnsLookup: async () => [{ address: '198.18.0.42', family: 4 }],
       httpClient: async () => ({
         statusCode: 403,
@@ -39,6 +41,8 @@ test('fails on loopback DNS hijack', async () => {
   const res = await runDnsConnectivityCheck(
     { proxyUrl: null, timeoutMs: 1000 },
     {
+      skipSystemDns: true,
+      skipDnsEgress: true,
       dnsLookup: async () => [{ address: '127.0.0.1', family: 4 }],
       httpClient: async () => {
         throw new Error('ECONNREFUSED');
@@ -53,6 +57,8 @@ test('passes at 1400ms and warns only when RTT exceeds 2000ms', async () => {
   const normal = await runDnsConnectivityCheck(
     { proxyUrl: null, timeoutMs: 3000 },
     {
+      skipSystemDns: true,
+      skipDnsEgress: true,
       dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
       httpClient: async () => ({
         statusCode: 200,
@@ -67,6 +73,8 @@ test('passes at 1400ms and warns only when RTT exceeds 2000ms', async () => {
   const slow = await runDnsConnectivityCheck(
     { proxyUrl: null, timeoutMs: 3000 },
     {
+      skipSystemDns: true,
+      skipDnsEgress: true,
       dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
       httpClient: async () => ({
         statusCode: 200,
@@ -135,4 +143,35 @@ test('detects real DNS leak without Fake-IP vs harmless Fake-IP underlying domes
   );
   assert.equal(safeFakeIp.leakStatus, 'fakeip_domestic_underlying');
   assert.equal(safeFakeIp.status, 'pass');
+});
+
+test('ignores macOS scoped DNS when global DNS exists and avoids false dns_hijack when explicit proxy succeeds', async () => {
+  const macScoped = parseMacScutilDns(`
+DNS configuration
+resolver #1
+  nameserver[0] : 198.18.0.2
+DNS configuration (for scoped queries)
+resolver #1
+  nameserver[0] : 114.114.114.114
+`);
+  assert.deepEqual(macScoped, ['198.18.0.2']);
+
+  // Pure HTTP proxy resolves DNS remotely; poisoned local ISP DNS must NOT trigger -25 dns_hijack if HTTPS via proxy works
+  const proxied = await runDnsConnectivityCheck(
+    { proxyUrl: 'http://127.0.0.1:7890', timeoutMs: 1000 },
+    {
+      skipSystemDns: true,
+      skipDnsEgress: true,
+      dnsLookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      httpClient: async () => ({
+        statusCode: 200,
+        timingMs: 120,
+        tlsAuthorized: true,
+        body: '',
+      }),
+    }
+  );
+  assert.equal(proxied.status, 'pass');
+  assert.equal(proxied.hasHijack, false);
+  assert.equal(proxied.endpoints[0].localDnsPoisoned, true);
 });

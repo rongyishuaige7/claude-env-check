@@ -15,8 +15,10 @@ import {
 } from '../src/checks/proxy-split.mjs';
 import { redactProxyUrl } from '../src/net/redact.mjs';
 
-test('redacts credentials in proxy URLs', () => {
+test('redacts credentials in proxy URLs including passwords containing @', () => {
   assert.equal(redactProxyUrl('http://alice:s3cr3t@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(redactProxyUrl('http://alice:p@ss@127.0.0.1:7890'), 'http://***@127.0.0.1:7890');
+  assert.equal(redactProxyUrl('alice:p@ss@127.0.0.1:7890'), '***@127.0.0.1:7890');
   assert.equal(redactProxyUrl('socks5://user:pass@proxy.local:1080/'), 'socks5://***@proxy.local:1080');
   assert.equal(redactProxyUrl('http://127.0.0.1:7890'), 'http://127.0.0.1:7890');
 });
@@ -177,4 +179,50 @@ test('checks OAuth localhost bypass, env case/port conflicts, and missing TUN wa
   assert.equal(splitEval.missingTunWarning, true);
   assert.equal(splitEval.loopbackMissing, true);
   assert.ok(splitEval.envConflicts.length >= 1);
+});
+
+test('handles macOS netstat Expire column, 198.18/15 CIDR, ExcludeSimpleHostnames, and adjacent dual-port loopback proxies', () => {
+  assert.deepEqual(
+    parseMacNetstatTun('default 192.168.0.1 UGScg en0\n198.18/15 198.18.0.1 UGSc utun1024 1198\n'),
+    { active: true, iface: 'utun1024', mode: 'route_table' }
+  );
+
+  const macParsed = parseMacScutilProxy(`
+<dictionary> {
+  ExcludeSimpleHostnames : 1
+  ExceptionsList : <array> {
+    0 : 127/8
+  }
+  HTTPEnable : 1
+  HTTPProxy : 127.0.0.1
+  HTTPPort : 7890
+}`);
+  assert.equal(macParsed.excludeSimpleHostnames, true);
+  assert.equal(
+    checkLoopbackBypass(macParsed.exceptions, { excludeSimpleHostnames: macParsed.excludeSimpleHostnames }).missingLoopback,
+    false
+  );
+
+  // Adjacent loopback HTTP + SOCKS5 ports (ClashX 7890/7891, v2rayN 10809/10808) are NOT conflicting tools
+  const dualPort = readEnvProxies({
+    HTTPS_PROXY: 'http://127.0.0.1:7890',
+    ALL_PROXY: 'socks5://127.0.0.1:7891',
+  });
+  assert.deepEqual(dualPort.conflicts, []);
+
+  // Dead env proxy while OS system proxy succeeds must flag env_proxy_unreachable
+  const deadEnv = evaluateProxySplit({
+    proxyConfig: {
+      system: { enabled: true, url: 'http://127.0.0.1:7890' },
+      env: { enabled: true, primary: 'http://127.0.0.1:19999' },
+      noProxyRisk: { bypassed: false },
+    },
+    egress: {
+      envProxyFailed: true,
+      envProxy: { ok: false },
+      systemProxy: { ok: true, countryCode: 'US' },
+    },
+  });
+  assert.equal(deadEnv.status, 'warn');
+  assert.equal(deadEnv.code, 'env_proxy_unreachable');
 });

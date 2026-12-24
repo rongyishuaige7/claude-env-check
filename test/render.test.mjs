@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderTerminalReport } from '../src/render/terminal.mjs';
-import { displayWidth, stripAnsi, wrapText } from '../src/render/display-width.mjs';
+import { displayWidth, stripAnsi, truncateToWidth, wrapText } from '../src/render/display-width.mjs';
 
 const sampleRiskReport = {
   version: '0.1.0',
@@ -79,15 +79,16 @@ const sampleRiskReport = {
       deduction: 30,
       meta: { countryCode: 'CN' },
     },
-    {
-      id: 'clash_fake_ip_detected',
-      severity: 'info',
-      category: 'dns',
-      deduction: 0,
-      meta: {},
-    },
   ],
 };
+
+test('truncateToWidth preserves ANSI color codes and resets cleanly when truncating', () => {
+  const colored = `\x1b[33m[EXISTS]\x1b[0m ~/Library/Application Support/Claude/very-long-cache-subdirectory/item`;
+  const truncated = truncateToWidth(colored, 30);
+  assert.equal(displayWidth(truncated), 30);
+  assert.ok(truncated.includes('\x1b[33m'), 'ANSI open sequence must be preserved');
+  assert.ok(truncated.endsWith('…\x1b[0m'), 'Truncated ANSI string must close with reset');
+});
 
 test('wrapText avoids orphaned leading CJK punctuation (避头尾)', () => {
   // 68 columns total: 33 CJK chars = 66 cols, plus '。' = 68 cols, let's force exact wrap at width 66
@@ -202,5 +203,18 @@ test('renders v0.3.0 TUN route proxy, local IPv6 warning, and DNS leak tags at e
     for (const [idx, line] of out.split('\n').entries()) {
       assert.equal(displayWidth(line), 74, `v0.3.0 (${lang}) line ${idx + 1} width mismatch: ${line}`);
     }
+  }
+});
+
+test('renders platform-aware Windows fix commands and keeps 74-col box alignment', () => {
+  const winReport = {
+    ...sampleRiskReport,
+    platform: 'win32',
+  };
+  const zhWin = renderTerminalReport(winReport, { lang: 'zh', noColor: true });
+  assert.ok(!zhWin.includes('networksetup'), 'Windows output must not suggest macOS networksetup');
+  assert.ok(zhWin.includes('$env:HTTPS_PROXY'), 'Windows output should suggest PowerShell proxy syntax');
+  for (const line of zhWin.split('\n')) {
+    assert.equal(displayWidth(line), 74);
   }
 });

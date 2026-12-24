@@ -125,3 +125,43 @@ test('runWatchMode emits formatted text lines and NDJSON events cleanly across -
   assert.equal(parsed0.ip, '73.15.*.*');
   assert.equal(parsed1.state, 'drift');
 });
+
+test('runWatchMode refreshes OS system proxy per tick so quitting proxy exposes direct CN leak instead of false BLOCKED', async () => {
+  let scutilCalls = 0;
+  const seenProxyUrls = [];
+  const res = await runWatchMode(
+    { count: 2, intervalSec: 1, json: true, maskIp: true },
+    {
+      platform: 'darwin',
+      env: {},
+      sleep: async () => {},
+      registerSignals: false,
+      log: () => {},
+      execFile: async (cmd) => {
+        if (cmd === 'scutil') {
+          scutilCalls += 1;
+          // Tick 1: System Proxy ON; Tick 2: proxy app quit -> System Proxy OFF!
+          return {
+            stdout: scutilCalls === 1
+              ? 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\n'
+              : 'HTTPEnable : 0\n',
+          };
+        }
+        return { stdout: '' };
+      },
+      httpClient: async (_url, opts) => {
+        seenProxyUrls.push(opts.proxyUrl);
+        if (opts.proxyUrl) {
+          return { statusCode: 200, timingMs: 60, body: 'ip=73.15.20.44\nloc=US\ncolo=SJC\n' };
+        }
+        // Direct connection leaks CN IP!
+        return { statusCode: 200, timingMs: 25, body: 'ip=114.80.10.20\nloc=CN\ncolo=PVG\n' };
+      },
+    }
+  );
+
+  assert.deepEqual(seenProxyUrls, ['http://127.0.0.1:7890', null]);
+  assert.equal(res.stats.ok, 1);
+  assert.equal(res.stats.leaks, 1);
+  assert.equal(res.stats.blocked, 0);
+});

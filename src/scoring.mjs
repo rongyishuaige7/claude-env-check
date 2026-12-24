@@ -87,6 +87,10 @@ export function computeScoreAndFindings({
         v6Country: ipv6.countryCode,
         v4Country: egress?.active?.countryCode || null,
       });
+    } else if (ipv6.code === 'ipv6_unknown_region') {
+      deduct('ipv6_unknown_region', 'warn', 'ipv6', 10, {
+        countryCode: ipv6.countryCode,
+      });
     } else if (ipv6.code === 'ipv6_local_enabled') {
       deduct('ipv6_local_enabled', 'warn', 'ipv6', 5, {
         hasCnGlobalV6: Boolean(ipv6.hasCnGlobalV6),
@@ -115,6 +119,12 @@ export function computeScoreAndFindings({
     ) {
       deduct('proxy_env_missing_tun_masked', 'warn', 'proxy', 10, {
         code: proxySplit.code,
+        tunActive: Boolean(proxySplit.tunActive),
+      });
+    } else if (proxySplit.code === 'env_proxy_unreachable') {
+      deduct('proxy_env_unreachable', 'warn', 'proxy', 15, {
+        envProxy: proxySplit.envProxy || null,
+        sysProxy: proxySplit.sysProxy || null,
       });
     } else if (proxySplit.code === 'system_env_region_mismatch') {
       deduct('proxy_system_env_mismatch', 'warn', 'proxy', 10, {
@@ -193,12 +203,20 @@ export function computeScoreAndFindings({
     if (envConsistency.claudeCode?.authEnvConflict) {
       deduct('claude_auth_env_conflict', 'warn', 'env', 5, {});
     }
+    if (envConsistency.claudeCode?.parseError) {
+      deduct('claude_settings_parse_error', 'warn', 'env', 5, {
+        files: envConsistency.claudeCode.parseErrorFiles || [],
+      });
+    }
     if (envConsistency.claudeCode?.noProxyBypassed) {
-      deduct('claude_settings_no_proxy_bypass', 'warn', 'env', 10, {});
+      deduct('claude_settings_no_proxy_bypass', 'warn', 'env', 10, {
+        source: envConsistency.claudeCode.settingsNoProxySource || '~/.claude/settings.json',
+      });
     }
     if (envConsistency.claudeCode?.proxyConflict) {
       deduct('claude_settings_proxy_conflict', 'warn', 'env', 5, {
         settingsProxy: envConsistency.claudeCode.settingsProxy,
+        source: envConsistency.claudeCode.settingsProxySource || '~/.claude/settings.json',
       });
     }
     if (envConsistency.claudeCode?.baseUrlKind === 'local_gateway') {

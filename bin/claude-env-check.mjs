@@ -68,6 +68,7 @@ function parseArgs(argv) {
     offline: false,
     strict: false,
     timeoutMs: 5000,
+    timeoutExplicit: false,
     watch: false,
     intervalSec: 3,
     count: 0,
@@ -97,8 +98,8 @@ function parseArgs(argv) {
     else if (arg === '--interval') {
       const raw = argv[++i];
       const sec = Number(raw);
-      if (!Number.isFinite(sec) || sec < 1 || sec > 60) {
-        throw new Error(`Invalid --interval value (must be 1-60 sec): ${raw}`);
+      if (!Number.isInteger(sec) || sec < 1 || sec > 60) {
+        throw new Error(`Invalid --interval value (must be integer 1-60 sec): ${raw}`);
       }
       opts.intervalSec = sec;
     } else if (arg === '--count') {
@@ -115,6 +116,7 @@ function parseArgs(argv) {
         throw new Error(`Invalid --timeout value (must be 500-60000 ms): ${raw}`);
       }
       opts.timeoutMs = ms;
+      opts.timeoutExplicit = true;
     } else if (arg === '-h' || arg === '--help') opts.help = true;
     else if (arg === '-v' || arg === '--version') opts.version = true;
     else {
@@ -176,13 +178,14 @@ async function main() {
     const res = await runWatchMode({
       intervalSec: opts.intervalSec,
       count: opts.count,
-      timeoutMs: Math.min(opts.timeoutMs, 4000),
+      timeoutMs: opts.timeoutExplicit ? opts.timeoutMs : Math.min(opts.timeoutMs, 4000),
       maskIp: opts.maskIp,
       lang: opts.lang,
       noColor: opts.noColor,
       json: opts.json,
     });
-    if (opts.strict && res.stats.leaks > 0) {
+    const allErrors = res.stats.ticks > 0 && res.stats.errors === res.stats.ticks;
+    if (opts.strict && (res.stats.leaks > 0 || allErrors)) {
       process.exitCode = 1;
     }
     return;

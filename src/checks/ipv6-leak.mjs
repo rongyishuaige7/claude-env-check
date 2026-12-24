@@ -1,10 +1,6 @@
 import os from 'node:os';
-import { execFile as execFileCb } from 'node:child_process';
-import { promisify } from 'node:util';
 import { requestUrl } from '../net/http-client.mjs';
 import { classifyRegion } from '../data/anthropic-regions.mjs';
-
-const execFileAsync = promisify(execFileCb);
 
 function parseCloudflareTrace(body) {
   const fields = {};
@@ -47,6 +43,8 @@ const IPV6_PROVIDERS = [
   },
 ];
 
+const NO_IPV6_ROUTE_RE = /\b(ENETUNREACH|EHOSTUNREACH|EADDRNOTAVAIL|EAFNOSUPPORT)\b/i;
+
 /**
  * Inspect local network interfaces strictly for whether global unicast IPv6 (2000::/3) or China ISP IPv6 is assigned.
  * Never stores interface names, MACs, or local IP addresses.
@@ -65,8 +63,10 @@ export function inspectLocalIpv6Interfaces(networkInterfacesFn = os.networkInter
           // Global unicast IPv6 starts with 2xxx or 3xxx (2000::/3); excludes fe80:: link-local and fc00::/7 ULA
           if (/^[23][0-9a-f]{3}:/i.test(addr)) {
             hasGlobalV6 = true;
-            // Major CN ISP IPv6 allocations: 2408:: (Unicom), 2409:: (Mobile), 240e:: (Telecom), 2400:da00:: (CERNET/Cloud)
-            if (/^(240[89e]:|2400:da00:)/i.test(addr)) {
+            // Major CN ISP IPv6 allocations:
+            // 2408:: (Unicom), 2409:: (Mobile), 240a:: (CBN), 240c:: & 2001:da8:: (CERNET2),
+            // 240e:: (Telecom), 2400:da00:: (CERNET/Cloud)
+            if (/^(240[89ace]:|2400:da00:|2001:da8:)/i.test(addr)) {
               hasCnGlobalV6 = true;
             }
           }
@@ -87,22 +87,10 @@ export function hasGlobalIpv6Interface(networkInterfacesFn = os.networkInterface
   return inspectLocalIpv6Interfaces(networkInterfacesFn).hasGlobalV6;
 }
 
-async function detectWifiIpv6Setting({ platform, execFile, isMocked }) {
-  if (platform !== 'darwin' || isMocked) return 'unknown';
-  try {
-    const { stdout } = await execFile('networksetup', ['-getinfo', 'Wi-Fi'], { timeout: 2000 });
-    if (/^IPv6:\s*Off/im.test(stdout)) return 'off';
-    if (/^IPv6:\s*(Automatic|Manual|Link-local)/im.test(stdout)) return 'on';
-  } catch {
-    // Non-fatal (e.g., Ethernet-only Mac)
-  }
-  return 'unknown';
-}
-
 /**
  * Probe direct (bypass-proxy) IPv6 connectivity to detect naked IPv6 leaks, local NIC IPv6 exposure, or region splits.
  * @param {{ activeIpv4Egress: any, timeoutMs?: number, offline?: boolean }} input
- * @param {{ httpClient?: typeof requestUrl, networkInterfaces?: typeof os.networkInterfaces, execFile?: Function, platform?: string }} [deps]
+ * @param {{ httpClient?: typeof requestUrl, networkInterfaces?: typeof os.networkInterfaces }} [deps]
  */
 export async function runIpv6LeakCheck(
   { activeIpv4Egress, timeoutMs = 5000, offline = false },
@@ -110,19 +98,14 @@ export async function runIpv6LeakCheck(
 ) {
   const httpClient = deps.httpClient || requestUrl;
   const networkInterfacesFn = deps.networkInterfaces || os.networkInterfaces;
-  const platform = deps.platform || process.platform;
-  const execFile = deps.execFile || execFileAsync;
-  const isMocked = Boolean(deps.httpClient || deps.networkInterfaces) && !deps.execFile;
 
   const { hasGlobalV6, hasCnGlobalV6 } = inspectLocalIpv6Interfaces(networkInterfacesFn);
-  const wifiIpv6Setting = await detectWifiIpv6Setting({ platform, execFile, isMocked });
 
   if (offline) {
     return {
       offline: true,
       hasLocalGlobalV6: hasGlobalV6,
       hasCnGlobalV6,
-      wifiIpv6Setting,
       reachable: false,
       ip: null,
       countryCode: null,
@@ -132,16 +115,20 @@ export async function runIpv6LeakCheck(
     };
   }
 
-  const probeTimeout = Math.min(timeoutMs, 3500);
+  // Bound total IPv6 probing budget so IPv6 blackholes never stall for 4 * 3.5s = 14s
+  const totalBudgetMs = Math.min(timeoutMs, 3500);
+  const deadline = performance.now() + totalBudgetMs;
   let directV6 = null;
 
   for (const provider of IPV6_PROVIDERS) {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 100) break;
     try {
       const res = await httpClient(provider.url, {
         method: 'GET',
         proxyUrl: null,
         family: 6,
-        timeoutMs: probeTimeout,
+        timeoutMs: remaining,
       });
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const parsed = provider.parse(res.body);
@@ -150,8 +137,12 @@ export async function runIpv6LeakCheck(
           break;
         }
       }
-    } catch {
-      // Expected on IPv4-only / IPv6-disabled networks
+    } catch (err) {
+      const msg = `${err?.code || ''} ${err?.message || ''}`;
+      // OS explicitly reports no IPv6 route — no point probing more IPv6 hosts
+      if (NO_IPV6_ROUTE_RE.test(msg)) {
+        break;
+      }
     }
   }
 
@@ -161,7 +152,6 @@ export async function runIpv6LeakCheck(
         offline: false,
         hasLocalGlobalV6: true,
         hasCnGlobalV6,
-        wifiIpv6Setting,
         reachable: false,
         ip: null,
         countryCode: null,
@@ -175,7 +165,6 @@ export async function runIpv6LeakCheck(
       offline: false,
       hasLocalGlobalV6: false,
       hasCnGlobalV6: false,
-      wifiIpv6Setting,
       reachable: false,
       ip: null,
       countryCode: null,
@@ -193,7 +182,6 @@ export async function runIpv6LeakCheck(
       offline: false,
       hasLocalGlobalV6: hasGlobalV6,
       hasCnGlobalV6,
-      wifiIpv6Setting,
       reachable: true,
       ip: directV6.ip,
       countryCode: directV6.countryCode,
@@ -204,12 +192,27 @@ export async function runIpv6LeakCheck(
     };
   }
 
+  // Never treat reachable direct IPv6 with unknown/missing country (e.g. api6.ipify.org) as safely aligned
+  if (v6RegionStatus === 'unknown') {
+    return {
+      offline: false,
+      hasLocalGlobalV6: hasGlobalV6,
+      hasCnGlobalV6,
+      reachable: true,
+      ip: directV6.ip,
+      countryCode: directV6.countryCode,
+      regionStatus: v6RegionStatus,
+      provider: directV6.provider,
+      status: 'warn',
+      code: 'ipv6_unknown_region',
+    };
+  }
+
   if (v4Country && directV6.countryCode && v4Country !== directV6.countryCode) {
     return {
       offline: false,
       hasLocalGlobalV6: hasGlobalV6,
       hasCnGlobalV6,
-      wifiIpv6Setting,
       reachable: true,
       ip: directV6.ip,
       countryCode: directV6.countryCode,
@@ -224,7 +227,6 @@ export async function runIpv6LeakCheck(
     offline: false,
     hasLocalGlobalV6: hasGlobalV6,
     hasCnGlobalV6,
-    wifiIpv6Setting,
     reachable: true,
     ip: directV6.ip,
     countryCode: directV6.countryCode,

@@ -42,7 +42,12 @@ export function renderCleanupReport(audit, options = {}) {
   if (audit.processes.length === 0) {
     pushLine(`${s.green('●')} ${t.noProcess}`);
   } else {
-    pushLine(`${s.yellow('▲')} ${t.foundProcess(audit.processes.length)}: ${audit.processes.join(', ')}`);
+    const procMsg = `${t.foundProcess(audit.processes.length)}: ${audit.processes.join(', ')}`;
+    const wrappedProc = wrapText(procMsg, INNER_WIDTH - 2);
+    wrappedProc.forEach((wLine, idx) => {
+      const prefix = idx === 0 ? `${s.yellow('▲')} ` : '  ';
+      pushLine(`${prefix}${wLine}`);
+    });
   }
 
   lines.push(midBorder);
@@ -67,9 +72,11 @@ export function renderCleanupReport(audit, options = {}) {
     pushLine(`${s.green('●')} ${t.noEnvVars}`);
   } else {
     const envJoined = audit.envVarNames.join(', ');
-    for (const wLine of wrapText(envJoined, INNER_WIDTH - 2)) {
-      pushLine(`${s.yellow('▲')} ${wLine}`);
-    }
+    const wrappedEnv = wrapText(envJoined, INNER_WIDTH - 2);
+    wrappedEnv.forEach((wLine, idx) => {
+      const prefix = idx === 0 ? `${s.yellow('▲')} ` : '  ';
+      pushLine(`${prefix}${wLine}`);
+    });
   }
 
   lines.push(midBorder);

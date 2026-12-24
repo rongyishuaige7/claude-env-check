@@ -37,6 +37,7 @@ export async function probeWatchTick(
     const res = await httpClient('https://claude.ai/cdn-cgi/trace', {
       method: 'GET',
       proxyUrl,
+      family: proxyUrl ? undefined : 4,
       timeoutMs,
     });
     if (res.statusCode < 200 || res.statusCode >= 300) {
@@ -129,18 +130,18 @@ export async function runWatchMode(options = {}, deps = {}) {
   } = options;
 
   const log = deps.log || ((line) => console.log(line));
-  const sleep = deps.sleep || ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const styler = createStyler(!noColor);
   const t = getMessages(lang).watch;
 
-  const proxyConfig = await detectProxyConfig(deps);
-  const proxyUrl = proxyConfig.env?.rawPrimary || proxyConfig.system?.rawUrl || null;
-  const modeLabel = proxyConfig.env?.enabled
+  const initialProxyConfig = await detectProxyConfig(deps);
+  const envPinnedProxy = initialProxyConfig.env?.rawPrimary || null;
+  let activeProxyUrl = envPinnedProxy || initialProxyConfig.system?.rawUrl || null;
+  const modeLabel = initialProxyConfig.env?.enabled
     ? 'ENV Proxy'
-    : proxyConfig.system?.enabled
+    : initialProxyConfig.system?.enabled
       ? 'System Proxy'
-      : proxyConfig.tun?.active
-        ? `TUN (${proxyConfig.tun.iface})`
+      : initialProxyConfig.tun?.active
+        ? `TUN (${initialProxyConfig.tun.iface})`
         : 'Direct / TUN';
 
   if (!json) {
@@ -149,8 +150,28 @@ export async function runWatchMode(options = {}, deps = {}) {
   }
 
   let stopped = false;
+  let cancelSleep = null;
+  const sleep =
+    deps.sleep ||
+    ((ms) =>
+      new Promise((resolve) => {
+        if (stopped) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          cancelSleep = null;
+          resolve();
+        }, ms);
+        cancelSleep = () => {
+          clearTimeout(timer);
+          cancelSleep = null;
+          resolve();
+        };
+      }));
   const onSignal = () => {
     stopped = true;
+    if (cancelSleep) cancelSleep();
   };
   const registerSignals = deps.registerSignals !== false;
   if (registerSignals) {
@@ -160,14 +181,23 @@ export async function runWatchMode(options = {}, deps = {}) {
 
   let baseline = null;
   const stats = { ticks: 0, ok: 0, drifts: 0, leaks: 0, blocked: 0, errors: 0 };
+  const MAX_CONTINUOUS_EVENTS = 500;
   const events = [];
 
   try {
     while (!stopped) {
       if (count > 0 && stats.ticks >= count) break;
 
+      // Re-check OS system proxy on subsequent ticks when not pinned by shell ENV proxy,
+      // so quitting a proxy app (which disables OS system proxy) exposes direct-fallback leaks
+      // instead of falsely reporting "BLOCKED" against a stale port.
+      if (!envPinnedProxy && stats.ticks > 0) {
+        const refreshed = await detectProxyConfig(deps);
+        activeProxyUrl = refreshed.system?.rawUrl || null;
+      }
+
       const tick = await probeWatchTick(
-        { proxyUrl, timeoutMs, maskIp, baseline },
+        { proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
         deps
       );
 
@@ -193,7 +223,12 @@ export async function runWatchMode(options = {}, deps = {}) {
         timingMs: tick.timingMs,
         ...(tick.error ? { error: tick.error } : {}),
       };
-      events.push(publicTick);
+      if (count > 0 || events.length < MAX_CONTINUOUS_EVENTS) {
+        events.push(publicTick);
+      } else {
+        events.shift();
+        events.push(publicTick);
+      }
 
       if (json) {
         log(JSON.stringify(publicTick));

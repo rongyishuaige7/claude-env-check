@@ -15,6 +15,7 @@ test('full offline mocked pipeline: masks IP by default and correlates TUN Fake-
       }),
       networkInterfaces: () => ({}),
       dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
+      dnsResolveTxt: async () => [],
       readFile: async () => {
         const err = new Error('ENOENT');
         err.code = 'ENOENT';
@@ -67,6 +68,7 @@ test('full offline mocked pipeline: --show-ip (maskIp: false) returns full IP', 
       }),
       networkInterfaces: () => ({}),
       dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
+      dnsResolveTxt: async () => [],
       readFile: async () => {
         const err = new Error('ENOENT');
         err.code = 'ENOENT';
@@ -107,6 +109,7 @@ test('full offline mocked pipeline: claude.ai trace + ipwho.is enrichment + api.
       execFile: async () => ({ stdout: 'HTTPEnable : 0\n' }),
       networkInterfaces: () => ({}),
       dnsLookup: async () => [{ address: '198.18.0.5', family: 4 }],
+      dnsResolveTxt: async () => [],
       readFile: async () => {
         const err = new Error('ENOENT');
         err.code = 'ENOENT';
@@ -169,6 +172,7 @@ test('full offline mocked pipeline: proxy split + IPv6 leak triggers high_risk',
         en0: [{ family: 'IPv6', address: '240e:1234:5678::1', internal: false }],
       }),
       dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+      dnsResolveTxt: async () => [],
       readFile: async () => {
         const err = new Error('ENOENT');
         err.code = 'ENOENT';
@@ -333,7 +337,7 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
           }),
         };
       }
-      if (url.includes('api.ipquery.io') || url.includes('ip-api.com')) {
+      if (url.includes('api.ipquery.io') || url.includes('api.ipapi.is')) {
         return riskHandler(url);
       }
       return { statusCode: 200, timingMs: 120, tlsAuthorized: true, body: '' };
@@ -370,7 +374,7 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
       return {
         statusCode: 200,
         timingMs: 45,
-        body: JSON.stringify({ status: 'success', hosting: true, proxy: false, mobile: false }),
+        body: JSON.stringify({ is_datacenter: true, is_proxy: false, is_mobile: false, company: 'Cloud Telecom LLC' }),
       };
     })
   );
@@ -384,4 +388,64 @@ test('full offline mocked pipeline: upgrades unknown ASN via real-time IP risk f
   assert.equal(unknownReport.checks.egress.active.asnProfile.type, 'unknown');
   assert.equal(unknownReport.checks.egress.status, 'info');
   assert.equal(unknownReport.score, 95);
+});
+
+test('full offline mocked pipeline: detects dead terminal env proxy even when OS system proxy works, with zero plaintext HTTP calls', async () => {
+  const seenUrls = [];
+  const report = await runEnvCheck(
+    { timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      homeDir: '/nonexistent',
+      env: {
+        HTTPS_PROXY: 'http://127.0.0.1:19999',
+        NO_PROXY: 'localhost,127.0.0.1',
+      },
+      intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
+      execFile: async (cmd) => {
+        if (cmd === 'scutil') {
+          return {
+            stdout: 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\nExcludeSimpleHostnames : 1\nExceptionsList : <array> {\n 0 : 127.0.0.1\n}\n',
+          };
+        }
+        return { stdout: '' };
+      },
+      networkInterfaces: () => ({}),
+      dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
+      dnsResolveTxt: async () => [],
+      readFile: async () => {
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+      httpClient: async (url, opts) => {
+        seenUrls.push(url);
+        if (opts.proxyUrl === 'http://127.0.0.1:19999') {
+          throw new Error('ECONNREFUSED');
+        }
+        if (url.includes('cdn-cgi/trace') && opts.family !== 6) {
+          return { statusCode: 200, timingMs: 50, body: 'ip=73.15.44.88\nloc=US\ncolo=SJC\nwarp=off\n' };
+        }
+        if (url.includes('ipwho.is/73.15.44.88')) {
+          return {
+            statusCode: 200,
+            timingMs: 50,
+            body: JSON.stringify({
+              success: true,
+              ip: '73.15.44.88',
+              country_code: 'US',
+              connection: { asn: 7922, org: 'Comcast Cable' },
+            }),
+          };
+        }
+        if (opts.family === 6) throw new Error('ENETUNREACH');
+        return { statusCode: 200, timingMs: 90, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+
+  assert.ok(seenUrls.every((u) => u.startsWith('https://')), `Unexpected plaintext HTTP probe: ${seenUrls.join(', ')}`);
+  assert.equal(report.checks.proxy.code, 'env_proxy_unreachable');
+  assert.ok(report.findings.some((f) => f.id === 'proxy_env_unreachable' && f.deduction === 15));
+  assert.equal(report.score, 85);
 });

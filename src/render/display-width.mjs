@@ -68,18 +68,34 @@ export function padLeft(str, targetWidth) {
 }
 
 export function truncateToWidth(str, maxWidth) {
-  if (displayWidth(str) <= maxWidth) return str;
-  const clean = stripAnsi(str);
-  if (maxWidth <= 1) return clean.slice(0, maxWidth);
+  const raw = String(str ?? '');
+  if (displayWidth(raw) <= maxWidth) return raw;
+  if (maxWidth <= 1) return stripAnsi(raw).slice(0, maxWidth);
+
   let acc = '';
   let width = 0;
-  for (const ch of clean) {
+  let hasAnsi = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    if (raw[i] === '\x1b' && raw[i + 1] === '[') {
+      const m = raw.slice(i).match(/^\x1b\[[0-9;]*m/);
+      if (m) {
+        acc += m[0];
+        hasAnsi = true;
+        i += m[0].length;
+        continue;
+      }
+    }
+    const cp = raw.codePointAt(i);
+    const ch = String.fromCodePoint(cp);
     const cw = charWidth(ch);
     if (width + cw > maxWidth - 1) {
-      return `${acc}…`;
+      return hasAnsi ? `${acc}…\x1b[0m` : `${acc}…`;
     }
     acc += ch;
     width += cw;
+    i += ch.length;
   }
   return acc;
 }

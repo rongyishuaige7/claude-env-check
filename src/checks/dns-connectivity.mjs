@@ -2,39 +2,20 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import { execFile as execFileCb } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { promisify } from 'node:util';
 import { requestUrl } from '../net/http-client.mjs';
 import { classifyRegion } from '../data/anthropic-regions.mjs';
 
 const execFileAsync = promisify(execFileCb);
+const require = createRequire(import.meta.url);
+const rules = require('../data/rules.json');
 
 export const TARGET_HOSTS = ['claude.ai', 'api.anthropic.com'];
 
-const DOMESTIC_CN_DNS = new Set([
-  '114.114.114.114',
-  '114.114.115.115',
-  '223.5.5.5',
-  '223.6.6.6',
-  '119.29.29.29',
-  '119.28.28.28',
-  '180.76.76.76',
-  '1.2.4.8',
-  '210.2.4.8',
-  '101.226.4.6',
-  '123.125.81.6',
-  '140.207.198.6',
-]);
+export const DOMESTIC_CN_DNS = new Set(rules.domesticCnDns);
 
-const OVERSEAS_PUBLIC_DNS = new Set([
-  '1.1.1.1',
-  '1.0.0.1',
-  '8.8.8.8',
-  '8.8.4.4',
-  '9.9.9.9',
-  '149.112.112.112',
-  '208.67.222.222',
-  '208.67.220.220',
-]);
+const OVERSEAS_PUBLIC_DNS = new Set(rules.overseasPublicDns);
 
 /**
  * Classify a resolved IP address into public, fake_ip (Clash/Mihomo/Surge 198.18.0.0/15),
@@ -96,19 +77,30 @@ export function classifyDnsServer(ip) {
 
 /**
  * Parse unique nameserver IPs from `scutil --dns` output on macOS.
+ * Prefers the global DNS configuration section (stops before `(for scoped queries)` so stale per-NIC DHCP DNS
+ * doesn't pollute active VPN/TUN DNS), falling back to full output if the global section is empty.
  * @param {string} stdout
  * @returns {string[]}
  */
 export function parseMacScutilDns(stdout) {
   if (!stdout || typeof stdout !== 'string') return [];
-  const seen = new Set();
-  for (const line of stdout.split(/\r?\n/)) {
-    const m = line.match(/^\s*nameserver\[\d+\]\s*:\s*([^\s]+)/i);
-    if (m && m[1]) {
-      seen.add(m[1].trim());
+  const extract = (text) => {
+    const seen = new Set();
+    for (const line of text.split(/\r?\n/)) {
+      const m = line.match(/^\s*nameserver\[\d+\]\s*:\s*([^\s]+)/i);
+      if (m && m[1]) {
+        seen.add(m[1].trim());
+      }
     }
+    return [...seen];
+  };
+
+  const scopedIdx = stdout.search(/^DNS configuration\s*\(for scoped queries\)/im);
+  if (scopedIdx > 0) {
+    const globalServers = extract(stdout.slice(0, scopedIdx));
+    if (globalServers.length > 0) return globalServers;
   }
-  return [...seen];
+  return extract(stdout);
 }
 
 /**
@@ -134,8 +126,7 @@ export function parseLinuxResolvConf(content) {
  * @param {{ execFile?: Function, readFile?: Function, platform?: string, dnsLookup?: Function, httpClient?: Function }} [deps]
  */
 export async function detectSystemDnsServers(deps = {}) {
-  const isMockedRun = Boolean(deps.dnsLookup || deps.httpClient) && !deps.execFile && !deps.readFile;
-  if (isMockedRun) {
+  if (deps.skipSystemDns) {
     return { servers: [], classified: [], hasDomesticCn: false };
   }
 
@@ -179,8 +170,7 @@ export async function detectSystemDnsServers(deps = {}) {
  * @param {{ dnsResolveTxt?: Function, httpClient?: typeof requestUrl, dnsLookup?: Function }} [deps]
  */
 export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {}, deps = {}) {
-  const isMockedRun = Boolean(deps.dnsLookup || deps.httpClient) && !deps.dnsResolveTxt;
-  if (isMockedRun) {
+  if (deps.skipDnsEgress) {
     return { probed: false, resolverIp: null, countryCode: null, regionStatus: 'unknown', org: null };
   }
 
@@ -285,7 +275,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
     classification: classifyResolvedIp(r.address),
   }));
 
-  const hasHijack = resolvedIps.some(
+  const localDnsPoisoned = resolvedIps.some(
     (r) => r.classification === 'loopback' || r.classification === 'unspecified' || r.classification === 'private'
   );
   const hasFakeIp = resolvedIps.some((r) => r.classification === 'fake_ip');
@@ -326,6 +316,10 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
     httpError = err.message;
   }
 
+  // When an explicit HTTP/SOCKS5 proxy resolves DNS remotely and HTTPS succeeds through it,
+  // local ISP DNS poisoning does NOT hijack Claude traffic.
+  const hasHijack = localDnsPoisoned && (!proxyUrl || !reachable);
+
   let status = 'pass';
   let issue = null;
 
@@ -348,6 +342,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs }, deps) {
     resolvedIps,
     hasFakeIp,
     hasHijack,
+    localDnsPoisoned,
     reachable,
     statusCode,
     timingMs,

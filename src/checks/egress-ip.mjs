@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { requestUrl } from '../net/http-client.mjs';
 import { classifyRegion } from '../data/anthropic-regions.mjs';
 import { classifyAsn } from '../data/asn-classifier.mjs';
@@ -91,6 +92,7 @@ const IP_PROVIDERS = [
 ];
 
 async function enrichIpMetadata(ip, { proxyUrl = null, family = 4, timeoutMs = 5000 }, deps = {}) {
+  if (!ip || net.isIP(String(ip).trim()) === 0) return null;
   const httpClient = deps.httpClient || requestUrl;
   const targets = [
     {
@@ -122,10 +124,16 @@ async function enrichIpMetadata(ip, { proxyUrl = null, family = 4, timeoutMs = 5
   return null;
 }
 
+/**
+ * HTTPS-only real-time IP risk & ASN enrichment fallback.
+ * Never makes plaintext HTTP calls.
+ */
 async function probeIpRisk(ip, { proxyUrl = null, family = 4, timeoutMs = 5000 } = {}, deps = {}) {
+  if (!ip || net.isIP(String(ip).trim()) === 0) return null;
   const httpClient = deps.httpClient || requestUrl;
   let meta = { asn: null, org: null, isp: null };
 
+  // 1) Primary HTTPS risk + ASN intelligence: api.ipquery.io
   try {
     const res = await httpClient(`https://api.ipquery.io/${encodeURIComponent(ip)}`, {
       method: 'GET',
@@ -152,38 +160,47 @@ async function probeIpRisk(ip, { proxyUrl = null, family = 4, timeoutMs = 5000 }
       if (risk.is_mobile) {
         return { ...meta, type: 'residential', subType: 'cellular', matchedRule: 'ipquery_risk_mobile' };
       }
+      if (classifyAsn(meta).type !== 'unknown') {
+        return { ...meta, type: null, subType: null, matchedRule: null };
+      }
     }
   } catch {
-    // Ignore primary risk probe failures; continue to secondary fallback
+    // Ignore primary risk probe failures; continue to secondary HTTPS fallback
   }
 
+  // 2) Secondary HTTPS fallback: api.ipapi.is
   try {
     const res = await httpClient(
-      `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,countryCode,isp,org,as,hosting,proxy,mobile`,
+      `https://api.ipapi.is/?q=${encodeURIComponent(ip)}`,
       {
         method: 'GET',
         proxyUrl,
         family: proxyUrl ? undefined : family,
-        timeoutMs: Math.min(timeoutMs, 1500),
+        timeoutMs: Math.min(timeoutMs, 2000),
       }
     );
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const data = JSON.parse(res.body);
-      if (data?.status === 'success') {
-        const asMatch = String(data.as || '').match(/^(AS\d+)\s*(.*)$/i);
-        const asn = meta.asn || (asMatch ? asMatch[1].toUpperCase() : null);
-        const org = meta.org || data.org || (asMatch ? asMatch[2].trim() : null) || null;
-        const isp = meta.isp || data.isp || null;
-        meta = { asn, org, isp };
-        if (data.hosting) {
-          return { ...meta, type: 'datacenter', subType: null, matchedRule: 'ipapi_hosting' };
-        }
-        if (data.proxy) {
-          return { ...meta, type: 'vpn', subType: null, matchedRule: 'ipapi_proxy' };
-        }
-        if (data.mobile) {
-          return { ...meta, type: 'residential', subType: 'cellular', matchedRule: 'ipapi_mobile' };
-        }
+      const rawAsnField = typeof data?.asn === 'object' && data.asn ? `AS${data.asn.asn || ''} ${data.asn.org || ''}` : String(data?.asn || '');
+      const asMatch = rawAsnField.trim().match(/^(AS\d+)\s*(.*)$/i);
+      const asn = meta.asn || (asMatch ? asMatch[1].toUpperCase() : null);
+      const org =
+        meta.org ||
+        (typeof data?.asn === 'object' ? data.asn?.org : null) ||
+        (typeof data?.company === 'string' ? data.company : data?.company?.name) ||
+        (asMatch ? asMatch[2].trim() : null) ||
+        null;
+      const isp = meta.isp || (typeof data?.company === 'string' ? data.company : data?.company?.name) || null;
+      meta = { asn, org, isp };
+
+      if (data?.is_vpn || data?.is_tor) {
+        return { ...meta, type: 'vpn', subType: null, matchedRule: 'ipapi_is_vpn' };
+      }
+      if (data?.is_datacenter || data?.is_proxy) {
+        return { ...meta, type: 'datacenter', subType: null, matchedRule: 'ipapi_is_datacenter' };
+      }
+      if (data?.is_mobile) {
+        return { ...meta, type: 'residential', subType: 'cellular', matchedRule: 'ipapi_is_mobile' };
       }
     }
   } catch {
@@ -196,6 +213,7 @@ async function probeIpRisk(ip, { proxyUrl = null, family = 4, timeoutMs = 5000 }
 }
 
 async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, deps = {}) {
+  const { enrich = true } = opts;
   const regionStatus = classifyRegion(parsed.countryCode);
   let merged = { ...parsed };
   let asnProfile = classifyAsn({
@@ -212,7 +230,7 @@ async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, d
       asnNumber: asnProfile.asnNumber,
       matchedRule: 'cloudflare_warp_trace',
     };
-  } else if (asnProfile.type === 'unknown' && merged.ip) {
+  } else if (enrich && asnProfile.type === 'unknown' && merged.ip) {
     const risk = await probeIpRisk(merged.ip, opts, deps);
     if (risk) {
       merged = {
@@ -221,19 +239,24 @@ async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, d
         org: merged.org || risk.org || null,
         isp: merged.isp || risk.isp || null,
       };
-      asnProfile = classifyAsn({
+      const reclassified = classifyAsn({
         asn: merged.asn,
         org: merged.org,
         isp: merged.isp,
       });
-      if (asnProfile.type === 'unknown' && risk.type) {
+      // Prevent weak residential keyword matches (e.g. "Telecom") from overriding explicit live risk flags
+      if (reclassified.type !== 'unknown' && (reclassified.confidence === 'high' || !risk.type)) {
+        asnProfile = reclassified;
+      } else if (risk.type) {
         asnProfile = {
           type: risk.type,
           subType: risk.subType || null,
           confidence: 'medium',
-          asnNumber: asnProfile.asnNumber,
+          asnNumber: reclassified.asnNumber,
           matchedRule: risk.matchedRule,
         };
+      } else {
+        asnProfile = reclassified;
       }
     }
   }
@@ -245,18 +268,20 @@ async function finalizeEgressResult(parsed, providerName, timingMs, opts = {}, d
     ...merged,
     regionStatus,
     asnProfile,
+    _enriched: enrich,
   };
 }
 
 /**
  * Probe IPv4 egress metadata: prioritizes claude.ai/cdn-cgi/trace (true Anthropic-facing exit)
- * enriched by ipwho.is/<ip>, with full fallback chain if claude.ai is unreachable.
- * @param {{ proxyUrl?: string | null, family?: 4 | 6, timeoutMs?: number }} [opts]
+ * enriched by ipwho.is/<ip>, with fallback chain if claude.ai is unreachable.
+ * When `enrich: false`, skips metadata/risk enrichment and bounds fallbacks for fast split comparison.
+ * @param {{ proxyUrl?: string | null, family?: 4 | 6, timeoutMs?: number, enrich?: boolean }} [opts]
  * @param {{ httpClient?: typeof requestUrl }} [deps]
  */
 export async function probeEgressIp(opts = {}, deps = {}) {
   const httpClient = deps.httpClient || requestUrl;
-  const { proxyUrl = null, family = 4, timeoutMs = 5000 } = opts;
+  const { proxyUrl = null, family = 4, timeoutMs = 5000, enrich = true } = opts;
   const errors = [];
 
   // Primary: direct trace from claude.ai itself (accurate under Clash/Mihomo rule mode)
@@ -270,7 +295,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     if (traceRes.statusCode >= 200 && traceRes.statusCode < 300) {
       const trace = parseCloudflareTrace(traceRes.body);
       if (trace && trace.ip) {
-        const meta = await enrichIpMetadata(trace.ip, { proxyUrl, family, timeoutMs }, deps);
+        const meta = enrich ? await enrichIpMetadata(trace.ip, { proxyUrl, family, timeoutMs }, deps) : null;
         const merged = {
           ...trace,
           countryCode: trace.countryCode || meta?.countryCode || null,
@@ -285,7 +310,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
           merged,
           'claude.ai-trace',
           traceRes.timingMs,
-          { proxyUrl, family, timeoutMs },
+          { proxyUrl, family, timeoutMs, enrich },
           deps
         );
       }
@@ -295,7 +320,9 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     errors.push(`claude.ai-trace: ${err.message}`);
   }
 
-  for (const provider of IP_PROVIDERS) {
+  // Lightweight comparison probes only need ipwho.is + cloudflare-trace fallback to avoid 25s stall on blocked direct links
+  const providers = enrich ? IP_PROVIDERS : [IP_PROVIDERS[0], IP_PROVIDERS[3]];
+  for (const provider of providers) {
     try {
       const res = await httpClient(provider.url, {
         method: 'GET',
@@ -310,7 +337,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
             parsed,
             provider.name,
             res.timingMs,
-            { proxyUrl, family, timeoutMs },
+            { proxyUrl, family, timeoutMs, enrich },
             deps
           );
         }
@@ -338,6 +365,33 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     asnProfile: { type: 'unknown', confidence: 'low', asnNumber: null, matchedRule: 'none' },
     errors,
   };
+}
+
+async function ensureEnriched(entry, opts, deps) {
+  if (!entry || !entry.ok || entry._enriched) return entry;
+  let merged = { ...entry };
+  if (!merged.asn && !merged.org && merged.ip) {
+    const meta = await enrichIpMetadata(merged.ip, opts, deps);
+    if (meta) {
+      merged = {
+        ...merged,
+        countryCode: merged.countryCode || meta.countryCode || null,
+        country: merged.country || meta.country || null,
+        city: merged.city || meta.city || null,
+        asn: merged.asn || meta.asn || null,
+        org: merged.org || meta.org || null,
+        isp: merged.isp || meta.isp || null,
+        timezone: merged.timezone || meta.timezone || null,
+      };
+    }
+  }
+  return finalizeEgressResult(merged, merged.provider, merged.timingMs, { ...opts, enrich: true }, deps);
+}
+
+function stripInternalFlags(entry) {
+  if (!entry) return entry;
+  const { _enriched, ...rest } = entry;
+  return rest;
 }
 
 async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
@@ -408,33 +462,45 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
       webApiSplit: { status: 'pass', code: 'offline' },
       activeSource: 'offline',
       activeProxyUrl: null,
+      envProxyFailed: false,
+      systemProxyFailed: false,
       status: 'info',
     };
   }
 
   const envRawUrl = proxyConfig?.env?.rawPrimary || null;
   const sysRawUrl = proxyConfig?.system?.rawUrl || null;
+  const hasExplicitProxy = Boolean(envRawUrl || sysRawUrl);
 
-  const directPromise = probeEgressIp({ proxyUrl: null, family: 4, timeoutMs }, deps);
+  const directPromise = probeEgressIp(
+    {
+      proxyUrl: null,
+      family: 4,
+      timeoutMs: hasExplicitProxy ? Math.min(timeoutMs, 3000) : timeoutMs,
+      enrich: !hasExplicitProxy,
+    },
+    deps
+  );
   const envPromise = envRawUrl
-    ? probeEgressIp({ proxyUrl: envRawUrl, timeoutMs }, deps)
+    ? probeEgressIp({ proxyUrl: envRawUrl, timeoutMs, enrich: true }, deps)
     : Promise.resolve(null);
 
   let sysPromise;
   if (sysRawUrl && sysRawUrl === envRawUrl) {
     sysPromise = envPromise;
   } else if (sysRawUrl) {
-    sysPromise = probeEgressIp({ proxyUrl: sysRawUrl, timeoutMs }, deps);
+    sysPromise = probeEgressIp({ proxyUrl: sysRawUrl, timeoutMs, enrich: !envRawUrl }, deps);
   } else {
     sysPromise = Promise.resolve(null);
   }
 
-  const [direct, envProxy, systemProxy] = await Promise.all([
+  const [direct, envProxy, rawSystemProxy] = await Promise.all([
     directPromise,
     envPromise,
     sysPromise,
   ]);
 
+  let systemProxy = rawSystemProxy;
   let active = direct;
   let activeSource = 'direct';
   let activeProxyUrl = null;
@@ -444,6 +510,7 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     activeSource = 'env_proxy';
     activeProxyUrl = envRawUrl;
   } else if (sysRawUrl && systemProxy?.ok) {
+    systemProxy = await ensureEnriched(systemProxy, { proxyUrl: sysRawUrl, timeoutMs }, deps);
     active = systemProxy;
     activeSource = 'system_proxy';
     activeProxyUrl = sysRawUrl;
@@ -459,6 +526,8 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
 
   const apiTrace = await probeApiTrace({ proxyUrl: activeProxyUrl, timeoutMs }, deps);
   const webApiSplit = evaluateWebApiSplit(active, apiTrace);
+  const envProxyFailed = Boolean(envRawUrl && !envProxy?.ok);
+  const systemProxyFailed = Boolean(sysRawUrl && !systemProxy?.ok);
 
   let status = 'pass';
   if (!active?.ok) {
@@ -479,14 +548,16 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
 
   return {
     offline: false,
-    direct,
-    envProxy,
-    systemProxy,
-    active,
+    direct: stripInternalFlags(direct),
+    envProxy: stripInternalFlags(envProxy),
+    systemProxy: stripInternalFlags(systemProxy),
+    active: stripInternalFlags(active),
     apiTrace,
     webApiSplit,
     activeSource,
     activeProxyUrl,
+    envProxyFailed,
+    systemProxyFailed,
     status,
   };
 }

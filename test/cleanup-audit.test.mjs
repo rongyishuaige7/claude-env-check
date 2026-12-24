@@ -91,3 +91,31 @@ test('runCleanupAudit reports clean state when no processes, paths, or env vars 
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('renderCleanupReport wraps long process lists within exact 74 columns and detects versioned claude binary', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-node-cleanup-proc-'));
+  try {
+    const audit = await runCleanupAudit({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => ({
+        stdout: [
+          '100 /Users/u/.local/share/claude/versions/2.1.14',
+          '101 /Applications/Claude.app/Contents/MacOS/Claude',
+          '102 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)',
+          '103 /Applications/Claude.app/Contents/Frameworks/Claude Helper (GPU).app/Contents/MacOS/Claude Helper (GPU)',
+        ].join('\n'),
+      }),
+    });
+    assert.ok(audit.processes.includes('claude'));
+    for (const lang of ['zh', 'en']) {
+      const rendered = renderCleanupReport(audit, { lang, noColor: true });
+      for (const [idx, line] of rendered.split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `Long process wrap (${lang}) line ${idx + 1} overflow: ${line}`);
+      }
+    }
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

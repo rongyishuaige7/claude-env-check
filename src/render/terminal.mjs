@@ -85,7 +85,7 @@ export function renderTerminalReport(report, options = {}) {
   const scoreStr = gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
   const barStr = buildProgressBar(report.score, s, report.grade);
   const verdictStr = gColor(s.bold(t.grades[report.grade] || report.grade));
-  pushLine(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`);
+  pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
 
   // Metadata summary lines
   const egress = report.checks.egress;
@@ -130,7 +130,7 @@ export function renderTerminalReport(report, options = {}) {
       const asnPart = active.asn ? `${active.asn} ` : '';
       egressVal = `${active.countryCode || '?'} · ${asnPart}${t.asnTypes[active.asnProfile?.type || 'unknown']}`;
     } else {
-      egressVal = 'Lookup failed';
+      egressVal = t.labels.lookupFailed;
     }
   }
   pushLine(formatRow({ status: egress.status, label: t.labels.egress, value: egressVal, s, t }));
@@ -175,11 +175,13 @@ export function renderTerminalReport(report, options = {}) {
           ? 'no_proxy_bypass'
           : proxy.code === 'system_on_env_empty_split'
             ? 'proxy_split_system_vs_terminal'
-            : proxy.code === 'system_env_region_mismatch'
-              ? 'proxy_system_env_mismatch'
-              : proxy.code === 'env_on_system_off_direct_unsupported'
-                ? 'proxy_env_only_browser_risk'
-                : 'proxy_env_missing_tun_masked'
+            : proxy.code === 'env_proxy_unreachable'
+              ? 'proxy_env_unreachable'
+              : proxy.code === 'system_env_region_mismatch'
+                ? 'proxy_system_env_mismatch'
+                : proxy.code === 'env_on_system_off_direct_unsupported'
+                  ? 'proxy_env_only_browser_risk'
+                  : 'proxy_env_missing_tun_masked'
       ]?.title || proxy.code;
   } else if (proxy.loopbackMissing) {
     proxyWarnTitle = t.findings.proxy_missing_localhost_bypass.title;
@@ -228,16 +230,19 @@ export function renderTerminalReport(report, options = {}) {
       const titleLine = `${glyph} ${s.bold(copy.title)}${dedStr}`;
       pushLine(truncateToWidth(titleLine, INNER_WIDTH));
 
-      const detailStr = typeof copy.detail === 'function' ? copy.detail(f.meta || {}) : copy.detail;
+      const detailStr = typeof copy.detail === 'function' ? copy.detail(f.meta || {}, report.platform) : copy.detail;
       if (detailStr) {
         for (const wLine of wrapText(detailStr, INNER_WIDTH - 2)) {
           pushLine(`  ${s.dim(wLine)}`);
         }
       }
-      if (copy.fix) {
-        for (const fLine of wrapText(`▸ ${copy.fix}`, INNER_WIDTH - 2)) {
-          pushLine(`  ${s.cyan(fLine)}`);
-        }
+      const fixStr = typeof copy.fix === 'function' ? copy.fix(f.meta || {}, report.platform) : copy.fix;
+      if (fixStr) {
+        const wrappedFix = wrapText(fixStr, INNER_WIDTH - 4);
+        wrappedFix.forEach((fLine, idx) => {
+          const prefix = idx === 0 ? '  ▸ ' : '    ';
+          pushLine(s.cyan(`${prefix}${fLine}`));
+        });
       }
     }
   }

@@ -131,3 +131,63 @@ test('marks unreachable local_gateway as warn and probes real loopback TCP liste
   assert.equal(downRes.claudeCode.baseUrlKind, 'local_gateway');
   assert.equal(downRes.claudeCode.localGatewayReachable, false);
 });
+
+test('maps Latin American timezones accurately and normalizes proxyConflict host:port comparison', async () => {
+  const res = await runEnvConsistencyCheck(
+    {
+      activeEgress: { countryCode: 'BR' },
+      shellProxyPrimary: 'http://***@127.0.0.1:7890/',
+    },
+    {
+      homeDir: '/mock/home',
+      env: {},
+      intlResolved: { timeZone: 'America/Sao_Paulo', locale: 'pt-BR' },
+      readFile: async (targetPath) => {
+        if (targetPath.endsWith('/.claude/settings.json')) {
+          return JSON.stringify({ env: { HTTPS_PROXY: 'http://127.0.0.1:7890' } });
+        }
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+    }
+  );
+  assert.equal(res.tzCountry, 'BR');
+  assert.equal(res.timezoneMismatch, false);
+  assert.equal(res.claudeCode.proxyConflict, false);
+  assert.equal(res.status, 'pass');
+});
+
+test('handles IPv6 [::1] local_gateway, ignores CLAUDE_CODE_USE_*=false, reads project .claude settings, and flags parse errors', async () => {
+  assert.equal(classifyBaseUrl('http://[::1]:15721'), 'local_gateway');
+
+  const res = await runEnvConsistencyCheck(
+    { activeEgress: { countryCode: 'US' }, shellProxyPrimary: null },
+    {
+      homeDir: '/mock/home',
+      cwd: '/mock/project',
+      env: { CLAUDE_CODE_USE_BEDROCK: 'false' },
+      intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
+      probeLocalTcpPort: async () => true,
+      readFile: async (targetPath) => {
+        if (targetPath === '/mock/home/.claude/settings.json') {
+          return '{ invalid json, }';
+        }
+        if (targetPath === '/mock/project/.claude/settings.local.json') {
+          return JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://[::1]:15721' } });
+        }
+        const err = new Error('ENOENT');
+        err.code = 'ENOENT';
+        throw err;
+      },
+    }
+  );
+
+  assert.deepEqual(res.claudeCode.cloudProviderOverride, []);
+  assert.equal(res.claudeCode.baseUrlKind, 'local_gateway');
+  assert.equal(res.claudeCode.baseUrlSource, '.claude/settings.local.json');
+  assert.equal(res.claudeCode.localGatewayReachable, true);
+  assert.equal(res.claudeCode.parseError, true);
+  assert.deepEqual(res.claudeCode.parseErrorFiles, ['~/.claude/settings.json']);
+  assert.equal(res.status, 'warn');
+});
