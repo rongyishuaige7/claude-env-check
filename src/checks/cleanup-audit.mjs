@@ -11,7 +11,7 @@ const pkg = require('../../package.json');
 
 function formatDisplayPath(rawPath, homeDir) {
   if (homeDir && rawPath.startsWith(homeDir)) {
-    return `~${rawPath.slice(homeDir.length)}`;
+    return `~${rawPath.slice(homeDir.length).replace(/\\/g, '/')}`;
   }
   return rawPath;
 }

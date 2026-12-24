@@ -34,11 +34,12 @@ function parsePsArrayStrings(psText, varName) {
 }
 
 function extractBashFunction(bashText, fnName) {
-  const start = bashText.indexOf(`${fnName}() {`);
+  const text = bashText.replace(/\r\n/g, '\n');
+  const start = text.indexOf(`${fnName}() {`);
   assert.ok(start >= 0, `Could not find ${fnName}() in check.sh`);
-  const end = bashText.indexOf('\n}\n', start);
+  const end = text.indexOf('\n}\n', start);
   assert.ok(end > start, `Could not find closing brace for ${fnName}() in check.sh`);
-  return bashText.slice(start, end + 2);
+  return text.slice(start, end + 2);
 }
 
 function checkPowerShellBalance(src) {
@@ -107,7 +108,7 @@ function checkPowerShellBalance(src) {
 
 test('version strings stay synchronized across package.json, check.sh, and check.ps1', async () => {
   const pkg = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
-  const sh = await fs.readFile(path.join(ROOT, 'check.sh'), 'utf8');
+  const sh = (await fs.readFile(path.join(ROOT, 'check.sh'), 'utf8')).replace(/\r\n/g, '\n');
   const ps1 = await fs.readFile(path.join(ROOT, 'check.ps1'), 'ascii');
 
   const shVer = sh.match(/^VERSION="([^"]+)"/m)?.[1];
@@ -119,7 +120,7 @@ test('version strings stay synchronized across package.json, check.sh, and check
 
 test('rules.json, check.sh, and check.ps1 share exact region, ASN, and domestic DNS rule sets', async () => {
   const rules = JSON.parse(await fs.readFile(path.join(ROOT, 'src', 'data', 'rules.json'), 'utf8'));
-  const sh = await fs.readFile(path.join(ROOT, 'check.sh'), 'utf8');
+  const sh = (await fs.readFile(path.join(ROOT, 'check.sh'), 'utf8')).replace(/\r\n/g, '\n');
   const ps1 = await fs.readFile(path.join(ROOT, 'check.ps1'), 'ascii');
 
   // Guard against duplicate ASNs across VPN and Datacenter sets

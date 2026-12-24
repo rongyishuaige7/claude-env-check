@@ -30,7 +30,8 @@ test('marks timezone mismatch as harmless info and NEVER leaks secrets from ~/.c
       intlResolved: { timeZone: 'Asia/Shanghai', locale: 'zh-CN' },
       probeLocalTcpPort: async () => true,
       readFile: async (targetPath) => {
-        if (targetPath.endsWith('/.claude/settings.json')) {
+        const norm = targetPath.replace(/\\/g, '/');
+        if (norm.endsWith('/.claude/settings.json')) {
           return fakeSettings;
         }
         const err = new Error('ENOENT');
@@ -78,8 +79,9 @@ test('supports settings.local.json override, NODE_TLS_REJECT_UNAUTHORIZED=0, dua
       env: {},
       intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
       readFile: async (targetPath) => {
-        if (targetPath.endsWith('/.claude/settings.json')) return settings;
-        if (targetPath.endsWith('/.claude/settings.local.json')) return localSettings;
+        const norm = targetPath.replace(/\\/g, '/');
+        if (norm.endsWith('/.claude/settings.json')) return settings;
+        if (norm.endsWith('/.claude/settings.local.json')) return localSettings;
         const err = new Error('ENOENT');
         err.code = 'ENOENT';
         throw err;
@@ -143,7 +145,8 @@ test('maps Latin American timezones accurately and normalizes proxyConflict host
       env: {},
       intlResolved: { timeZone: 'America/Sao_Paulo', locale: 'pt-BR' },
       readFile: async (targetPath) => {
-        if (targetPath.endsWith('/.claude/settings.json')) {
+        const norm = targetPath.replace(/\\/g, '/');
+        if (norm.endsWith('/.claude/settings.json')) {
           return JSON.stringify({ env: { HTTPS_PROXY: 'http://127.0.0.1:7890' } });
         }
         const err = new Error('ENOENT');
@@ -170,10 +173,11 @@ test('handles IPv6 [::1] local_gateway, ignores CLAUDE_CODE_USE_*=false, reads p
       intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
       probeLocalTcpPort: async () => true,
       readFile: async (targetPath) => {
-        if (targetPath === '/mock/home/.claude/settings.json') {
+        const norm = targetPath.replace(/\\/g, '/');
+        if (norm === '/mock/home/.claude/settings.json') {
           return '{ invalid json, }';
         }
-        if (targetPath === '/mock/project/.claude/settings.local.json') {
+        if (norm === '/mock/project/.claude/settings.local.json') {
           return JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://[::1]:15721' } });
         }
         const err = new Error('ENOENT');
