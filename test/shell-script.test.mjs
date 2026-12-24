@@ -10,11 +10,11 @@ import { displayWidth, stripAnsi } from '../src/render/display-width.mjs';
 const execFile = promisify(execFileCb);
 const SCRIPT_PATH = path.resolve(import.meta.dirname, '..', 'check.sh');
 
-test('check.sh passes /bin/bash -n syntax validation', async () => {
+test('check.sh passes /bin/bash -n syntax validation', { skip: process.platform === 'win32' }, async () => {
   await execFile('/bin/bash', ['-n', SCRIPT_PATH]);
 });
 
-test('check.sh offline renders 74-column aligned box in zh and en without leaking secrets', async () => {
+test('check.sh offline renders 74-column aligned box in zh and en without leaking secrets', { skip: process.platform === 'win32' }, async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-test-'));
   try {
     const claudeDir = path.join(tmpHome, '.claude');
@@ -132,7 +132,7 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
   }
 });
 
-test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSON, and NEVER leaks secret values', async () => {
+test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSON, and NEVER leaks secret values', { skip: process.platform === 'win32' }, async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-cleanup-'));
   try {
     await fs.mkdir(path.join(tmpHome, '.claude'), { recursive: true });
@@ -186,7 +186,7 @@ test('check.sh --cleanup-check renders 74-column box in zh/en, outputs valid JSO
   }
 });
 
-test('check.sh regression: NO_PROXY=* glob safety, macOS scutil BSD awk parsing, @ in proxy password, and whitespace secrets', async () => {
+test('check.sh regression: NO_PROXY=* glob safety, macOS scutil BSD awk parsing, @ in proxy password, and whitespace secrets', { skip: process.platform === 'win32' }, async () => {
   const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-reg-'));
   const fakeBin = path.join(tmpHome, 'bin');
   try {
@@ -334,7 +334,7 @@ test('check.ps1 is BOM-free pure 7-bit ASCII and avoids PS 5.1 iex traps', async
   assert.ok(text.includes("function _U([string]$s)"));
 });
 
-test('check.sh online (mocked curl/DNS): socks5h rewrite, proxy hijack suppression, env_proxy_unreachable, ipv6_unknown_region, and api.ipapi.is HTTPS fallback', async () => {
+test('check.sh online (mocked curl/DNS): socks5h rewrite, proxy hijack suppression, env_proxy_unreachable, ipv6_unknown_region, and api.ipapi.is HTTPS fallback', { skip: process.platform === 'win32' }, async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-online-'));
   const fakeBin = path.join(tmpDir, 'bin');
   const projDir = path.join(tmpDir, 'project');

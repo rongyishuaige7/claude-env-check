@@ -23,7 +23,7 @@ A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude
   2. **Direct IPv6 Leak & Local Interface Guard**: Probes direct IPv6 (`family: 6`) bypassing proxies AND inspects local NICs (boolean-only, zero local IP storage) to catch unproxied global IPv6 fallback risks even when TUN masks live probes.
   3. **TUN Route Verification, Proxy Split & OAuth Loopback**: Compares OS system proxy, shell env vars (including uppercase/lowercase and `HTTPS_PROXY` vs `ALL_PROXY` conflicts), and `claude.ai` vs `api.anthropic.com` exits; verifies active TUN routes in OS routing tables and ensures `localhost` / `127.0.0.1` bypass rules won't break Claude Code OAuth callbacks.
   4. **Real DNS Egress Leak Check**: Inspects OS DNS resolvers and `whoami.ds.akahelp.net` TXT responses to distinguish real DNS region leaks from harmless `198.18.0.0/15` Fake-IP TUN routing, while verifying TLS trust and RTT.
-  5. **Claude Code Config, Loopback Gateway Probe & Anti-Myth Guidance**: Inspects allowlisted network keys across both `~/.claude/settings.json` and `settings.local.json`, performs a zero-byte TCP handshake liveness check when `ANTHROPIC_BASE_URL` points to a local gateway (e.g., `cc-switch`), flags `NODE_TLS_REJECT_UNAUTHORIZED=0` or dual auth variable conflicts (key names only), notes cloud provider overrides, and warns against anti-detect browsers or sharing Cookies / Org IDs with third-party sites.
+  5. **Claude Code Config, Loopback Gateway Probe & Anti-Myth Guidance**: Inspects allowlisted network keys across both user-level (`~/.claude/`) and project-level (`.claude/`) `settings.json` / `settings.local.json`, performs a zero-byte TCP handshake liveness check when `ANTHROPIC_BASE_URL` points to a local gateway (e.g., `cc-switch`), flags `NODE_TLS_REJECT_UNAUTHORIZED=0` or dual auth variable conflicts (key names only), notes cloud provider overrides, and warns against anti-detect browsers or sharing Cookies / Org IDs with third-party sites.
 - **Live Kill Switch & Drift Monitor (`--watch`)**: Continuously polls live egress reachability, exit drift, and unsupported-region leaks.
 - **Pre-Login / Post-Ban Residue Audit (`--cleanup-check`)**: 100% read-only audit of running Claude processes, Claude Code / Desktop cache paths, personal backup targets (`CLAUDE.md`, `skills`, `settings.json`, `mcp.json`), residual `ANTHROPIC_*` / `CLAUDE_*` var names (values never read), and manual Keychain / Credential Manager / Browser Profile steps.
 - **Zero-Telemetry & Strict Privacy**: Never modifies system settings and never reads cookies, OAuth tokens, API keys, emails, browser history, or hardware serials. Credentials inside proxy URLs are redacted to `***@`, and public IPs are masked by default.
@@ -90,7 +90,7 @@ bash check.sh --en   # or: node bin/claude-env-check.mjs --en
 | :--- | :--- |
 | `--en` / `--zh` / `--lang <zh\|en>` | Select output language (Simplified Chinese default) |
 | `--watch` | Continuously monitor Kill Switch state and egress IP/region drift |
-| `--interval <sec>` | Polling interval in seconds for `--watch` (Node default `3`, range `1–60`) |
+| `--interval <sec>` | Polling interval in seconds for `--watch` (default `3`, range `1–60` across all runtimes) |
 | `--count <n>` | Stop `--watch` after N probes (default `0` = continuous until Ctrl+C) |
 | `--cleanup-check` / `--residue` | Read-only residue audit (running processes, cache paths, personal backup targets, env var names) |
 | `--json` | Emit structured JSON report |
