@@ -1,12 +1,12 @@
 export const zh = {
   title: 'Claude 环境与网络健康体检',
-  subtitle: '仅本地只读检测 · 不读写凭证与历史记录',
+  subtitle: '只读检测 · 评分仅反映已观察到的风险',
   scoreLabel: '健康评分',
   coverage: { offline: '仅本地检查', incomplete: '检测不完整', skipped: '未检测', proxy: '仅显式代理，已跳过直连、IPv6和本地DNS' },
   grades: {
-    low_risk: '低风险（环境健康）',
+    low_risk: '低风险（已检测项）',
     medium_risk: '中风险（建议排查）',
-    high_risk: '高风险（存在封号雷区）',
+    high_risk: '高风险',
   },
   statusBadge: {
     pass: '正常',
@@ -42,12 +42,12 @@ export const zh = {
     none: '未开启',
     on: '已开启',
     off: '未设置',
-    unreachable: '不可达（无泄露）',
-    ipv6LocalOn: '未泄露（但网卡 IPv6 未关）',
+    unreachable: '未探测到可用出口',
+    ipv6LocalOn: '网卡已启用IPv6，出口未验证',
     lookupFailed: '探测失败',
     reachable: '可达',
     dnsLeakTag: '(DNS泄露)',
-    fakeIpTag: 'Clash/Mihomo Fake-IP（正常代理接管）',
+    fakeIpTag: 'Fake-IP',
   },
   sections: {
     checks: '分项体检结果',
@@ -66,7 +66,7 @@ export const zh = {
     },
     egress_unsupported_region: {
       title: '出口地区不在 Anthropic 支持列表内',
-      detail: (m) => `当前主出口地区为 ${m.countryCode || '未知'}，直接访问会触发风控拦截或封号。`,
+      detail: (m) => `检测到出口地区为 ${m.countryCode || '未知'}，该地区可能受到访问限制。`,
       fix: '请将代理切换至 US / JP / SG / GB 等受支持地区节点。',
     },
     egress_unknown_region: {
@@ -146,7 +146,7 @@ export const zh = {
     },
     proxy_split_system_vs_terminal: {
       title: '浏览器走了代理，但终端直连（分流分裂）',
-      detail: (m) => `系统代理已开启（出口 ${m.sysCountry || '?'}），但终端未设置 HTTP(S)_PROXY（直连出口 ${m.directCountry || '?'}）。Claude 网页版正常，Claude Code 会直接裸连封号。`,
+      detail: (m) => `系统代理已开启（出口 ${m.sysCountry || '?'}），但终端未设置 HTTP(S)_PROXY（直连出口 ${m.directCountry || '?'}）。Claude 网页版正常，终端连接存在直连风险。`,
       fix: (_m, platform) =>
         platform === 'win32'
           ? '$env:HTTPS_PROXY="http://127.0.0.1:<端口>"; $env:HTTP_PROXY="http://127.0.0.1:<端口>"'
@@ -175,7 +175,7 @@ export const zh = {
     tun_not_active: {
       title: '未检测到系统级 TUN 虚拟网卡接管',
       detail: '当前依赖系统代理/环境变量，Claude Desktop 后台、UDP/QUIC 及浏览器 WebRTC 仍可能绕过代理；请核实浏览器与终端出口完全一致并封堵 WebRTC。',
-      fix: '建议在代理客户端开启 TUN（增强模式），或运行 --watch 验证断网保护。',
+      fix: '建议在代理客户端开启 TUN（增强模式），或运行 --watch 查看连接状态。',
     },
     proxy_missing_localhost_bypass: {
       title: '代理直连白名单缺少 localhost / 127.0.0.1',
@@ -227,9 +227,9 @@ export const zh = {
       fix: '建议开启代理客户端 DNS 劫持/Fake-IP，或配置加密海外 DNS。',
     },
     dns_leak_under_fakeip: {
-      title: '底层递归 DNS 仍显示国内归属（当前已被 Fake-IP 接管）',
+      title: '检测到Fake-IP和国内系统DNS',
       detail: (m) =>
-        `Fake-IP 模式下 claude.ai 由代理远端代解析，风险较低；但系统底层 DNS 探测出口仍在 ${m.resolverCountry || '国内'}，关闭 TUN 后将立即回落直出。`,
+        `检测到Fake-IP，递归解析路径仍需单独确认；但系统底层 DNS 探测出口仍在 ${m.resolverCountry || '国内'}，关闭 TUN 后将立即回落直出。`,
       fix: null,
     },
     tls_reject_unauthorized_disabled: {
@@ -239,7 +239,7 @@ export const zh = {
     },
     claude_auth_env_conflict: {
       title: '同时配置了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN',
-      detail: '两项认证变量同时存在（已跳过值读取，仅核对变量名）常引发 Claude Code 登录态或计费路由冲突。',
+      detail: '两项认证变量同时存在且非空，常引发 Claude Code 登录态或计费路由冲突。',
       fix: '请仅保留当前使用模式所需的认证方式，清理多余环境变量。',
     },
     claude_cloud_provider_override: {
@@ -313,14 +313,14 @@ export const zh = {
   },
   cleanup: {
     title: 'Claude 换号前本地残留只读审计',
-    subtitle: '100% 只读·仅检测路径与变量名是否存在，绝不读取凭证或删文件',
+    subtitle: '100% 只读·仅检测路径与变量名是否存在，不输出变量值或删除文件',
     statusClean: '本地 Claude Code / Desktop 相关路径与进程均已清空',
     statusResidue: (n) => `发现 ${n} 项本地残留或运行中进程（换新号前建议先清场）`,
     sections: {
       processes: '运行中 Claude 进程',
       paths: '本地配置文件与缓存路径',
       backup: '清理前建议先备份以下个人配置',
-      envVars: 'Shell 残留环境变量名（不读取值）',
+      envVars: 'Shell 残留环境变量名（不输出值）',
       manual: '必须手动核对的高风险痕迹（本工具不触碰）',
     },
     noProcess: '未检测到运行中的 Claude Desktop / Claude Code 进程',

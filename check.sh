@@ -44,7 +44,7 @@ Options:
   --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
   --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
-  --strict         Exit with code 1 if high_risk or any check fails
+  --strict         Exit 1 on high risk, failed or incomplete checks
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
   --watch          Continuously monitor egress and connectivity
   --interval <sec> Polling interval in seconds for --watch (1-60, default: 3)
@@ -72,12 +72,12 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检脚�
   --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
   --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
-  --strict         存在高危项或评分处于高风险区间时返回退出码 1
+  --strict         高风险、检测失败或关键证据不足时返回1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
   --watch          实时监测连接状态与出口漂移
   --interval <sec> --watch 检测间隔秒数（1-60，默认: 3）
   --count <n>      --watch 探测指定次数后自动退出（默认: 0 不限次数）
-  --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，绝不读取凭证）
+  --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，不输出变量值）
   -v, --version    显示版本号
   -h, --help       显示帮助信息
 EOF
@@ -532,7 +532,7 @@ classify_asn() {
   local label_lc
   label_lc="$(to_lower "$org $isp")"
 
-  if printf '%s' "$label_lc" | grep -Eq '(^|[^a-z])(nordvpn|mullvad|expressvpn|surfshark|protonvpn|cyberghost|private internet access|pia vpn|windscribe|cloudflare warp|tailscale|hide\.me|ipvanish|warp)([^a-z]|$)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(^|[^a-z0-9_])(nordvpn|mullvad|expressvpn|surfshark|protonvpn|cyberghost|private internet access|pia vpn|windscribe|warp|cloudflare warp|tailscale|hide\.me|ipvanish)([^a-z0-9_]|$)'; then
     printf 'vpn'
     return
   fi
@@ -547,17 +547,17 @@ classify_asn() {
       printf 'datacenter'; return ;;
   esac
 
-  if printf '%s' "$label_lc" | grep -Eq '(gtt communications|cogent|hurricane electric|arelion|level ?3)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(^|[^a-z0-9_])(gtt communications|cogent|hurricane electric|arelion|level ?3)([^a-z0-9_]|$)'; then
     printf 'transit'
     return
   fi
 
-  if printf '%s' "$label_lc" | grep -Eq '(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|g-core|gcore|aeza|hostinger|kamatera|upcloud|ionos|interserver|serverius|i3d|clawcloud|greencloud|spartanhost|gthost|datapacket|v\.ps|hosting|cloud|datacenter|data center|vps|colocation|dedicated server)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(^|[^a-z0-9_])(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|g-core|gcore|aeza|hostinger|kamatera|upcloud|ionos|interserver|serverius|i3d|clawcloud|greencloud|spartanhost|gthost|datapacket|v\.ps|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)([^a-z0-9_]|$)'; then
     printf 'datacenter'
     return
   fi
 
-  if printf '%s' "$label_lc" | grep -Eq '(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile|starlink)'; then
+  if printf '%s' "$label_lc" | grep -Eq '(^|[^a-z0-9_])(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile|starlink)([^a-z0-9_]|$)'; then
     printf 'residential'
     return
   fi
@@ -1360,7 +1360,7 @@ EOF_JSON_ENVS
   local c_no_proc c_found_proc c_exists c_clean c_no_env c_footer
   if [ "$LANG_MODE" = "en" ]; then
     c_title="Claude Pre-Login / Post-Ban Residue Audit (Read-Only)"
-    c_sub="100% read-only · checks existence & var names only, never reads secrets"
+    c_sub="100% read-only · checks existence & var names only, no values printed"
     if [ "$is_clean" -eq 1 ]; then
       c_stat="Local Claude Code / Desktop paths and processes are clean"
     else
@@ -1369,7 +1369,7 @@ EOF_JSON_ENVS
     c_sec_proc="Running Claude Processes"
     c_sec_paths="Local Config & Cache Paths"
     c_sec_bak="Back up these personal files before wiping"
-    c_sec_env="Shell Env Var Names Found (values never read)"
+    c_sec_env="Shell Env Var Names Found (values not printed)"
     c_sec_man="Manual Checklist (not touched by this tool)"
     c_no_proc="No running Claude Desktop / Claude Code processes detected"
     c_found_proc="Found ${proc_count} active process(es) — quit completely first: ${procs_list}"
@@ -1378,7 +1378,7 @@ EOF_JSON_ENVS
     c_footer="100% read-only · Use --zh for Chinese · Use --json for structured JSON"
   else
     c_title="Claude 换号前本地残留只读审计"
-    c_sub="100% 只读·仅检测路径与变量名是否存在，绝不读取凭证或删文件"
+    c_sub="100% 只读·仅检测路径与变量名是否存在，不输出变量值或删除文件"
     if [ "$is_clean" -eq 1 ]; then
       c_stat="本地 Claude Code / Desktop 相关路径与进程均已清空"
     else
@@ -1387,7 +1387,7 @@ EOF_JSON_ENVS
     c_sec_proc="运行中 Claude 进程"
     c_sec_paths="本地配置文件与缓存路径"
     c_sec_bak="清理前建议先备份以下个人配置"
-    c_sec_env="Shell 残留环境变量名（不读取值）"
+    c_sec_env="Shell 残留环境变量名（不输出值）"
     c_sec_man="必须手动核对的高风险痕迹（本工具不触碰）"
     c_no_proc="未检测到运行中的 Claude Desktop / Claude Code 进程"
     c_found_proc="发现 ${proc_count} 个相关进程，请先完全退出: ${procs_list}"
@@ -2342,7 +2342,7 @@ MISSING_TUN_WARN=0
 
 classify_dns_server() {
   case "$1" in
-    114.114.114.114|114.114.115.115|223.5.5.5|223.6.6.6|119.29.29.29|119.28.28.28|182.254.116.116|180.76.76.76|101.226.4.6|218.30.118.6|123.125.81.6|140.207.198.6|1.2.4.8|210.2.4.8|180.184.1.1|180.184.2.2|117.50.10.10|117.50.20.20)
+    114.114.114.114|114.114.115.115|223.5.5.5|223.6.6.6|119.29.29.29|119.28.28.28|182.254.116.116|180.76.76.76|1.2.4.8|210.2.4.8|101.226.4.6|218.30.118.6|123.125.81.6|140.207.198.6|180.184.1.1|180.184.2.2|117.50.10.10|117.50.20.20)
       printf 'domestic'
       ;;
     127.*|"::1"|10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|198.18.*|198.19.*)
@@ -2981,14 +2981,56 @@ HAS_FAIL=0
 HAS_WARN_OR_FAIL=0
 FINDINGS_RAW=""
 
+CRITICAL=0
 add_finding() {
   local id sev pts title detail fix
   id="$(sanitize_field "$1")"
-  sev="$(sanitize_field "$2")"
-  pts="$3"
-  title="$(sanitize_field "$4")"
-  detail="$(sanitize_field "$5")"
-  fix="$(sanitize_field "$6")"
+  # BEGIN GENERATED findings
+  case "$id" in
+    egress_unsupported_region) sev=fail; pts=45; CRITICAL=1; [ "$LANG_MODE" = en ] && title='Egress country is unsupported by Anthropic' || title='出口地区不在 Anthropic 支持列表内' ;;
+    proxy_system_unreachable) sev=fail; pts=15; [ "$LANG_MODE" = en ] && title='System proxy probe failed' || title='系统代理探测失败' ;;
+    proxy_env_unreachable) sev=fail; pts=15; [ "$LANG_MODE" = en ] && title='Terminal proxy probe failed' || title='终端代理探测失败' ;;
+    egress_probe_failed) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Could not determine public egress IP' || title='无法探测当前出口 IP' ;;
+    egress_unknown_region) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Egress country could not be verified' || title='出口地区未能明确识别' ;;
+    egress_datacenter_asn) sev=warn; pts=20; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Datacenter / VPS ASN' || title='当前出口为常见机房 / VPS ASN' ;;
+    egress_transit_asn) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Transit / Backbone ASN' || title='当前出口属于骨干/转接网络（疑似商业托管或伪家宽）' ;;
+    egress_vpn_asn) sev=warn; pts=20; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a commercial VPN ASN' || title='当前出口为商业 VPN 公共出口' ;;
+    egress_unknown_asn) sev=info; pts=5; [ "$LANG_MODE" = en ] && title='Egress ASN not yet verified as residential' || title='出口 ASN 暂未收录于内置规则库' ;;
+    anthropic_web_api_region_split) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='claude.ai and api.anthropic.com exit in different countries' || title='claude.ai 与 api.anthropic.com 出口地区分裂' ;;
+    anthropic_web_api_ip_split) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='claude.ai and api.anthropic.com use different exit IPs' || title='claude.ai 与 api.anthropic.com 出口 IP 不一致' ;;
+    ipv6_unsupported_leak) sev=fail; pts=30; CRITICAL=1; [ "$LANG_MODE" = en ] && title='Direct IPv6 leak into unsupported region' || title='检测到 IPv6 裸连泄露（高危）' ;;
+    ipv6_region_split) sev=warn; pts=15; [ "$LANG_MODE" = en ] && title='IPv4 and IPv6 egress countries differ' || title='IPv4 与 IPv6 出口地区不一致' ;;
+    ipv6_unknown_region) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Direct IPv6 reachable with unverified region' || title='检测到直连 IPv6 可达但归属地区未知' ;;
+    ipv6_local_enabled) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Global IPv6 address still assigned on local NIC' || title='本机网卡仍存在公网 IPv6 地址（休眠/重连隐患）' ;;
+    no_proxy_bypass) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='NO_PROXY bypasses Anthropic domains' || title='NO_PROXY 规则绕过了 Anthropic 域名' ;;
+    proxy_split_system_vs_terminal) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='Proxy split: Browser proxied, terminal direct' || title='浏览器走了代理，但终端直连（分流分裂）' ;;
+    proxy_env_missing_tun_masked) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='System proxy ON, terminal env vars unset' || title='系统代理已开但终端环境变量为空' ;;
+    proxy_system_env_mismatch) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='System proxy and terminal proxy exit in different countries' || title='系统代理与终端代理出口地区不一致' ;;
+    proxy_env_only_browser_risk) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Terminal proxy ON, OS system proxy OFF' || title='仅终端设置了代理，系统代理未开启' ;;
+    tun_not_active) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='No active TUN virtual interface detected' || title='未检测到系统级 TUN 虚拟网卡接管' ;;
+    proxy_missing_localhost_bypass) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Proxy bypass list omits localhost / 127.0.0.1' || title='代理直连白名单缺少 localhost / 127.0.0.1' ;;
+    proxy_env_var_conflict) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Conflicting proxy environment variables' || title='终端代理环境变量存在多值或大小写冲突' ;;
+    dns_hijack) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='Anthropic DNS resolves to loopback or private IP' || title='Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）' ;;
+    tls_verification_failed) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='TLS certificate verification failed' || title='HTTPS 证书校验失败' ;;
+    endpoint_unreachable) sev=fail; pts=20; [ "$LANG_MODE" = en ] && title='Anthropic endpoint unreachable' || title='Anthropic 核心域名不可达' ;;
+    endpoint_high_latency) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='High round-trip latency to Anthropic' || title='Anthropic 接口往返延迟偏高' ;;
+    dns_leak_unsupported) sev=fail; pts=20; CRITICAL=1; [ "$LANG_MODE" = en ] && title='DNS resolver egress leaks into unsupported region' || title='检测到 DNS 解析出口泄露至非支持地区' ;;
+    dns_domestic_resolver) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='System uses domestic DNS without Fake-IP takeover' || title='系统仍在使用国内 DNS 且未检测到 Fake-IP 接管' ;;
+    dns_leak_under_fakeip) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Fake-IP and domestic system DNS detected' || title='检测到Fake-IP和国内系统DNS' ;;
+    tls_reject_unauthorized_disabled) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS checks' || title='检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（证书校验被关闭）' ;;
+    claude_auth_env_conflict) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set' || title='同时配置了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN' ;;
+    claude_settings_parse_error) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Invalid JSON syntax in Claude Code settings' || title='Claude Code 配置文件存在 JSON 语法错误' ;;
+    claude_settings_no_proxy_bypass) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='NO_PROXY in Claude Code settings bypasses Anthropic' || title='Claude Code 配置中的 NO_PROXY 绕过了 Anthropic' ;;
+    claude_settings_proxy_conflict) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Claude Code settings proxy differs from shell proxy' || title='Claude Code 代理配置与终端不一致' ;;
+    claude_local_gateway_unreachable) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Local gateway port is not listening (ANTHROPIC_BASE_URL)' || title='本地网关端口未监听 (ANTHROPIC_BASE_URL)' ;;
+    claude_local_gateway) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Local loopback gateway configured (ANTHROPIC_BASE_URL)' || title='检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)' ;;
+    claude_custom_base_url) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Remote custom gateway configured (ANTHROPIC_BASE_URL)' || title='检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)' ;;
+    claude_cloud_provider_override) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Cloud provider routing override active' || title='检测到第三方云托管模式变量' ;;
+    timezone_mismatch_harmless) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Local timezone differs from egress region (Harmless)' || title='本地时区与出口地区不同（无需处理）' ;;
+  esac
+  # END GENERATED findings
+  detail="$(sanitize_field "$2")"
+  fix="$(sanitize_field "$3")"
   if [ "$pts" -gt 0 ]; then
     SCORE=$((SCORE - pts))
   fi
@@ -3003,37 +3045,31 @@ add_finding() {
 if [ "$PROBE_ENABLED" -eq 1 ]; then
   if [ "$ACTIVE_OK" -ne 1 ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "egress_probe_failed" "warn" 25 \
-        "Could not determine public egress IP" \
+      add_finding "egress_probe_failed" \
         "All public IP lookup providers failed or timed out. Verify proxy reachability or raise --timeout." \
         "--timeout 8000"
     else
-      add_finding "egress_probe_failed" "warn" 25 \
-        "无法探测当前出口 IP" \
+      add_finding "egress_probe_failed" \
         "所有公网 IP 查询源均超时或失败，请检查代理端口是否存活或放宽 --timeout。" \
         "--timeout 8000"
     fi
   else
     if [ "$ACTIVE_REGION_STATUS" = "unsupported" ]; then
       if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_unsupported_region" "fail" 45 \
-          "Egress country is unsupported by Anthropic" \
+        add_finding "egress_unsupported_region" \
           "Active egress is in ${ACTIVE_CC:-unknown}, which triggers region blocks or account bans." \
           "Switch your proxy node to a supported country (e.g., US, JP, SG, GB)."
       else
-        add_finding "egress_unsupported_region" "fail" 45 \
-          "出口地区不在 Anthropic 支持列表内" \
-          "当前主出口地区为 ${ACTIVE_CC:-未知}，直接访问会触发风控拦截或封号。" \
+        add_finding "egress_unsupported_region" \
+          "检测到出口地区为 ${ACTIVE_CC:-未知}，该地区可能受到访问限制。" \
           "请将代理切换至 US / JP / SG / GB 等受支持地区节点。"
       fi
     elif [ "$ACTIVE_REGION_STATUS" = "unknown" ]; then
       if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_unknown_region" "warn" 10 \
-          "Egress country could not be verified" \
+        add_finding "egress_unknown_region" \
           "Reported country code \"${ACTIVE_CC:-unknown}\". Confirm node exit location manually." ""
       else
-        add_finding "egress_unknown_region" "warn" 10 \
-          "出口地区未能明确识别" \
+        add_finding "egress_unknown_region" \
           "探测到的地区代码为 ${ACTIVE_CC:-未知}，请核实节点实际落地位置。" ""
       fi
     fi
@@ -3041,64 +3077,52 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
     if [ "$ACTIVE_ASN_TYPE" = "datacenter" ]; then
       if [ "$ACTIVE_IS_RELAY_VPS" -eq 1 ]; then
         if [ "$LANG_MODE" = "en" ]; then
-          add_finding "egress_datacenter_asn" "warn" 20 \
-            "Exit IP belongs to a Datacenter / VPS ASN" \
+          add_finding "egress_datacenter_asn" \
             "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Common shared/relay VPS ASN (medium-high risk); prefer residential or dedicated clean ISP." ""
         else
-          add_finding "egress_datacenter_asn" "warn" 20 \
-            "当前出口为常见机房 / VPS ASN" \
+          add_finding "egress_datacenter_asn" \
             "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}（常见中转/机房 ASN，中高风险）。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
         fi
       else
         if [ "$LANG_MODE" = "en" ]; then
-          add_finding "egress_datacenter_asn" "warn" 20 \
-            "Exit IP belongs to a Datacenter / VPS ASN" \
+          add_finding "egress_datacenter_asn" \
             "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs." ""
         else
-          add_finding "egress_datacenter_asn" "warn" 20 \
-            "当前出口为常见机房 / VPS ASN" \
+          add_finding "egress_datacenter_asn" \
             "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
         fi
       fi
     elif [ "$ACTIVE_ASN_TYPE" = "transit" ]; then
       if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_transit_asn" "warn" 10 \
-          "Exit IP belongs to an upstream backbone / transit ASN" \
+        add_finding "egress_transit_asn" \
           "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Not a consumer residential ISP (often shared datacenter or multi-tenant relay); confirm IP cleanliness." ""
       else
-        add_finding "egress_transit_asn" "warn" 10 \
-          "当前出口为骨干转接/托管商 ASN" \
+        add_finding "egress_transit_asn" \
           "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。不属于终端家庭宽带（多见于机房上游或多人共用线路），建议确认出口纯净度。" ""
       fi
     elif [ "$ACTIVE_ASN_TYPE" = "vpn" ]; then
       if [ "$LANG_MODE" = "en" ]; then
-        add_finding "egress_vpn_asn" "warn" 20 \
-          "Exit IP belongs to a commercial VPN ASN" \
+        add_finding "egress_vpn_asn" \
           "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared public VPN exits face higher abuse/risk scoring." ""
       else
-        add_finding "egress_vpn_asn" "warn" 20 \
-          "当前出口为商业 VPN 公共出口" \
+        add_finding "egress_vpn_asn" \
           "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。公共 VPN 出口并发混杂度高，更容易遇到风控校验。" ""
       fi
     elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
       if [ "$LANG_MODE" = "en" ]; then
         if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
-          add_finding "egress_unknown_asn" "info" 5 \
-            "Egress ASN not yet verified as residential" \
+          add_finding "egress_unknown_asn" \
             "Reported owner: ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}. Unverified ASN ownership (conservative -5); verify whether this is a residential ISP or VPS." ""
         else
-          add_finding "egress_unknown_asn" "info" 5 \
-            "Egress ASN not yet verified as residential" \
+          add_finding "egress_unknown_asn" \
             "IP provider did not return ASN or org metadata (conservative -5); verify your line type manually." ""
         fi
       else
         if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
-          add_finding "egress_unknown_asn" "info" 5 \
-            "出口 ASN 暂未收录于内置规则库" \
+          add_finding "egress_unknown_asn" \
             "探测归属为 ${ACTIVE_ASN:+${ACTIVE_ASN} }${ACTIVE_ORG}，暂无法自动确认是否属于住宅宽带，保守扣 5 分，请结合线路来源自查。" ""
         else
-          add_finding "egress_unknown_asn" "info" 5 \
-            "出口 ASN 暂未收录于内置规则库" \
+          add_finding "egress_unknown_asn" \
             "当前查询源未返回 ASN 与组织信息，无法确认是否属于住宅宽带（保守扣 5 分），请结合实际线路自查。" ""
         fi
       fi
@@ -3107,61 +3131,51 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
 
   if [ "$WEB_API_SPLIT_CODE" = "region_split" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "anthropic_web_api_region_split" "fail" 25 \
-        "claude.ai and api.anthropic.com exit in different countries" \
+      add_finding "anthropic_web_api_region_split" \
         "claude.ai exits in ${ACTIVE_CC:-?} while api.anthropic.com exits in ${API_TRACE_CC:-?}. Often caused by rules matching claude.ai but missing anthropic.com." \
         "Route both claude.ai and anthropic.com to the same proxy group/region."
     else
-      add_finding "anthropic_web_api_region_split" "fail" 25 \
-        "claude.ai 与 api.anthropic.com 出口地区分裂" \
+      add_finding "anthropic_web_api_region_split" \
         "网页端出口在 ${ACTIVE_CC:-?}，但 API 接口出口在 ${API_TRACE_CC:-?}；常见于分流规则只配了 claude.ai 而漏了 api.anthropic.com。" \
         "请将 DOMAIN-SUFFIX,anthropic.com 与 DOMAIN-SUFFIX,claude.ai 统一指向同一地区策略组。"
     fi
   elif [ "$WEB_API_SPLIT_CODE" = "ip_split" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "anthropic_web_api_ip_split" "warn" 10 \
-        "claude.ai and api.anthropic.com use different exit IPs" \
+      add_finding "anthropic_web_api_ip_split" \
         "Both resolve to the same country but hit different exit IPs; verify both domains share one proxy node." ""
     else
-      add_finding "anthropic_web_api_ip_split" "warn" 10 \
-        "claude.ai 与 api.anthropic.com 出口 IP 不一致" \
+      add_finding "anthropic_web_api_ip_split" \
         "网页端与 API 接口虽然同国但落在了不同出口 IP，建议检查分流策略是否指向同一节点。" ""
     fi
   fi
 
   if [ "$IPV6_CODE" = "ipv6_unsupported_leak" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "ipv6_unsupported_leak" "fail" 30 \
-        "Direct IPv6 leak into unsupported region" \
+      add_finding "ipv6_unsupported_leak" \
         "Direct IPv6 resolves from ${IPV6_CC:-unsupported region} while your proxy only covers IPv4." \
         "Disable IPv6 on the active interface or route IPv6 through your proxy/TUN."
     else
-      add_finding "ipv6_unsupported_leak" "fail" 30 \
-        "检测到 IPv6 裸连泄露（高危）" \
+      add_finding "ipv6_unsupported_leak" \
         "直连 IPv6 出口落在 ${IPV6_CC:-不受支持地区}，而代理仅接管了 IPv4；双栈请求可能直接暴露真实地区。" \
         "macOS 排查命令: networksetup -setv6off \"Wi-Fi\"  (或在代理中开启 IPv6 接管)"
     fi
   elif [ "$IPV6_CODE" = "ipv6_unknown_region" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "ipv6_unknown_region" "warn" 10 \
-        "Direct IPv6 reachable with unverified region" \
+      add_finding "ipv6_unknown_region" \
         "Direct IPv6 bypasses your proxy, but the lookup provider could not verify its country code." \
         "Disable interface IPv6 or ensure your proxy/TUN handles IPv6 traffic."
     else
-      add_finding "ipv6_unknown_region" "warn" 10 \
-        "检测到直连 IPv6 可达但归属地区未知" \
+      add_finding "ipv6_unknown_region" \
         "直连 IPv6 未被代理阻断，但查询源未能确认其所属国家/地区，存在绕过代理泄露风险。" \
         "建议关闭系统 IPv6 或确认代理客户端已接管 IPv6 流量。"
     fi
   elif [ "$IPV6_CODE" = "ipv6_region_split" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "ipv6_region_split" "warn" 15 \
-        "IPv4 and IPv6 egress countries differ" \
+      add_finding "ipv6_region_split" \
         "IPv4 exits in ${ACTIVE_CC:-?} while direct IPv6 exits in ${IPV6_CC:-?}." \
         "Disable local IPv6 or ensure IPv6 uses the same exit region as IPv4."
     else
-      add_finding "ipv6_region_split" "warn" 15 \
-        "IPv4 与 IPv6 出口地区不一致" \
+      add_finding "ipv6_region_split" \
         "IPv4 出口在 ${ACTIVE_CC:-?}，但直连 IPv6 出口在 ${IPV6_CC:-?}，双栈切换易触发会话异常。" \
         "建议关闭系统 IPv6 或确保代理同时接管 IPv6 流量。"
     fi
@@ -3171,25 +3185,21 @@ fi
 if [ "$IPV6_CODE" = "ipv6_local_enabled" ]; then
   if [ "$LANG_MODE" = "en" ]; then
     if [ "$HAS_CN_GLOBAL_V6" -eq 1 ]; then
-      add_finding "ipv6_local_enabled" "warn" 5 \
-        "Local interface still has global IPv6 enabled" \
+      add_finding "ipv6_local_enabled" \
         "Direct IPv6 probe is not active, but a global IPv6 address (domestic ISP prefix) is bound locally. Switching networks or dropping TUN could leak IPv6." \
         "Disable IPv6 on Wi-Fi/Ethernet or enable IPv6 handling in your proxy."
     else
-      add_finding "ipv6_local_enabled" "warn" 5 \
-        "Local interface still has global IPv6 enabled" \
+      add_finding "ipv6_local_enabled" \
         "Direct IPv6 probe is not active, but a global IPv6 address is bound locally. Switching networks or dropping TUN could leak IPv6." \
         "Disable IPv6 on Wi-Fi/Ethernet or enable IPv6 handling in your proxy."
     fi
   else
     if [ "$HAS_CN_GLOBAL_V6" -eq 1 ]; then
-      add_finding "ipv6_local_enabled" "warn" 5 \
-        "本地网卡仍启用全局 IPv6（存在回退泄露隐患）" \
+      add_finding "ipv6_local_enabled" \
         "本机网卡仍绑定全局 IPv6 地址（含国内运营商前缀）。若网络切换或短暂断开 TUN，请求可能从本地 IPv6 裸连。" \
         "macOS 可用: networksetup -setv6off \"Wi-Fi\"（或确认代理已接管 IPv6）。"
     else
-      add_finding "ipv6_local_enabled" "warn" 5 \
-        "本地网卡仍启用全局 IPv6（存在回退泄露隐患）" \
+      add_finding "ipv6_local_enabled" \
         "本机网卡仍绑定全局 IPv6 地址。若网络切换或短暂断开 TUN，请求可能从本地 IPv6 裸连。" \
         "macOS 可用: networksetup -setv6off \"Wi-Fi\"（或确认代理已接管 IPv6）。"
     fi
@@ -3197,83 +3207,66 @@ if [ "$IPV6_CODE" = "ipv6_local_enabled" ]; then
 fi
 
 if [ "$ENV_PROXY_FAILED" -eq 1 ]; then
-  [ "$LANG_MODE" = en ] && msg="Terminal proxy probe failed" || msg="终端代理探测失败"
-  add_finding "proxy_env_unreachable" "fail" 15 "$msg" "" ""
+  add_finding "proxy_env_unreachable" "" ""
 fi
 if [ "$SYS_PROXY_FAILED" -eq 1 ]; then
-  [ "$LANG_MODE" = en ] && msg="System proxy probe failed" || msg="系统代理探测失败"
-  add_finding "proxy_system_unreachable" "fail" 15 "$msg" "" ""
+  add_finding "proxy_system_unreachable" "" ""
 fi
-CRITICAL=0
-if [ "$ACTIVE_REGION_STATUS" = unsupported ]; then
-  CRITICAL=1
-elif [ "$SYS_REGION_STATUS" = unsupported ] || [ "$ENV_REGION_STATUS" = unsupported ] || [ "$(classify_region "$API_TRACE_CC")" = unsupported ]; then
-  CRITICAL=1
-  [ "$LANG_MODE" = en ] && msg="Unsupported proxy or API exit region" || msg="代理或API出口位于不支持地区"
-  add_finding "egress_unsupported_region" "fail" 45 "$msg" "" ""
+if [ "$ACTIVE_REGION_STATUS" != unsupported ] && { [ "$SYS_REGION_STATUS" = unsupported ] || [ "$ENV_REGION_STATUS" = unsupported ] || [ "$(classify_region "$API_TRACE_CC")" = unsupported ]; }; then
+  add_finding "egress_unsupported_region" "" ""
 fi
 case "$PROXY_CODE" in
   no_proxy_bypass)
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "no_proxy_bypass" "fail" 25 \
-        "NO_PROXY bypasses Anthropic domains" \
+      add_finding "no_proxy_bypass" \
         "Matched pattern(s): ${NO_PROXY_MATCHED}. Terminal tools will bypass your proxy." \
         "Remove * and anthropic.com / claude.ai from NO_PROXY."
     else
-      add_finding "no_proxy_bypass" "fail" 25 \
-        "NO_PROXY 规则绕过了 Anthropic 域名" \
+      add_finding "no_proxy_bypass" \
         "命中规则: ${NO_PROXY_MATCHED}。这会导致 Claude Code 终端无视代理直接裸连。" \
         "请从 NO_PROXY 中移除 * 或 anthropic.com / claude.ai。"
     fi
     ;;
   system_on_env_empty_split)
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_split_system_vs_terminal" "fail" 25 \
-        "Proxy split: Browser proxied, terminal direct" \
+      add_finding "proxy_split_system_vs_terminal" \
         "System proxy is ON (${SYS_CC:-?}) while terminal proxy env is empty (direct ${DIRECT_CC:-?}). Claude Web works, but Claude Code leaks direct." \
         "export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>"
     else
-      add_finding "proxy_split_system_vs_terminal" "fail" 25 \
-        "浏览器走了代理，但终端直连（分流分裂）" \
-        "系统代理已开启（出口 ${SYS_CC:-?}），但终端未设置 HTTP(S)_PROXY（直连出口 ${DIRECT_CC:-?}）。Claude 网页版正常，Claude Code 会直接裸连封号。" \
+      add_finding "proxy_split_system_vs_terminal" \
+        "系统代理已开启（出口 ${SYS_CC:-?}），但终端未设置 HTTP(S)_PROXY（直连出口 ${DIRECT_CC:-?}）。Claude 网页版正常，终端连接存在直连风险。" \
         "export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>"
     fi
     ;;
   system_on_env_empty_tun_masked|system_on_env_empty_unverified)
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_env_missing_tun_masked" "warn" 10 \
-        "System proxy ON, terminal env vars unset" \
+      add_finding "proxy_env_missing_tun_masked" \
         "Direct IP matches system proxy (likely masked by TUN mode) or unverified offline. Disabling TUN would expose Claude Code." \
         "Also export HTTPS_PROXY / ALL_PROXY in your shell profile as a safeguard."
     else
-      add_finding "proxy_env_missing_tun_masked" "warn" 10 \
-        "系统代理已开但终端环境变量为空" \
+      add_finding "proxy_env_missing_tun_masked" \
         "当前直连与系统代理同出口（可能开启了 TUN 模式）或离线未联网核对。若关闭 TUN，Claude Code 将直接裸连。" \
         "建议同时在 ~/.zshrc 配置 HTTPS_PROXY / ALL_PROXY，或确保 TUN 始终开启。"
     fi
     ;;
   system_env_region_mismatch)
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_system_env_mismatch" "warn" 10 \
-        "System proxy and terminal proxy exit in different countries" \
+      add_finding "proxy_system_env_mismatch" \
         "System proxy exits in ${SYS_CC:-?}, terminal env exits in ${ENV_CC:-?}." \
         "Point both OS system proxy and terminal env vars to the same local proxy port."
     else
-      add_finding "proxy_system_env_mismatch" "warn" 10 \
-        "系统代理与终端代理出口地区不一致" \
+      add_finding "proxy_system_env_mismatch" \
         "系统代理出口为 ${SYS_CC:-?}，终端环境变量出口为 ${ENV_CC:-?}，网页与 Claude Code 同号双地登录易触发风控。" \
         "请统一浏览器系统代理与终端环境变量指向同一本地代理端口。"
     fi
     ;;
   env_on_system_off_direct_unsupported)
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "proxy_env_only_browser_risk" "warn" 10 \
-        "Terminal proxy ON, OS system proxy OFF" \
+      add_finding "proxy_env_only_browser_risk" \
         "Direct IPv4 is in ${DIRECT_CC:-?} (unsupported). Claude Web/Desktop may leak unless TUN or browser extension is active." \
         "Enable OS system proxy or TUN mode before opening Claude Web or Desktop."
     else
-      add_finding "proxy_env_only_browser_risk" "warn" 10 \
-        "仅终端设置了代理，系统代理未开启" \
+      add_finding "proxy_env_only_browser_risk" \
         "裸连出口为 ${DIRECT_CC:-?}（非支持区）。若未开启 TUN 或浏览器插件代理，网页端与桌面端会裸连。" \
         "使用网页端或桌面端前，请确认系统代理或 TUN 模式已开启。"
     fi
@@ -3282,27 +3275,23 @@ esac
 
 if [ "$MISSING_TUN_WARN" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "tun_not_active" "warn" 5 \
-      "System/Env proxy enabled without TUN takeover" \
-      "No TUN virtual NIC or Fake-IP route was detected. Electron desktop apps, WebRTC, or Go/Node child tools may ignore OS proxy." \
+    add_finding "tun_not_active" \
+      "No TUN route was detected. Electron desktop apps, WebRTC, or Go/Node child tools may ignore OS proxy." \
       "Enable TUN (enhanced) mode in Clash / Mihomo / Surge."
   else
-    add_finding "tun_not_active" "warn" 5 \
-      "已开系统/终端代理，但未检测到 TUN 接管" \
-      "当前未检测到活跃 TUN 虚拟网卡或 Fake-IP 接管。Electron 桌面端、浏览器 WebRTC 或部分子进程可能绕过系统代理。" \
+    add_finding "tun_not_active" \
+      "当前未检测到TUN路由。Electron 桌面端、浏览器 WebRTC 或部分子进程可能绕过系统代理。" \
       "建议开启 Clash / Mihomo / Surge 的 TUN 模式（增强模式）。"
   fi
 fi
 
 if [ "$LOOPBACK_MISSING" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "proxy_missing_localhost_bypass" "warn" 5 \
-      "Proxy bypass list omits localhost / 127.0.0.1" \
+    add_finding "proxy_missing_localhost_bypass" \
       "Source (${LOOPBACK_SOURCES}) is missing ${LOOPBACK_MISSING_ITEMS}. Claude Code OAuth login (localhost callback) or cc-switch may route through the proxy and fail." \
       "Add localhost,127.0.0.1,::1 to system proxy bypass / NO_PROXY."
   else
-    add_finding "proxy_missing_localhost_bypass" "warn" 5 \
-      "代理绕过列表缺少 localhost / 127.0.0.1" \
+    add_finding "proxy_missing_localhost_bypass" \
       "当前配置 (${LOOPBACK_SOURCES}) 缺少 ${LOOPBACK_MISSING_ITEMS}，可能导致 Claude Code OAuth 回调或 cc-switch 本地网关被错误走代理而失败。" \
       "请将 localhost,127.0.0.1,::1 加入系统忽略列表与 NO_PROXY。"
   fi
@@ -3310,13 +3299,11 @@ fi
 
 if [ -n "$ENV_CONFLICTS" ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "proxy_env_var_conflict" "warn" 5 \
-      "Conflicting proxy environment variables detected" \
+    add_finding "proxy_env_var_conflict" \
       "Conflicting pairs: ${ENV_CONFLICTS}. Different runtimes read uppercase vs lowercase or ALL_PROXY vs HTTPS_PROXY." \
       "Align HTTP_PROXY / HTTPS_PROXY / ALL_PROXY and their lowercase variants to the same proxy port."
   else
-    add_finding "proxy_env_var_conflict" "warn" 5 \
-      "代理环境变量大小写/协议端口冲突" \
+    add_finding "proxy_env_var_conflict" \
       "检测到冲突组合: ${ENV_CONFLICTS}。不同 CLI/SDK 优先读取不同变量，易导致部分请求走错端口或失败。" \
       "建议统一 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY 及其小写变量为同一本地代理。"
   fi
@@ -3325,46 +3312,38 @@ fi
 if [ "$OFFLINE_MODE" -ne 1 ]; then
   if [ "$DNS_HAS_HIJACK" -eq 1 ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "dns_hijack" "fail" 25 \
-        "Anthropic DNS resolves to loopback or private IP" \
+      add_finding "dns_hijack" \
         "claude.ai or api.anthropic.com resolved to a local/private address (possible hosts override or DNS hijack)." \
         "grep -E \"claude|anthropic\" /etc/hosts"
     else
-      add_finding "dns_hijack" "fail" 25 \
-        "Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）" \
+      add_finding "dns_hijack" \
         "claude.ai 或 api.anthropic.com 被解析到了本地回环/私网地址，请检查本机 hosts 或 DNS 设置。" \
         "检查命令: grep -E \"claude|anthropic\" /etc/hosts"
     fi
   elif [ "$DNS_HAS_TLS_ERR" -eq 1 ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "tls_verification_failed" "fail" 25 \
-        "TLS certificate verification failed" \
+      add_finding "tls_verification_failed" \
         "TLS validation failed when connecting to Anthropic endpoints (possible MITM or broken proxy CA)." ""
     else
-      add_finding "tls_verification_failed" "fail" 25 \
-        "HTTPS 证书校验失败" \
+      add_finding "tls_verification_failed" \
         "连接 Anthropic 时 TLS 证书不可信，可能存在中间人拦截、代理证书问题或链路劫持。" ""
     fi
   elif [ -n "$DNS_UNREACHABLE_HOSTS" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "endpoint_unreachable" "fail" 20 \
-        "Anthropic endpoint unreachable" \
+      add_finding "endpoint_unreachable" \
         "Failed to reach: ${DNS_UNREACHABLE_HOSTS} (timeout, reset, or HTTP 451)." \
         "Verify your active proxy node can reach https://claude.ai and https://api.anthropic.com."
     else
-      add_finding "endpoint_unreachable" "fail" 20 \
-        "Anthropic 核心域名不可达" \
+      add_finding "endpoint_unreachable" \
         "无法建立安全连接: ${DNS_UNREACHABLE_HOSTS}（可能超时、被重置或返回 451）。" \
         "请确认当前代理节点可正常访问 https://claude.ai 与 https://api.anthropic.com。"
     fi
   elif [ "$DNS_MAX_RTT" -gt 2000 ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "endpoint_high_latency" "warn" 5 \
-        "High round-trip latency to Anthropic" \
+      add_finding "endpoint_high_latency" \
         "Peak RTT was ${DNS_MAX_RTT} ms, which may slow down streaming responses." ""
     else
-      add_finding "endpoint_high_latency" "warn" 5 \
-        "Anthropic 接口往返延迟偏高" \
+      add_finding "endpoint_high_latency" \
         "探测最高往返耗时 ${DNS_MAX_RTT} ms，日常对话或 Claude Code 流式输出可能卡顿。" ""
     fi
   fi
@@ -3372,48 +3351,40 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
   DNS_RESOLVER_IP_OUT="$(mask_ip_addr "$DNS_RESOLVER_IP")"
   if [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "dns_leak_unsupported" "fail" 20 \
-        "DNS queries leak to an unsupported region" \
+      add_finding "dns_leak_unsupported" \
         "DNS resolver exited in ${DNS_RESOLVER_CC:-unsupported region} (${DNS_RESOLVER_IP_OUT:-unknown})." \
         "Enable TUN + Fake-IP DNS or DoH via proxy instead of domestic ISP DNS."
     else
-      add_finding "dns_leak_unsupported" "fail" 20 \
-        "DNS 解析出口泄露至不受支持地区" \
+      add_finding "dns_leak_unsupported" \
         "上游 DNS 出口落在 ${DNS_RESOLVER_CC:-不受支持地区}（${DNS_RESOLVER_IP_OUT:-未知}）。" \
         "建议开启 TUN + Fake-IP（或代理远程 DoH 解析），避免使用 114/223.5 等国内 DNS 直连。"
     fi
   elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "dns_domestic_resolver" "warn" 10 \
-        "OS DNS / upstream resolver does not match proxy region" \
+      add_finding "dns_domestic_resolver" \
         "OS DNS or resolver (${DNS_RESOLVER_CC:-local}, ${DNS_RESOLVER_IP_OUT:-system}) differs from egress (${ACTIVE_CC:-?})." \
         "Use TUN Fake-IP or 1.1.1.1 / 8.8.8.8 DoH over proxy to prevent DNS-exit splits."
     else
-      add_finding "dns_domestic_resolver" "warn" 10 \
-        "本机 DNS 或上游解析与代理地区不一致" \
+      add_finding "dns_domestic_resolver" \
         "检测到国内系统 DNS 或 DNS 出口（${DNS_RESOLVER_CC:-本地}${DNS_RESOLVER_IP_OUT:+ · $DNS_RESOLVER_IP_OUT}）与主出口（${ACTIVE_CC:-?}）不匹配。" \
         "建议开启 TUN Fake-IP 或将代理 DNS 切至海外 DoH（如 1.1.1.1 / 8.8.8.8）。"
     fi
   elif [ "$DNS_LEAK_STATUS" = "fakeip_domestic_underlying" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "dns_leak_under_fakeip" "info" 0 \
-        "Underlying OS DNS still points domestically (currently masked by Fake-IP)" \
-        "Fake-IP proxies claude.ai lookups safely, though raw DNS egress still hits ${DNS_RESOLVER_CC:-domestic} (${DNS_RESOLVER_IP_OUT:-local}) if TUN stops." ""
+      add_finding "dns_leak_under_fakeip" \
+        "Fake-IP was observed. Also check the underlying resolver in ${DNS_RESOLVER_CC:-domestic} (${DNS_RESOLVER_IP_OUT:-local}) if TUN stops." ""
     else
-      add_finding "dns_leak_under_fakeip" "info" 0 \
-        "底层递归 DNS 仍显示国内归属（当前已被 Fake-IP 接管）" \
-        "Fake-IP 模式下 claude.ai 由代理远端代解析，风险较低；但系统底层 DNS 探测出口仍在 ${DNS_RESOLVER_CC:-国内}${DNS_RESOLVER_IP_OUT:+ ($DNS_RESOLVER_IP_OUT)}，关闭 TUN 后将立即回落直出。" ""
+      add_finding "dns_leak_under_fakeip" \
+        "检测到Fake-IP，递归解析路径仍需单独确认；但系统底层 DNS 探测出口仍在 ${DNS_RESOLVER_CC:-国内}${DNS_RESOLVER_IP_OUT:+ ($DNS_RESOLVER_IP_OUT)}，关闭 TUN 后将立即回落直出。" ""
     fi
   fi
 elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "dns_domestic_resolver" "warn" 10 \
-      "OS DNS is configured with domestic Chinese servers" \
+    add_finding "dns_domestic_resolver" \
       "Detected domestic OS DNS. Without Fake-IP/TUN protection, DNS queries may leak domestically." \
       "Use TUN Fake-IP or 1.1.1.1 / 8.8.8.8 DoH over proxy to prevent DNS-exit splits."
   else
-    add_finding "dns_domestic_resolver" "warn" 10 \
-      "系统 DNS 配置了国内公共解析服务器" \
+    add_finding "dns_domestic_resolver" \
       "检测到本机系统 DNS 含国内解析器，未开 Fake-IP 时存在 DNS 归属暴露风险。" \
       "建议开启 TUN Fake-IP 或将代理 DNS 切至海外 DoH（如 1.1.1.1 / 8.8.8.8）。"
   fi
@@ -3422,44 +3393,37 @@ fi
 if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ]; then
   s_noproxy_src="${SETTINGS_NO_PROXY_SOURCE:-~/.claude/settings.json}"
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
-      "NO_PROXY in ${s_noproxy_src} bypasses Anthropic" \
+    add_finding "claude_settings_no_proxy_bypass" \
       "env.NO_PROXY inside ${s_noproxy_src} will force direct connections." \
       "Remove Anthropic/wildcard entries from env.NO_PROXY in ${s_noproxy_src}."
   else
-    add_finding "claude_settings_no_proxy_bypass" "warn" 10 \
-      "${s_noproxy_src} 中的 NO_PROXY 绕过了 Anthropic" \
+    add_finding "claude_settings_no_proxy_bypass" \
       "Claude Code 配置文件 (${s_noproxy_src}) 内的 env.NO_PROXY 会覆盖直连策略导致裸连。" \
       "请检查 ${s_noproxy_src} 中的 env.NO_PROXY 字段（无需改任何密钥）。"
   fi
 fi
 
 if [ "$SETTINGS_PARSE_ERROR" -eq 1 ]; then
-  [ "$LANG_MODE" = en ] && msg="Could not parse Claude settings" || msg="Claude配置文件无法读取或解析"
-  add_finding "claude_settings_parse_error" "warn" 5 "$msg" "" ""
+  add_finding "claude_settings_parse_error" "" ""
 fi
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
   s_proxy_src="${SETTINGS_PROXY_SOURCE:-~/.claude/settings.json}"
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_settings_proxy_conflict" "warn" 5 \
-      "${s_proxy_src} proxy differs from shell proxy" \
+    add_finding "claude_settings_proxy_conflict" \
       "${s_proxy_src} sets ${SETTINGS_PROXY}, which differs from your active shell proxy." ""
   else
-    add_finding "claude_settings_proxy_conflict" "warn" 5 \
-      "${s_proxy_src} 代理配置与终端不一致" \
+    add_finding "claude_settings_proxy_conflict" \
       "${s_proxy_src} 指定了 ${SETTINGS_PROXY}，与当前终端代理不一致。" ""
   fi
 fi
 
 if [ "$TLS_VERIF_DISABLED" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "tls_reject_unauthorized_disabled" "warn" 10 \
-      "NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS verification" \
+    add_finding "tls_reject_unauthorized_disabled" \
       "Disabling TLS certificate checks globally exposes Claude Code / Node requests to MITM interception." \
       "Unset NODE_TLS_REJECT_UNAUTHORIZED or fix the proxy CA certificate properly."
   else
-    add_finding "tls_reject_unauthorized_disabled" "warn" 10 \
-      "检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（跳过证书校验）" \
+    add_finding "tls_reject_unauthorized_disabled" \
       "全局关闭 Node.js TLS 证书验证会使 Claude Code 失去证书防篡改保护，容易遭遇劫持。" \
       "建议移除 NODE_TLS_REJECT_UNAUTHORIZED=0，并修复代理软件的正常网络通路。"
   fi
@@ -3467,26 +3431,22 @@ fi
 
 if [ "$AUTH_ENV_CONFLICT" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_auth_env_conflict" "warn" 5 \
-      "Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set" \
-      "Only presence of both variable names was detected (values never read). Simultaneous definitions often trigger Claude Code auth failures." \
+    add_finding "claude_auth_env_conflict" \
+      "Only presence of both variable names was detected (values not printed). Simultaneous definitions often trigger Claude Code auth failures." \
       "Keep only the single auth variable required by your login or router setup."
   else
-    add_finding "claude_auth_env_conflict" "warn" 5 \
-      "同时定义了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN" \
-      "仅检测到两个鉴权变量名同时存在（绝不读取或打印密钥值），混用易导致 Claude Code 401/鉴权冲突。" \
+    add_finding "claude_auth_env_conflict" \
+      "检测到两个鉴权变量均非空（不输出密钥值），混用易导致 Claude Code 401/鉴权冲突。" \
       "按当前登录或中转方式保留其中一个即可。"
   fi
 fi
 
 if [ -n "$CLOUD_OVERRIDE_KEYS" ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_cloud_provider_override" "info" 0 \
-      "Cloud provider override enabled (${CLOUD_OVERRIDE_KEYS})" \
+    add_finding "claude_cloud_provider_override" \
       "Claude Code is configured to use a cloud backend instead of direct claude.ai OAuth." ""
   else
-    add_finding "claude_cloud_provider_override" "info" 0 \
-      "检测到云厂商托管开关（${CLOUD_OVERRIDE_KEYS}）" \
+    add_finding "claude_cloud_provider_override" \
       "当前通过第三方云平台后端接入模型，不走直连官网 OAuth 账号风控链路。" ""
   fi
 fi
@@ -3494,13 +3454,11 @@ fi
 if [ "$BASE_URL_KIND" = "local_gateway" ]; then
   if [ "$LOCAL_GW_REACHABLE" = "false" ]; then
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "claude_local_gateway_unreachable" "warn" 5 \
-        "Local gateway port is not listening (ANTHROPIC_BASE_URL)" \
+      add_finding "claude_local_gateway_unreachable" \
         "Configured to use ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}), but nothing is listening on that loopback port, so Claude Code requests will fail." \
         "Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry."
     else
-      add_finding "claude_local_gateway_unreachable" "warn" 5 \
-        "本地网关端口未监听 (ANTHROPIC_BASE_URL)" \
+      add_finding "claude_local_gateway_unreachable" \
         "当前配置指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}），但本地回环端口当前无服务监听，Claude Code 请求将直接连接失败。" \
         "请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。"
     fi
@@ -3510,35 +3468,29 @@ if [ "$BASE_URL_KIND" = "local_gateway" ]; then
       if [ "$LANG_MODE" = "en" ]; then gw_live_note=" (port listening)"; else gw_live_note="（本地端口监听正常）"; fi
     fi
     if [ "$LANG_MODE" = "en" ]; then
-      add_finding "claude_local_gateway" "info" 0 \
-        "Local loopback gateway configured (ANTHROPIC_BASE_URL)" \
+      add_finding "claude_local_gateway" \
         "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch/local routers)${gw_live_note}; upstream may still use official API depending on that service's proxy." ""
     else
-      add_finding "claude_local_gateway" "info" 0 \
-        "检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)" \
+      add_finding "claude_local_gateway" \
         "当前指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}，常见于 cc-switch 等工具）${gw_live_note}，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。" ""
     fi
   fi
 elif [ "$BASE_URL_KIND" = "remote_gateway" ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "claude_custom_base_url" "info" 0 \
-      "Remote custom gateway configured (ANTHROPIC_BASE_URL)" \
+    add_finding "claude_custom_base_url" \
       "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}). Claude Code routes via that remote endpoint rather than your local egress." ""
   else
-    add_finding "claude_custom_base_url" "info" 0 \
-      "检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)" \
+    add_finding "claude_custom_base_url" \
       "当前指向 ${ACTIVE_BASE_URL}（来自 ${BASE_URL_SOURCE}），Claude Code 请求将经由该远端中转，本机出口检测对远端上游不直接生效。" ""
   fi
 fi
 
 if [ "$TZ_MISMATCH" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
-    add_finding "timezone_mismatch_harmless" "info" 0 \
-      "Local timezone differs from egress region (Harmless)" \
+    add_finding "timezone_mismatch_harmless" \
       "Local TZ is ${LOCAL_TZ}, exit is ${ACTIVE_CC}. No need to change OS time or \"warm up\" accounts." ""
   else
-    add_finding "timezone_mismatch_harmless" "info" 0 \
-      "本地时区与出口地区不同（无需处理）" \
+    add_finding "timezone_mismatch_harmless" \
       "本机时区 ${LOCAL_TZ}，出口 ${ACTIVE_CC}。这不会导致封号，不需要修改系统时间或“养号”。" ""
   fi
 fi
@@ -3547,7 +3499,7 @@ fi
 [ "$SCORE" -gt 100 ] && SCORE=100
 
 GRADE="low_risk"
-if [ "$CRITICAL" -eq 1 ] || [ "$IPV6_CODE" = ipv6_unsupported_leak ] || [ "$DNS_LEAK_STATUS" = leak_unsupported ] || [ "$SCORE" -lt 60 ]; then
+if [ "$CRITICAL" -eq 1 ] || [ "$SCORE" -lt 60 ]; then
   GRADE="high_risk"
 elif [ "$SCORE" -lt 85 ]; then
   GRADE="medium_risk"
@@ -3698,12 +3650,12 @@ fi
 
 if [ "$LANG_MODE" = "en" ]; then
   T_TITLE="Claude Environment & Network Check"
-  T_SUBTITLE="Read-only local check · Zero credentials or history accessed"
+  T_SUBTITLE="Read only · Score reflects observed risks"
   T_SCORE_LABEL="Health Score"
   case "$GRADE" in
-    low_risk) T_GRADE="Low Risk (Clean)" ;;
+    low_risk) T_GRADE="Low Risk" ;;
     medium_risk) T_GRADE="Medium Risk (Review)" ;;
-    *) T_GRADE="High Risk (Action Needed)" ;;
+    *) T_GRADE="High Risk" ;;
   esac
   case "$ACTIVE_ASN_TYPE" in
     residential) T_ASN="Residential ISP" ;;
@@ -3737,12 +3689,12 @@ if [ "$LANG_MODE" = "en" ]; then
   L_UNREACH="Unreachable (Safe)"
 else
   T_TITLE="Claude 环境与网络健康体检"
-  T_SUBTITLE="仅本地只读检测 · 不读写凭证与历史记录"
+  T_SUBTITLE="只读检测 · 评分仅反映已观察到的风险"
   T_SCORE_LABEL="健康评分"
   case "$GRADE" in
-    low_risk) T_GRADE="低风险（环境健康）" ;;
+    low_risk) T_GRADE="低风险（已检测项）" ;;
     medium_risk) T_GRADE="中风险（建议排查）" ;;
-    *) T_GRADE="高风险（存在封号雷区）" ;;
+    *) T_GRADE="高风险" ;;
   esac
   case "$ACTIVE_ASN_TYPE" in
     residential) T_ASN="住宅/消费级宽带" ;;
@@ -3773,7 +3725,7 @@ else
   L_TUN_ACTIVE="TUN 透明代理接管"
   L_OFFLINE="离线仅本地检查"
   L_ON="已开启"; L_OFF="未设置"
-  L_UNREACH="不可达（无泄露）"
+  L_UNREACH="未探测到可用出口"
 fi
 
 if [ "$OFFLINE_MODE" -eq 1 ]; then

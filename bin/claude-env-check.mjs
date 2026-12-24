@@ -24,7 +24,7 @@ Options:
   --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
   --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
-  --strict         Exit with code 1 if high_risk or any check fails
+  --strict         Exit 1 on high risk, failed or incomplete checks
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
   --watch          Continuously monitor egress and connectivity
   --interval <sec> Polling interval in seconds for --watch (1-60, default: 3)
@@ -51,12 +51,12 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工�
   --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
   --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
-  --strict         存在高危项或评分处于高风险区间时返回退出码 1
+  --strict         高风险、检测失败或关键证据不足时返回1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
   --watch          实时监测连接状态与出口漂移
   --interval <sec> --watch 检测间隔秒数（1-60，默认: 3）
   --count <n>      --watch 探测指定次数后自动退出（默认: 0 不限次数）
-  --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，绝不读取凭证）
+  --cleanup-check  换号前本地残留只读审计（仅检测路径与变量名，不输出变量值）
   -v, --version    显示版本号
   -h, --help       显示帮助信息`);
 }

@@ -15,13 +15,13 @@ export const VPN_ASNS = new Set(rules.asns.vpn);
 export const CELLULAR_ASNS = new Set(rules.asns.cellular);
 export const RESIDENTIAL_ASNS = new Set(rules.asns.residential);
 
-const VPN_KEYWORDS = /\b(nordvpn|mullvad|expressvpn|surfshark|protonvpn|cyberghost|private internet access|pia vpn|windscribe|warp|cloudflare warp|tailscale|hide\.me|ipvanish)\b/i;
-
-const TRANSIT_KEYWORDS = /\b(gtt communications|cogent|hurricane electric|arelion|level ?3)\b/i;
-
-const DATACENTER_KEYWORDS = /\b(aws|amazon|google cloud|google llc|azure|microsoft|digitalocean|vultr|choopa|linode|akamai|hetzner|ovh|oracle|alicloud|alibaba|tencent|huawei|m247|datacamp|cdn77|bandwagon|it7|dmit|leaseweb|contabo|scaleway|racknerd|colocrossing|buyvm|frantech|peg tech|zenlayer|psychz|sharktech|multacom|hosthatch|misaka|xtom|g-core|gcore|aeza|hostinger|kamatera|upcloud|ionos|interserver|serverius|i3d|clawcloud|greencloud|spartanhost|gthost|datapacket|v\.ps|hosting|cloud|datacenter|data center|vps|colocation|colo|dedicated server|server hosting|cloudways)\b/i;
-
-const RESIDENTIAL_KEYWORDS = /\b(residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile|starlink)\b/i;
+function keywordPattern(type) {
+  return new RegExp('\\b(' + rules.keywords[type] + ')\\b', 'i');
+}
+const VPN_KEYWORDS = keywordPattern('vpn');
+const TRANSIT_KEYWORDS = keywordPattern('transit');
+const DATACENTER_KEYWORDS = keywordPattern('datacenter');
+const RESIDENTIAL_KEYWORDS = keywordPattern('residential');
 
 /**
  * Return true if the ASN belongs to a commonly used relay/proxy VPS provider.

@@ -572,6 +572,7 @@ case "$url" in
     exit 22
     ;;
   https://api.ipapi.is/*)
+    echo "fallback-used" >> "${curlLog}"
     printf '{"asn":{"asn":64512,"org":"Example Telecom"},"company":{"name":"Example Telecom"},"is_datacenter":true}'
     exit 0
     ;;
@@ -590,6 +591,7 @@ exit 22
       env: { ...envA, HTTPS_PROXY: 'http://127.0.0.1:9999', ALL_PROXY: '' },
     });
     const parsedB = JSON.parse(jsonB);
+    assert.match(await fs.readFile(curlLog, 'utf8'), /fallback-used/);
     assert.equal(parsedB.checks.proxy.code, 'env_proxy_unreachable');
     assert.equal(parsedB.checks.proxy.loopbackMissing, false);
     assert.ok(parsedB.findings.some((f) => f.id === 'proxy_env_unreachable'));

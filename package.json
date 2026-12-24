@@ -48,6 +48,8 @@
   ],
   "scripts": {
     "start": "node bin/claude-env-check.mjs",
+    "generate": "node scripts/generate-rules.mjs",
+    "check:rules": "node scripts/generate-rules.mjs --check",
     "test": "node --test"
   }
 }

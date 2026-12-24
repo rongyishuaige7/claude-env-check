@@ -52,3 +52,8 @@ test('classifies Anthropic supported and unsupported regions', () => {
   assert.equal(classifyRegion('RU'), 'unsupported');
   assert.equal(classifyRegion('XX'), 'unknown');
 });
+
+test('cloud keywords require a word boundary', () => {
+  assert.equal(classifyAsn({ org: 'Example Cloudless' }).type, 'unknown');
+  assert.equal(classifyAsn({ org: 'Example Cloud' }).type, 'datacenter');
+});

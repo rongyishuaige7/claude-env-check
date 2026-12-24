@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+      - name: Verify generated script rules
+        run: npm run check:rules
       - name: Run unit tests
         run: npm test
       - name: Validate check.sh syntax

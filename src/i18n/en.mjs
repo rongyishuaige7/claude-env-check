@@ -1,12 +1,12 @@
 export const en = {
   title: 'Claude Environment & Network Check',
-  subtitle: 'Read-only local check · Zero credentials or history accessed',
+  subtitle: 'Read only · Score reflects observed risks',
   scoreLabel: 'Health Score',
   coverage: { offline: 'Local checks only', incomplete: 'Incomplete checks', skipped: 'Not tested', proxy: 'Proxy only. Direct, IPv6 and local DNS skipped.' },
   grades: {
-    low_risk: 'Low Risk (Clean)',
+    low_risk: 'Low Risk',
     medium_risk: 'Medium Risk (Review)',
-    high_risk: 'High Risk (Action Needed)',
+    high_risk: 'High Risk',
   },
   statusBadge: {
     pass: 'PASS',
@@ -47,7 +47,7 @@ export const en = {
     lookupFailed: 'Lookup failed',
     reachable: 'Reachable',
     dnsLeakTag: '(DNS leak)',
-    fakeIpTag: 'Clash/Mihomo Fake-IP (Valid TUN)',
+    fakeIpTag: 'Fake-IP',
   },
   sections: {
     checks: 'Check Breakdown',
@@ -173,7 +173,7 @@ export const en = {
     tun_not_active: {
       title: 'No active TUN virtual interface detected',
       detail: 'System/env proxy alone cannot catch background desktop processes, UDP/QUIC, or browser WebRTC. Verify browser exit matches terminal and block WebRTC.',
-      fix: 'Enable TUN mode in your proxy client and verify Kill Switch with --watch.',
+      fix: 'Enable TUN mode in your proxy client and use --watch to monitor proxy connectivity.',
     },
     proxy_missing_localhost_bypass: {
       title: 'Proxy bypass list omits localhost / 127.0.0.1',
@@ -225,9 +225,9 @@ export const en = {
       fix: 'Enable proxy DNS / Fake-IP or switch OS DNS to an encrypted overseas resolver.',
     },
     dns_leak_under_fakeip: {
-      title: 'Underlying OS DNS still points domestically (currently masked by Fake-IP)',
+      title: 'Fake-IP and domestic system DNS detected',
       detail: (m) =>
-        `Fake-IP proxies claude.ai lookups safely, though raw DNS egress still hits ${m.resolverCountry || 'domestic'} ISP if TUN stops.`,
+        `Fake-IP was observed. Also check the underlying resolver in ${m.resolverCountry || 'domestic'} ISP if TUN stops.`,
       fix: null,
     },
     tls_reject_unauthorized_disabled: {
@@ -237,7 +237,7 @@ export const en = {
     },
     claude_auth_env_conflict: {
       title: 'Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set',
-      detail: 'Simultaneous auth env keys detected (names only; values never read), which can confuse Claude Code routing.',
+      detail: 'Simultaneous auth env keys detected (names only; values not printed), which can confuse Claude Code routing.',
       fix: 'Keep only the credential env var intended for your active login mode.',
     },
     claude_cloud_provider_override: {
@@ -311,14 +311,14 @@ export const en = {
   },
   cleanup: {
     title: 'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)',
-    subtitle: '100% read-only · checks existence & var names only, never reads secrets',
+    subtitle: '100% read-only · checks existence & var names only, no values printed',
     statusClean: 'Local Claude Code / Desktop paths and processes are clean',
     statusResidue: (n) => `Found ${n} local residue item(s) or running Claude process(es)`,
     sections: {
       processes: 'Running Claude Processes',
       paths: 'Local Config & Cache Paths',
       backup: 'Back up these personal files before wiping',
-      envVars: 'Shell Env Var Names Found (values never read)',
+      envVars: 'Shell Env Var Names Found (values not printed)',
       manual: 'Manual Checklist (not touched by this tool)',
     },
     noProcess: 'No running Claude Desktop / Claude Code processes detected',
