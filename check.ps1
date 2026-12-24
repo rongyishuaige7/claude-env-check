@@ -26,6 +26,7 @@ function Invoke-ClaudeEnvCheck {
   $NoColor = [bool]$env:NO_COLOR
   $MaskIp = $true
   $Offline = $false
+  $Full = $false
   $Strict = $false
   $TimeoutMs = 5000
   $TimeoutExplicit = $false
@@ -56,6 +57,7 @@ function Invoke-ClaudeEnvCheck {
       '^(--no-color|-NoColor)$'{ $NoColor = $true; continue }
       '^(--mask-ip|-MaskIp)$'  { $MaskIp = $true; continue }
       '^(--show-ip|--full-ip|-ShowIp)$' { $MaskIp = $false; continue }
+      '^(--full|-Full)$' { $Full = $true; continue }
       '^(--offline|-Offline)$' { $Offline = $true; continue }
       '^(--strict|-Strict)$'   { $Strict = $true; continue }
       '^(--watch|-Watch)$'     { $WatchMode = $true; continue }
@@ -86,9 +88,9 @@ function Invoke-ClaudeEnvCheck {
       }
       '^(-h|--help|-Help)$' {
         if ($Lang -eq 'en') {
-          Write-Host "claude-env-check v$Version`nUsage: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`nFlags: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --offline, --strict, --timeout <ms>, --watch, --interval <s>, --count <n>, --cleanup-check"
+          Write-Host "claude-env-check v$Version`nUsage: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`nFlags: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --full, --offline, --strict, --timeout <ms>, --watch, --interval <s>, --count <n>, --cleanup-check"
         } else {
-          Write-Host (_U "claude-env-check v$Version`n\u7528\u6cd5: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`n\u53c2\u6570: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --offline, --strict, --timeout <ms>, --watch, --interval <\u79d2>, --count <\u6b21>, --cleanup-check")
+          Write-Host (_U "claude-env-check v$Version`n\u7528\u6cd5: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`n\u53c2\u6570: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --full, --offline, --strict, --timeout <ms>, --watch, --interval <\u79d2>, --count <\u6b21>, --cleanup-check")
         }
         return
       }
@@ -97,6 +99,12 @@ function Invoke-ClaudeEnvCheck {
     }
   }
 
+  if ($Offline -and ($Full -or $WatchMode)) { throw '--offline conflicts with --watch and --full' }
+  $modeName = if ($Offline) { 'offline' } elseif ($Full) { 'full' } else { 'proxy' }
+  if ($Full -and -not $JsonMode) {
+    if ($Lang -eq 'en') { Write-Warning 'Direct probes may expose your real IP.' }
+    else { Write-Warning (_U '\u5b8c\u6574\u6a21\u5f0f\u53ef\u80fd\u66b4\u9732\u771f\u5b9eIP\u3002') }
+  }
   if ($WatchMode -and $CleanupMode) {
     throw "Error: --watch and --cleanup-check cannot be combined"
   }
@@ -347,21 +355,29 @@ function Invoke-ClaudeEnvCheck {
     return 'unknown'
   }
 
+  function Test-ProbeIp([string]$Value) {
+    if ($Value -notmatch '^([0-9a-f:]+:[0-9a-f:]+|([0-9]{1,3}\.){3}[0-9]{1,3})$') { return $false }
+    $parsed = $null
+    return [Net.IPAddress]::TryParse($Value, [ref]$parsed)
+  }
   $CurlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
 
   function Invoke-HttpProbe([string]$Url, [string]$ProxyUrl, [string]$Method = 'GET', [int]$ReqTimeoutMs = 5000, [int]$Family = 0) {
-    $useCurl = $false
-    if ($CurlCmd) {
-      if ($ProxyUrl -and $ProxyUrl -match '(?i)^socks') { $useCurl = $true }
-      elseif ([string]::IsNullOrWhiteSpace($ProxyUrl) -and $Family -eq 4) { $useCurl = $true }
+    if ($Offline -or (-not $Full -and [string]::IsNullOrWhiteSpace($ProxyUrl))) {
+      return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
+    }
+    $useCurl = [bool]$CurlCmd
+    if (-not $useCurl -and $ProxyUrl -match '^socks') {
+      return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
     }
     if ($useCurl) {
       $sw = [System.Diagnostics.Stopwatch]::StartNew()
       try {
-        $sec = [math]::Max(1, [int][math]::Ceiling($ReqTimeoutMs / 1000.0))
-        $cArgs = @('-s', '--max-time', "$sec", '-A', "claude-env-check/$Version")
+        $sec = ($ReqTimeoutMs / 1000.0).ToString('0.000', [Globalization.CultureInfo]::InvariantCulture)
+        $cArgs = @('-q', '-s', '--max-time', "$sec", '-A', "claude-env-check/$Version")
         if ($ProxyUrl) {
-          $cArgs += @('-x', (Rewrite-SocksProxyForCurl $ProxyUrl))
+          # PS 5.1 drops empty native arguments. This reserved name matches no probe.
+          $cArgs += @('--noproxy', 'no-bypass.invalid', '-x', (Rewrite-SocksProxyForCurl $ProxyUrl))
         } else {
           $cArgs += @('--noproxy', '*')
           if ($Family -eq 4) { $cArgs += '-4' }
@@ -371,6 +387,10 @@ function Invoke-ClaudeEnvCheck {
         $rawOut = (& curl.exe @cArgs 2>$null) -join "`n"
         $curlExit = $LASTEXITCODE
         $sw.Stop()
+        if ($curlExit -ne 0 -and $curlExit -notin @(35,51,60,77)) {
+          $cause = if ($curlExit -eq 28) { 'timeout' } elseif ($ProxyUrl -and $curlExit -in @(5,7,97)) { 'proxy_down' } else { 'unknown' }
+          return @{ ok = $false; statusCode = 0; body = ''; error = $cause }
+        }
         if ($curlExit -in @(35, 51, 60, 77)) {
           return @{ ok = $false; statusCode = 0; body = ''; timingMs = [int]$sw.ElapsedMilliseconds; error = "TLS certificate verification failed (curl exit $curlExit)" }
         }
@@ -420,6 +440,7 @@ function Invoke-ClaudeEnvCheck {
         $handler.Proxy = New-Object System.Net.WebProxy($ProxyUrl)
       }
     }
+    $handler.AllowAutoRedirect = $false
     $client = New-Object System.Net.Http.HttpClient($handler)
     $client.Timeout = [TimeSpan]::FromMilliseconds($ReqTimeoutMs)
     $client.DefaultRequestHeaders.UserAgent.ParseAdd("claude-env-check/$Version")
@@ -764,12 +785,13 @@ function Invoke-ClaudeEnvCheck {
   function Probe-EgressV4([string]$ProxyUrl, [bool]$Enrich = $true) {
     $reqMs = if ($Enrich) { $TimeoutMs } else { $FastTimeoutMs }
     $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $ProxyUrl 'GET' $reqMs 4
+    if ($tRes.error -eq 'proxy_down') { return @{ ok = $false; evidence = 'unavailable' } }
     if ($tRes.ok -and $tRes.statusCode -ge 200 -and $tRes.statusCode -lt 300) {
       $tIp = (($tRes.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
       $tLoc = (($tRes.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
       $tColo = (($tRes.body -split "`n" | Where-Object { $_ -match '^colo=' } | Select-Object -First 1) -replace '^colo=', '').Trim().ToUpperInvariant()
       $tWarp = (($tRes.body -split "`n" | Where-Object { $_ -match '^warp=' } | Select-Object -First 1) -replace '^warp=', '').Trim().ToLowerInvariant()
-      if ($tIp) {
+      if ((Test-ProbeIp $tIp) -and $tLoc -match '^[A-Z]{2}$') {
         $meta = if ($Enrich) { Enrich-IpMeta $tIp $ProxyUrl } else { $null }
         $cc = if ($tLoc) { $tLoc } elseif ($meta) { $meta.cc } else { '' }
         $asn = if ($meta) { $meta.asn } else { '' }
@@ -777,18 +799,18 @@ function Invoke-ClaudeEnvCheck {
         $isp = if ($meta) { $meta.isp } else { '' }
         $prof = Resolve-AsnProfile $tIp $ProxyUrl $tWarp $asn $org $isp $Enrich
         $isRelay = ($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)
-        return @{ ok = $true; ip = $tIp; cc = $cc; colo = $tColo; warp = $tWarp; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = $isRelay; enriched = $Enrich }
+        return @{ ok = $true; evidence = 'verified'; ip = $tIp; cc = $cc; colo = $tColo; warp = $tWarp; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = $isRelay; enriched = $Enrich }
       }
     }
     $res = Invoke-HttpProbe 'https://ipwho.is/' $ProxyUrl 'GET' $reqMs 4
     if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
       try {
         $d = $res.body | ConvertFrom-Json
-        if ($d.success -ne $false -and $d.ip) {
+        if ($d.success -ne $false -and (Test-ProbeIp $d.ip) -and $d.country_code -match '^[a-z]{2}$') {
           $asnStr = if ($d.connection.asn) { "AS$($d.connection.asn)" } else { '' }
           $cc = ([string]$d.country_code).ToUpperInvariant()
           $prof = Resolve-AsnProfile $d.ip $ProxyUrl '' $asnStr ([string]$d.connection.org) ([string]$d.connection.isp) $Enrich
-          return @{ ok = $true; ip = $d.ip; cc = $cc; colo = ''; warp = ''; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $Enrich }
+          return @{ ok = $true; evidence = 'reference'; ip = $d.ip; cc = $cc; colo = ''; warp = ''; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $Enrich }
         }
       } catch {}
     }
@@ -797,12 +819,12 @@ function Invoke-ClaudeEnvCheck {
       if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
         try {
           $d = $res.body | ConvertFrom-Json
-          if ($d.ip) {
+          if ((Test-ProbeIp $d.ip) -and $d.country -match '^[a-z]{2}$') {
             $asnStr = ''; $orgStr = [string]$d.org
             if ($orgStr -match '^(AS\d+)\s*(.*)$') { $asnStr = $Matches[1].ToUpperInvariant(); $orgStr = $Matches[2] }
             $cc = ([string]$d.country).ToUpperInvariant()
             $prof = Resolve-AsnProfile $d.ip $ProxyUrl '' $asnStr $orgStr '' $true
-            return @{ ok = $true; ip = $d.ip; cc = $cc; colo = ''; warp = ''; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $true }
+            return @{ ok = $true; evidence = 'reference'; ip = $d.ip; cc = $cc; colo = ''; warp = ''; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $true }
           }
         } catch {}
       }
@@ -811,13 +833,13 @@ function Invoke-ClaudeEnvCheck {
     if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
       $ipLine = ($res.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
       $locLine = ($res.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
-      if ($ipLine) {
+      if ((Test-ProbeIp $ipLine) -and $locLine -match '^[a-z]{2}$') {
         $cc = $locLine.Trim().ToUpperInvariant()
         $prof = Resolve-AsnProfile $ipLine.Trim() $ProxyUrl '' '' '' '' $Enrich
-        return @{ ok = $true; ip = $ipLine.Trim(); cc = $cc; colo = ''; warp = ''; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $Enrich }
+        return @{ ok = $true; evidence = 'reference'; ip = $ipLine.Trim(); cc = $cc; colo = ''; warp = ''; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $Enrich }
       }
     }
-    return @{ ok = $false; ip = ''; cc = ''; colo = ''; warp = ''; asn = ''; org = ''; isp = ''; regionStatus = 'unknown'; asnType = 'unknown'; isRelayVps = $false; enriched = $Enrich }
+    return @{ ok = $false; evidence = 'unavailable'; ip = ''; cc = ''; colo = ''; warp = ''; asn = ''; org = ''; isp = ''; regionStatus = 'unknown'; asnType = 'unknown'; isRelayVps = $false; enriched = $Enrich }
   }
 
   function Ensure-ActiveEnriched($eg, [string]$ProxyUrl) {
@@ -846,17 +868,18 @@ function Invoke-ClaudeEnvCheck {
     $wEnvPinned = [bool]$envRawPrimary
     $watchProxy = if ($envRawPrimary) { $envRawPrimary } elseif ($sysRawUrl) { $sysRawUrl } else { $null }
     $wMode = if ($envRawPrimary) { 'ENV Proxy' } elseif ($sysRawUrl) { 'System Proxy' } elseif ($tunRouteActive) { "TUN ($tunIface)" } else { 'Direct / TUN' }
+    if (-not $Full -and -not $watchProxy) { $wMode = 'Proxy unavailable' }
     $wTimeoutMs = if ($TimeoutExplicit) { $TimeoutMs } else { [math]::Min($TimeoutMs, 4000) }
 
     if (-not $JsonMode) {
-      $wBanner = if ($isEn) { (_U 'Live Kill Switch & Egress Drift Monitor \u00b7 Ctrl+C to stop') } else { (_U '\u5b9e\u65f6\u65ad\u7f51\u4fdd\u62a4 (Kill Switch) \u4e0e\u51fa\u53e3\u6f02\u79fb\u76d1\u6d4b \u00b7 \u6309 Ctrl+C \u7ed3\u675f') }
+      $wBanner = if ($isEn) { (_U 'Live Connectivity & Egress Monitor \u00b7 Ctrl+C to stop') } else { (_U '\u5b9e\u65f6\u8fde\u63a5\u4e0e\u51fa\u53e3\u76d1\u6d4b \u00b7 \u6309 Ctrl+C \u7ed3\u675f') }
       $wModeLbl = if ($isEn) { "Probe mode: $wMode" } else { (_U "\u5f53\u524d\u76d1\u63a7\u6a21\u5f0f: $wMode") }
       Write-Host (C-Wrap '1' $wBanner)
       Write-Host (C-Wrap '2' $wModeLbl)
     }
 
     $baseIp = ''; $baseCc = ''
-    $ticks = 0; $drifts = 0; $leaks = 0; $blocked = 0; $errors = 0
+    $ticks = 0; $drifts = 0; $leaks = 0; $errors = 0
     while ($WatchCount -eq 0 -or $ticks -lt $WatchCount) {
       # Refresh OS system proxy per tick when not pinned by shell env proxy so quitting proxy reveals direct leaks
       if (-not $wEnvPinned -and $ticks -gt 0) {
@@ -874,7 +897,8 @@ function Invoke-ClaudeEnvCheck {
 
       $ticks++
       $st = 'ok'; $reg = 'unknown'; $ipOut = $null
-      if ($tIp) {
+      if ((Test-ProbeIp $tIp) -and (Classify-Region $tCc) -ne 'unknown') {
+        if ($tColo -notmatch '^[A-Z]{3}$') { $tColo = '' }
         $reg = Classify-Region $tCc
         $ipOut = Mask-Ip $tIp
         if ($reg -eq 'unsupported') {
@@ -885,10 +909,13 @@ function Invoke-ClaudeEnvCheck {
           if (-not $baseIp) { $baseIp = $tIp; $baseCc = $tCc }
         }
       } else {
-        if ($baseIp) { $st = 'blocked'; $blocked++ }
-        else { $st = 'error'; $errors++ }
+        $tIp = ''; $tCc = ''; $tColo = ''; $errors++
+        $st = if ($tRes.statusCode) { 'http_error' }
+          elseif ($tRes.error -match 'timeout|timed out|canceled') { 'timeout' }
+          elseif ($tRes.error -match 'proxy_down|refused') { 'proxy_down' }
+          else { 'unknown' }
+        if ($tRes.ok -and $tRes.statusCode -ge 200 -and $tRes.statusCode -lt 300) { $st = 'unknown' }
       }
-
       $clk = (Get-Date).ToString('HH:mm:ss')
       if ($JsonMode) {
         @{
@@ -914,16 +941,12 @@ function Invoke-ClaudeEnvCheck {
             Write-Host ("$(C-Wrap '2' $clk)  $(C-Wrap '33' (_U '\u25b2 DRIFT  '))  $ipOut ($loc)  $(C-Wrap '33' $m)")
           }
           'leak' {
-            $m = if ($isEn) { 'DIRECT LEAK! Kill Switch failed' } else { (_U '\u88f8\u8fde\u6cc4\u9732\uff01\u65ad\u7f51\u4fdd\u62a4\u672a\u751f\u6548') }
+            $m = if ($isEn) { 'Unsupported exit region' } else { (_U '\u51fa\u53e3\u4f4d\u4e8e\u4e0d\u652f\u6301\u5730\u533a') }
             Write-Host ("$(C-Wrap '2' $clk)  $(C-Wrap '31' (_U '\u2716 LEAK   '))  $ipOut ($loc)  $(C-Wrap '31' $m)")
           }
-          'blocked' {
-            $m = if ($isEn) { 'Kill Switch OK (blocked, no direct fallback)' } else { (_U '\u65ad\u7f51\u4fdd\u62a4\u751f\u6548\uff08\u8bf7\u6c42\u5df2\u963b\u65ad\uff0c\u672a\u56de\u843d\u76f4\u8fde\uff09') }
-            Write-Host ("$(C-Wrap '2' $clk)  $(C-Wrap '36' (_U '\u25a0 BLOCKED'))  ---  $(C-Wrap '36' $m)")
-          }
           default {
-            $m = if ($isEn) { 'Timeout / unreachable (no baseline)' } else { (_U '\u8bf7\u6c42\u8d85\u65f6/\u4e0d\u53ef\u8fbe\uff08\u65e0\u57fa\u7ebf\uff09') }
-            Write-Host ("$(C-Wrap '2' $clk)  $(C-Wrap '33' (_U '\u25b2 ERROR  '))  ---  $(C-Wrap '2' $m)")
+            $m = if ($isEn) { 'Unverified exit' } else { (_U '\u65e0\u6cd5\u786e\u8ba4\u51fa\u53e3') }
+            Write-Host "$clk  $st  $m"
           }
         }
       }
@@ -933,13 +956,13 @@ function Invoke-ClaudeEnvCheck {
 
     if (-not $JsonMode) {
       $summary = if ($isEn) {
-        (_U "Stopped \u00b7 $ticks ticks | drifts $drifts | leaks $leaks | blocked $blocked")
+        (_U "Stopped \u00b7 $ticks ticks | drifts $drifts | leaks $leaks | errors $errors")
       } else {
-        (_U "\u76d1\u6d4b\u7ed3\u675f \u00b7 \u5171 $ticks \u6b21 | \u6f02\u79fb $drifts | \u88f8\u8fde\u6cc4\u9732 $leaks | \u65ad\u7f51\u963b\u65ad $blocked")
+        (_U "\u76d1\u6d4b\u7ed3\u675f \u00b7 \u5171 $ticks \u6b21 | \u6f02\u79fb $drifts | \u4e0d\u652f\u6301\u5730\u533a $leaks | \u5f02\u5e38 $errors")
       }
       Write-Host (C-Wrap '2' $summary)
     }
-    if ($Strict -and ($leaks -gt 0 -or ($ticks -gt 0 -and $errors -eq $ticks))) { exit 1 }
+    if ($Strict -and ($leaks -gt 0 -or $errors -gt 0)) { exit 1 }
   }
 
   if ($WatchMode) { Invoke-WatchMode; return }
@@ -948,11 +971,14 @@ function Invoke-ClaudeEnvCheck {
   $directEgress = $null; $envEgress = $null; $sysEgress = $null; $activeEgress = $null
   $activeSource = 'offline'; $activeProxyUrl = $null; $egressStatus = 'info'
   $envProxyFailed = $false; $sysProxyFailed = $false
-  $webApiSplit = @{ status = 'pass'; code = 'aligned'; webCountry = $null; apiCountry = $null }
+  $apiIp = ''; $apiCc = ''
+  $probeEnabled = -not $Offline -and ($Full -or $envRawPrimary -or $sysRawUrl)
+  if (-not $probeEnabled -and -not $Offline) { $activeSource = 'unverified' }
+  $webApiSplit = @{ status = 'info'; code = $(if ($Offline) {'offline'} else {'unavailable'}); webCountry = $null; apiCountry = $null }
 
-  if (-not $Offline) {
+  if ($probeEnabled) {
     $directEnrich = (-not $envRawPrimary) -and (-not $sysRawUrl)
-    $directEgress = Probe-EgressV4 $null $directEnrich
+    if ($Full) { $directEgress = Probe-EgressV4 $null $directEnrich }
     if ($envRawPrimary) {
       $envEgress = Probe-EgressV4 $envRawPrimary $true
       if (-not $envEgress.ok) { $envProxyFailed = $true }
@@ -978,13 +1004,15 @@ function Invoke-ClaudeEnvCheck {
       if ($apiProbe.ok -and $apiProbe.statusCode -ge 200 -and $apiProbe.statusCode -lt 300) {
         $apiIp = (($apiProbe.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
         $apiCc = (($apiProbe.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
+        if (-not (Test-ProbeIp $apiIp) -or $apiCc -notmatch '^[a-z]{2}$') { $apiIp = ''; $apiCc = '' }
         $webApiSplit.webCountry = if ($activeEgress.cc) { $activeEgress.cc } else { $null }
         $webApiSplit.apiCountry = if ($apiCc) { $apiCc } else { $null }
-        if ($activeEgress.cc -and $apiCc -and $activeEgress.cc -ne $apiCc) {
+        if (-not $apiIp -or $activeEgress.evidence -ne 'verified') { $webApiSplit.code = 'unavailable' }
+        elseif ($activeEgress.cc -and $apiCc -and $activeEgress.cc -ne $apiCc) {
           $webApiSplit.status = 'fail'; $webApiSplit.code = 'region_split'
         } elseif ($activeEgress.ip -and $apiIp -and $activeEgress.ip -ne $apiIp) {
           $webApiSplit.status = 'warn'; $webApiSplit.code = 'ip_split'
-        }
+        } else { $webApiSplit.status = 'pass'; $webApiSplit.code = 'aligned' }
       }
     }
 
@@ -998,6 +1026,11 @@ function Invoke-ClaudeEnvCheck {
   # 3. Proxy Split Evaluation
   $proxyStatus = 'pass'; $proxyCode = 'direct_or_tun'
   if ($noProxyRisk.bypassed -and $envEnabled) { $proxyStatus = 'fail'; $proxyCode = 'no_proxy_bypass' }
+  elseif ($envProxyFailed -or $sysProxyFailed) {
+    $proxyStatus = 'fail'
+    $proxyCode = if ($envProxyFailed -and $sysProxyFailed) { 'both_proxies_unreachable' } elseif ($sysProxyFailed) { 'system_proxy_unreachable' } else { 'env_proxy_unreachable' }
+  }
+  elseif (-not $probeEnabled -or $sysPac) { $proxyStatus = 'info'; $proxyCode = 'unverified' }
   elseif ($sysEnabled -and -not $envEnabled) {
     if ($directEgress -and ($directEgress.regionStatus -eq 'unsupported' -or ($directEgress.cc -and $sysEgress -and $sysEgress.cc -and $directEgress.cc -ne $sysEgress.cc))) {
       $proxyStatus = 'fail'; $proxyCode = 'system_on_env_empty_split'
@@ -1007,8 +1040,7 @@ function Invoke-ClaudeEnvCheck {
       $proxyStatus = 'warn'; $proxyCode = 'system_on_env_empty_unverified'
     }
   } elseif ($sysEnabled -and $envEnabled) {
-    if ($envProxyFailed -and $sysEgress -and $sysEgress.ok) { $proxyStatus = 'warn'; $proxyCode = 'env_proxy_unreachable' }
-    elseif ($envEgress -and $sysEgress -and $envEgress.cc -and $sysEgress.cc -and $envEgress.cc -ne $sysEgress.cc) { $proxyStatus = 'warn'; $proxyCode = 'system_env_region_mismatch' }
+    if ($envEgress -and $sysEgress -and $envEgress.cc -and $sysEgress.cc -and $envEgress.cc -ne $sysEgress.cc) { $proxyStatus = 'warn'; $proxyCode = 'system_env_region_mismatch' }
     else { $proxyStatus = 'pass'; $proxyCode = 'aligned_both_enabled' }
   } elseif (-not $sysEnabled -and $envEnabled) {
     if ($directEgress -and $directEgress.regionStatus -eq 'unsupported') { $proxyStatus = 'warn'; $proxyCode = 'env_on_system_off_direct_unsupported' }
@@ -1033,7 +1065,8 @@ function Invoke-ClaudeEnvCheck {
     return @{ hasGlobal = $g; hasCn = $cn }
   }
 
-  if ($Offline) {
+  if (-not $Full) {
+    if (-not $Offline) { $ipv6Code = 'unverified' }
     $v6Local = Inspect-LocalIpv6Flags
     $hasLocalGlobalV6 = $v6Local.hasGlobal
     $hasCnGlobalV6 = $v6Local.hasCn
@@ -1041,37 +1074,40 @@ function Invoke-ClaudeEnvCheck {
   } else {
     if ($CurlCmd) {
       $v6Sw = [System.Diagnostics.Stopwatch]::StartNew()
-      $v6BudgetMs = 6000
-      $v6Sec = [math]::Min([double]$TimeoutMs / 1000.0, 3.5).ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
-      $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
+      $v6BudgetMs = [math]::Min($TimeoutMs, 3500)
+      $v6Sec = ($v6BudgetMs / 1000.0).ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
+      $v6Out = try { (& curl.exe -q -6 --noproxy '*' -fs --max-time $v6Sec 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
       if ($v6Out) {
         $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
         $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
-        if ($ip6 -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
+        if ((Test-ProbeIp $ip6) -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
       }
       if (-not $ipv6Reachable -and $v6Sw.ElapsedMilliseconds -lt $v6BudgetMs) {
-        $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://api6.ip.sb/geoip' 2>$null) -join "`n" } catch { '' }
+        $v6Sec = ([math]::Max(1, ($v6BudgetMs - $v6Sw.ElapsedMilliseconds)) / 1000.0).ToString('0.000', [Globalization.CultureInfo]::InvariantCulture)
+        $v6Out = try { (& curl.exe -q -6 --noproxy '*' -fs --max-time $v6Sec 'https://api6.ip.sb/geoip' 2>$null) -join "`n" } catch { '' }
         if ($v6Out) {
           try {
             $d6 = $v6Out | ConvertFrom-Json
-            if ($d6.ip -and $d6.ip.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $d6.ip; $ipv6Cc = ([string]$d6.country_code).ToUpperInvariant() }
+            if ((Test-ProbeIp $d6.ip) -and $d6.ip.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $d6.ip; $ipv6Cc = ([string]$d6.country_code).ToUpperInvariant() }
           } catch {}
         }
       }
       if (-not $ipv6Reachable -and $v6Sw.ElapsedMilliseconds -lt $v6BudgetMs) {
-        $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://cloudflare.com/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
+        $v6Sec = ([math]::Max(1, ($v6BudgetMs - $v6Sw.ElapsedMilliseconds)) / 1000.0).ToString('0.000', [Globalization.CultureInfo]::InvariantCulture)
+        $v6Out = try { (& curl.exe -q -6 --noproxy '*' -fs --max-time $v6Sec 'https://cloudflare.com/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
         if ($v6Out) {
           $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
           $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
-          if ($ip6 -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
+          if ((Test-ProbeIp $ip6) -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
         }
       }
       if (-not $ipv6Reachable -and $v6Sw.ElapsedMilliseconds -lt $v6BudgetMs) {
-        $v6Out = try { (& curl.exe -6 --noproxy '*' -fs --max-time $v6Sec 'https://api6.ipify.org?format=json' 2>$null) -join "`n" } catch { '' }
+        $v6Sec = ([math]::Max(1, ($v6BudgetMs - $v6Sw.ElapsedMilliseconds)) / 1000.0).ToString('0.000', [Globalization.CultureInfo]::InvariantCulture)
+        $v6Out = try { (& curl.exe -q -6 --noproxy '*' -fs --max-time $v6Sec 'https://api6.ipify.org?format=json' 2>$null) -join "`n" } catch { '' }
         if ($v6Out) {
           try {
             $d6 = $v6Out | ConvertFrom-Json
-            if ($d6.ip -and $d6.ip.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $d6.ip; $ipv6Cc = '' }
+            if ((Test-ProbeIp $d6.ip) -and $d6.ip.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $d6.ip; $ipv6Cc = '' }
           } catch {}
         }
       }
@@ -1106,9 +1142,10 @@ function Invoke-ClaudeEnvCheck {
   } catch {}
 
   $dnsStatus = 'info'; $dnsFakeIp = $false; $dnsHijack = $false; $dnsTlsErr = $false; $dnsUnreach = @(); $dnsMaxRtt = 0
-  $dnsResolverIp = ''; $dnsResolverCc = ''; $dnsLeakStatus = 'clean'
+  $dnsResolverIp = ''; $dnsResolverCc = ''; $dnsLeakStatus = 'unverified'
   $epSummaries = @{}
-  if ($Offline) {
+  $dnsMissing = $false
+  if (-not $probeEnabled) {
     if ($osDnsHasDomestic) {
       $dnsLeakStatus = 'domestic_resolver'
       $dnsStatus = 'warn'
@@ -1118,16 +1155,21 @@ function Invoke-ClaudeEnvCheck {
       $short = if ($h -eq 'api.anthropic.com') { 'api' } else { 'claude.ai' }
       $localPoison = $false
       try {
-        $addrs = [System.Net.Dns]::GetHostAddresses($h)
+        $addrs = @()
+        if ($Full) {
+          $lookup = [Net.Dns]::GetHostAddressesAsync($h)
+          if ($lookup.Wait($TimeoutMs)) { $addrs = $lookup.Result }
+          if (-not $addrs) { $dnsMissing = $true }
+        }
         foreach ($ipObj in $addrs) {
           $sIp = $ipObj.IPAddressToString
           if ($sIp -match '^(127\.|0\.0\.0\.0$|::1$|::$|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|fe80:|fc|fd)') { $localPoison = $true }
           elseif ($sIp -match '^198\.(18|19)\.') { $dnsFakeIp = $true }
         }
-      } catch {}
+      } catch { $dnsMissing = $true }
       $probe = Invoke-HttpProbe "https://$h/" $activeProxyUrl 'HEAD' $TimeoutMs
       if ($probe.ok -and $probe.statusCode -eq 405) { $probe = Invoke-HttpProbe "https://$h/" $activeProxyUrl 'GET' $TimeoutMs }
-      $probeReachable = ($probe.ok -and $probe.statusCode -gt 0 -and $probe.statusCode -ne 451)
+      $probeReachable = ($probe.ok -and $probe.statusCode -gt 0 -and $probe.statusCode -notin @(429,451) -and $probe.statusCode -lt 500)
       # Suppress local ISP DNS hijack false positive when an explicit proxy resolves DNS remotely and HTTPS succeeds
       $hijack = $localPoison -and ((-not $activeProxyUrl) -or (-not $probeReachable))
       if ($hijack) {
@@ -1143,39 +1185,38 @@ function Invoke-ClaudeEnvCheck {
     }
 
     # Egress DNS leak probe via whoami.ds.akahelp.net TXT
-    try {
-      $txtRecs = Resolve-DnsName -Name 'whoami.ds.akahelp.net' -Type TXT -ErrorAction Stop
-      foreach ($tr in $txtRecs) {
-        $joined = ($tr.Strings -join ' ')
-        if ($joined -match 'ns\s+([0-9a-fA-F:.]+)') { $dnsResolverIp = $Matches[1]; break }
-      }
-    } catch {}
-    if (-not $dnsResolverIp) {
+    if ($Full) {
       try {
-        $nsOut = (& nslookup.exe -timeout=2 -type=txt whoami.ds.akahelp.net 2>$null) -join "`n"
-        if ($nsOut -match '"ns"\s+"([0-9a-fA-F:.]+)"') { $dnsResolverIp = $Matches[1] }
+        $txtRecs = Resolve-DnsName -Name 'whoami.ds.akahelp.net' -Type TXT -ErrorAction Stop
+        foreach ($tr in $txtRecs) {
+          $joined = ($tr.Strings -join ' ')
+          if ($joined -match 'ns\s+([0-9a-fA-F:.]+)') { $dnsResolverIp = $Matches[1]; break }
+        }
       } catch {}
-    }
-    if ($dnsResolverIp) {
-      $resMeta = Enrich-IpMeta $dnsResolverIp $activeProxyUrl
-      if ($resMeta -and $resMeta.cc) { $dnsResolverCc = $resMeta.cc }
-    }
-    $resIsDomestic = $DomesticDnsIps -contains $dnsResolverIp
-    $resRegion = Classify-Region $dnsResolverCc
-    if ($dnsFakeIp) {
-      if ($resRegion -eq 'unsupported' -or $resIsDomestic -or $osDnsHasDomestic) { $dnsLeakStatus = 'fakeip_domestic_underlying' }
-    } else {
+      if (-not $dnsResolverIp) {
+        try {
+          $nsOut = (& nslookup.exe -timeout=2 -type=txt whoami.ds.akahelp.net 2>$null) -join "`n"
+          if ($nsOut -match '"ns"\s+"([0-9a-fA-F:.]+)"') { $dnsResolverIp = $Matches[1] }
+        } catch {}
+      }
+      if ($dnsResolverIp) {
+        $resMeta = Enrich-IpMeta $dnsResolverIp $activeProxyUrl
+        if ($resMeta -and $resMeta.cc) { $dnsResolverCc = $resMeta.cc }
+      }
+      $resIsDomestic = $DomesticDnsIps -contains $dnsResolverIp
+      $resRegion = Classify-Region $dnsResolverCc
       if ($resRegion -eq 'unsupported') { $dnsLeakStatus = 'leak_unsupported' }
       elseif ($dnsResolverCc -and $activeEgress -and $activeEgress.cc -and $dnsResolverCc -ne $activeEgress.cc -and $osDnsHasDomestic) { $dnsLeakStatus = 'leak_mismatch' }
       elseif (-not $dnsResolverCc -and ($osDnsHasDomestic -or $resIsDomestic)) { $dnsLeakStatus = 'domestic_resolver' }
-    }
+      elseif ($dnsResolverCc) { $dnsLeakStatus = 'clean' }
+    } elseif ($osDnsHasDomestic) { $dnsLeakStatus = 'domestic_resolver' }
 
     if ($dnsHijack -or $dnsTlsErr -or $dnsUnreach.Count -gt 0 -or $dnsLeakStatus -eq 'leak_unsupported') { $dnsStatus = 'fail' }
     elseif ($dnsMaxRtt -gt 2000 -or $dnsLeakStatus -in @('domestic_resolver', 'leak_mismatch')) { $dnsStatus = 'warn' }
     else { $dnsStatus = 'pass' }
   }
 
-  $tunActive = [bool]($tunRouteActive -or $dnsFakeIp)
+  $tunActive = [bool]($tunRouteActive)
   if ($activeSource -eq 'direct' -and $tunActive) { $activeSource = 'tun_proxy' }
   $missingTunWarn = [bool](($sysEnabled -or $envEnabled) -and -not $tunActive)
 
@@ -1378,7 +1419,7 @@ function Invoke-ClaudeEnvCheck {
   }
   $isEn = ($Lang -eq 'en')
 
-  if (-not $Offline) {
+  if ($probeEnabled) {
     if (-not $activeEgress.ok) {
       Add-Finding 'egress_probe_failed' 'warn' 25 $(if($isEn){'Could not determine public egress IP'}else{(_U '\u65e0\u6cd5\u63a2\u6d4b\u5f53\u524d\u51fa\u53e3 IP')}) $(if($isEn){'All lookup providers timed out.'}else{(_U '\u6240\u6709\u516c\u7f51 IP \u67e5\u8be2\u6e90\u5747\u8d85\u65f6\u6216\u5931\u8d25\u3002')}) '--timeout 8000'
     } else {
@@ -1437,7 +1478,6 @@ function Invoke-ClaudeEnvCheck {
     'no_proxy_bypass' { Add-Finding 'no_proxy_bypass' 'fail' 25 $(if($isEn){'NO_PROXY bypasses Anthropic'}else{(_U 'NO_PROXY \u89c4\u5219\u7ed5\u8fc7\u4e86 Anthropic \u57df\u540d')}) ($noProxyRisk.matched -join ', ') $(if($isEn){'Remove * and anthropic.com from NO_PROXY.'}else{(_U '\u8bf7\u4ece NO_PROXY \u4e2d\u79fb\u9664 * \u6216 anthropic.com / claude.ai\u3002')}) }
     'system_on_env_empty_split' { Add-Finding 'proxy_split_system_vs_terminal' 'fail' 25 $(if($isEn){'Proxy split: Browser proxied, terminal direct'}else{(_U '\u6d4f\u89c8\u5668\u8d70\u4e86\u4ee3\u7406\uff0c\u4f46\u7ec8\u7aef\u76f4\u8fde\uff08\u5206\u6d41\u5206\u88c2\uff09')}) $(if($isEn){"OS proxy $($sysEgress.cc) vs direct $($directEgress.cc)."}else{(_U "\u7cfb\u7edf\u4ee3\u7406\u5df2\u5f00\u542f\uff0c\u4f46\u7ec8\u7aef\u672a\u8bbe\u7f6e HTTP(S)_PROXY\u3002")}) '$env:HTTPS_PROXY="http://127.0.0.1:<PORT>"' }
     { $_ -in @('system_on_env_empty_tun_masked','system_on_env_empty_unverified') } { Add-Finding 'proxy_env_missing_tun_masked' 'warn' 10 $(if($isEn){'System proxy ON, terminal env vars unset'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u5df2\u5f00\u4f46\u7ec8\u7aef\u73af\u5883\u53d8\u91cf\u4e3a\u7a7a')}) $(if($isEn){'Likely masked by TUN mode or unverified offline.'}else{(_U '\u82e5\u5173\u95ed TUN\uff0cClaude Code \u5c06\u76f4\u63a5\u88f8\u8fde\u3002')}) $null }
-    'env_proxy_unreachable' { Add-Finding 'proxy_env_unreachable' 'warn' 15 $(if($isEn){'Terminal proxy port unreachable (OS proxy works)'}else{(_U '\u7ec8\u7aef\u4ee3\u7406\u7aef\u53e3\u4e0d\u53ef\u8fbe\uff08\u7cfb\u7edf\u4ee3\u7406\u6b63\u5e38\uff09')}) $(if($isEn){"Shell proxy ($envPrimarySafe) failed while OS system proxy ($sysUrlSafe) is working; Claude Code in this shell will fail to connect."}else{(_U "\u7ec8\u7aef\u73af\u5883\u53d8\u91cf\u6307\u5411 $envPrimarySafe \u4f46\u63a2\u6d4b\u5931\u8d25\uff0c\u800c\u7cfb\u7edf\u4ee3\u7406 ($sysUrlSafe) \u6b63\u5e38\uff1bClaude Code \u5728\u5f53\u524d\u7ec8\u7aef\u5c06\u65e0\u6cd5\u8054\u7f51\u3002")}) $(if($isEn){'Update $env:HTTPS_PROXY / $env:ALL_PROXY to match your running proxy port.'}else{(_U '\u68c0\u67e5\u5e76\u4fee\u6b63 $env:HTTPS_PROXY / $env:ALL_PROXY\uff0c\u4f7f\u5176\u6307\u5411\u5f53\u524d\u6d3b\u8dc3\u4ee3\u7406\u7aef\u53e3\u3002')}) }
     'system_env_region_mismatch' { Add-Finding 'proxy_system_env_mismatch' 'warn' 10 $(if($isEn){'System and terminal proxies exit in different countries'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u4e0e\u7ec8\u7aef\u4ee3\u7406\u51fa\u53e3\u5730\u533a\u4e0d\u4e00\u81f4')}) "OS=$($sysEgress.cc) ENV=$($envEgress.cc)" $null }
     'env_on_system_off_direct_unsupported' { Add-Finding 'proxy_env_only_browser_risk' 'warn' 10 $(if($isEn){'Terminal proxy ON, OS system proxy OFF'}else{(_U '\u4ec5\u7ec8\u7aef\u8bbe\u7f6e\u4e86\u4ee3\u7406\uff0c\u7cfb\u7edf\u4ee3\u7406\u672a\u5f00\u542f')}) $(if($isEn){'Browser/Desktop may leak unless TUN is active.'}else{(_U '\u82e5\u672a\u5f00\u542f TUN\uff0c\u7f51\u9875\u4e0e\u684c\u9762\u7aef\u53ef\u80fd\u88f8\u8fde\u3002')}) $null }
   }
@@ -1498,14 +1538,40 @@ function Invoke-ClaudeEnvCheck {
   elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' 'info' 0 $(if($isEn){'Remote custom gateway configured (ANTHROPIC_BASE_URL)'}else{(_U '\u68c0\u6d4b\u5230\u8fdc\u7a0b\u81ea\u5b9a\u4e49 API \u7f51\u5173 (ANTHROPIC_BASE_URL)')}) $(if($isEn){"Points to $activeBase (from $baseUrlSource). Claude Code routes via that remote endpoint rather than your local egress."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea ${baseUrlSource}\uff09\uff0cClaude Code \u8bf7\u6c42\u5c06\u7ecf\u7531\u8be5\u8fdc\u7aef\u4e2d\u8f6c\uff0c\u672c\u673a\u51fa\u53e3\u68c0\u6d4b\u5bf9\u8fdc\u7aef\u4e0a\u6e38\u4e0d\u76f4\u63a5\u751f\u6548\u3002")}) $null }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' 'info' 0 $(if($isEn){'Local timezone differs (Harmless)'}else{(_U '\u672c\u5730\u65f6\u533a\u4e0e\u51fa\u53e3\u4e0d\u540c\uff08\u65e0\u9700\u5904\u7406\uff09')}) $(if($isEn){'No need to change OS time or warm up account.'}else{(_U '\u65e0\u9700\u4fee\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u6240\u8c13\u201c\u517b\u53f7\u201d\u3002')}) $null }
 
+  if ($envProxyFailed) { Add-Finding 'proxy_env_unreachable' 'fail' 15 $(if($isEn){'Terminal proxy probe failed'}else{(_U '\u7ec8\u7aef\u4ee3\u7406\u63a2\u6d4b\u5931\u8d25')}) '' '' }
+  if ($sysProxyFailed) { Add-Finding 'proxy_system_unreachable' 'fail' 15 $(if($isEn){'System proxy probe failed'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u63a2\u6d4b\u5931\u8d25')}) '' '' }
+  $critical = $activeEgress.regionStatus -eq 'unsupported'
+  if (-not $critical -and ($sysEgress.regionStatus -eq 'unsupported' -or $envEgress.regionStatus -eq 'unsupported' -or (Classify-Region $apiCc) -eq 'unsupported')) {
+    $critical = $true
+    Add-Finding 'egress_unsupported_region' 'fail' 45 $(if($isEn){'Unsupported proxy or API exit region'}else{(_U '\u4ee3\u7406\u6216API\u51fa\u53e3\u4f4d\u4e8e\u4e0d\u652f\u6301\u5730\u533a')}) '' ''
+  }
+  $missing = @(); $skipped = @()
+  if ($activeEgress.evidence -ne 'verified') { $missing += 'web_trace' }
+  if (-not $apiIp) { $missing += 'api_trace' }
+  if ($envProxyFailed) { $missing += 'env_proxy' }
+  if ($sysProxyFailed) { $missing += 'system_proxy' }
+  if ($sysPac) { $missing += 'pac' }
+  if (-not $probeEnabled -or $dnsHijack -or $dnsTlsErr -or $dnsUnreach.Count) { $missing += 'connectivity' }
+  if ($Full) {
+    if (-not $dnsResolverCc -or $dnsMissing) { $missing += 'dns' }
+    if ($ipv6Code -in @('ipv6_local_enabled','ipv6_unknown_region') -or -not $CurlCmd) { $missing += 'ipv6' }
+  } else {
+    $skipped = @('direct','ipv6','local_dns')
+    if (-not $probeEnabled) { $skipped += @('web','api') }
+  }
+  if ($settingsParseError) { $missing += 'settings' }
+  if ($baseUrlKind -like '*_gateway' -or $cloudOverrides.Count) { $missing += 'upstream' }
+  if ($sProxyConflict -or ($settingsProxy -and -not $envEnabled)) { $missing += 'settings_proxy' }
+  $coverage = @{ complete = ($missing.Count -eq 0); missing = $missing; skipped = $skipped }
   $finalScore = [math]::Max(0, [math]::Min(100, $script:score))
-  $grade = if ($finalScore -lt 60) { 'high_risk' } elseif ($finalScore -lt 85) { 'medium_risk' } else { 'low_risk' }
+  $grade = if ($critical -or $ipv6Code -eq 'ipv6_unsupported_leak' -or $dnsLeakStatus -eq 'leak_unsupported' -or $finalScore -lt 60) { 'high_risk' } elseif ($finalScore -lt 85) { 'medium_risk' } else { 'low_risk' }
 
   if ($JsonMode) {
     $activeJson = $null
     if ($activeEgress) {
       $subType = if ($activeEgress.isRelayVps) { 'relay_vps' } elseif (Is-CellularAsn $activeEgress.asn) { 'cellular' } else { $null }
       $activeJson = @{
+        evidence = $activeEgress.evidence
         ok = $activeEgress.ok
         ip = (Mask-Ip $activeEgress.ip)
         countryCode = $activeEgress.cc
@@ -1524,6 +1590,7 @@ function Invoke-ClaudeEnvCheck {
     }
     $payload = @{
       version = $Version; timestamp = (Get-Date).ToUniversalTime().ToString('o'); platform = 'win32'; runtime = 'powershell'
+      mode = $modeName; coverage = $coverage
       offline = $Offline; masked = $MaskIp; score = $finalScore; grade = $grade
       deductions = @($script:deductions)
       checks = @{
@@ -1536,7 +1603,7 @@ function Invoke-ClaudeEnvCheck {
       findings = @($script:findings)
     }
     $payload | ConvertTo-Json -Depth 6
-    if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail)) { exit 1 }
+    if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail -or -not $coverage.complete)) { exit 1 }
     return
   }
 
@@ -1550,6 +1617,10 @@ function Invoke-ClaudeEnvCheck {
   $bar = (([string][char]0x2588) * $filled) + (([string][char]0x2591) * (16 - $filled))
   $gColor = switch ($grade) { 'low_risk' { '32' }; 'medium_risk' { '33' }; default { '31' } }
   $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk (Clean)'}else{(_U '\u4f4e\u98ce\u9669\uff08\u73af\u5883\u5065\u5eb7\uff09')} }; 'medium_risk' { if($isEn){'Medium Risk'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')} }; default { if($isEn){'High Risk'}else{(_U '\u9ad8\u98ce\u9669\uff08\u5b58\u5728\u5c01\u53f7\u96f7\u533a\uff09')} } }
+  if (-not $coverage.complete) {
+    $gColor = '33'
+    $gText = if ($Offline) { if ($isEn) { 'Local checks only' } else { (_U '\u4ec5\u672c\u5730\u68c0\u67e5') } } else { if ($isEn) { 'Incomplete' } else { (_U '\u68c0\u6d4b\u4e0d\u5b8c\u6574') } }
+  }
   Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap $gColor ($finalScore.ToString().PadLeft(3) + ' / 100'))  $(C-Wrap $gColor $bar)  $(C-Wrap $gColor $gText)")
   function Fmt-AsnType([string]$t) {
     if ($isEn) {
@@ -1565,7 +1636,7 @@ function Invoke-ClaudeEnvCheck {
       switch ($src) { 'env_proxy'{(_U '\u73af\u5883\u53d8\u91cf\u4ee3\u7406')}; 'system_proxy'{(_U '\u7cfb\u7edf\u4ee3\u7406')}; 'tun_proxy'{(_U 'TUN \u900f\u660e\u4ee3\u7406')}; 'direct'{(_U '\u76f4\u8fde\u51fa\u53e3')}; default{(_U '\u79bb\u7ebf\u6a21\u5f0f')} }
     }
   }
-  $exitTxt = if ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
+  $exitTxt = if ($activeSource -eq 'unverified') { 'Unverified' } elseif ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
   Box-Line ("$(if($isEn){'Active Exit'}else{(_U '\u5f53\u524d\u4e3b\u51fa\u53e3')}): $exitTxt")
   $tunTxt = if ($tunActive -or $activeSource -eq 'tun_proxy') { if($isEn){' (TUN Proxy)'}else{(_U ' (TUN \u900f\u660e\u4ee3\u7406)')} } else { '' }
   $sysTagVal = if ($sysUrlSafe) { $sysUrlSafe } elseif ($sysPac) { 'PAC' } else { '' }
@@ -1584,7 +1655,7 @@ function Invoke-ClaudeEnvCheck {
   }
   $offlineLbl = if($isEn){'Offline'}else{(_U '\u79bb\u7ebf')}
   Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $(Fmt-AsnType $activeEgress.asnType)")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
-  $v6Text = if($Offline){
+  $v6Text = if ($modeName -eq 'proxy') { if ($isEn) { 'Not tested' } else { (_U '\u672a\u68c0\u6d4b') } } elseif($Offline){
     if($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Local global IPv6 enabled (offline)'}else{(_U '\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')}}else{$offlineLbl}
   }elseif($ipv6Reachable){
     $v6CcDisp = if($ipv6Cc){$ipv6Cc}else{'?'}
@@ -1612,7 +1683,8 @@ function Invoke-ClaudeEnvCheck {
     switch ($proxyCode) {
       'no_proxy_bypass' { if($isEn){'NO_PROXY bypasses Anthropic domains'}else{(_U 'NO_PROXY \u89c4\u5219\u7ed5\u8fc7\u4e86 Anthropic \u57df\u540d')} }
       'system_on_env_empty_split' { if($isEn){'Proxy split: Browser proxied, terminal direct'}else{(_U '\u6d4f\u89c8\u5668\u8d70\u4e86\u4ee3\u7406\uff0c\u4f46\u7ec8\u7aef\u76f4\u8fde\uff08\u5206\u6d41\u5206\u88c2\uff09')} }
-      'env_proxy_unreachable' { if($isEn){'Terminal proxy unreachable (OS proxy works)'}else{(_U '\u7ec8\u7aef\u4ee3\u7406\u4e0d\u53ef\u8fbe\uff08\u7cfb\u7edf\u4ee3\u7406\u6b63\u5e38\uff09')} }
+      { $_ -like '*unreachable' } { if ($isEn) { 'Proxy probe failed' } else { (_U '\u4ee3\u7406\u63a2\u6d4b\u5931\u8d25') } }
+      'unverified' { if ($isEn) { 'Unverified' } else { (_U '\u672a\u9a8c\u8bc1') } }
       'system_env_region_mismatch' { if($isEn){'System and terminal proxies exit in different countries'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u4e0e\u7ec8\u7aef\u4ee3\u7406\u51fa\u53e3\u5730\u533a\u4e0d\u4e00\u81f4')} }
       'env_on_system_off_direct_unsupported' { if($isEn){'Terminal proxy ON, OS system proxy OFF'}else{(_U '\u4ec5\u7ec8\u7aef\u8bbe\u7f6e\u4e86\u4ee3\u7406\uff0c\u7cfb\u7edf\u4ee3\u7406\u672a\u5f00\u542f')} }
       default { if($isEn){'System proxy ON, terminal env vars unset'}else{(_U '\u7cfb\u7edf\u4ee3\u7406\u5df2\u5f00\u4f46\u7ec8\u7aef\u73af\u5883\u53d8\u91cf\u4e3a\u7a7a')} }
@@ -1620,7 +1692,7 @@ function Invoke-ClaudeEnvCheck {
   }
   Box-Line (Row-Fmt $effProxyStatus $(if($isEn){'Proxy Split Check'}else{(_U '\u4ee3\u7406\u5206\u6d41\u4e00\u81f4\u6027')}) $proxyValText)
   $dnsLeakTag = if ($dnsLeakStatus -eq 'leak_unsupported') { if($isEn){' (DNS Leak)'}else{(_U ' (DNS\u6cc4\u9732)')} } elseif ($dnsLeakStatus -in @('domestic_resolver','leak_mismatch')) { if($isEn){' (Domestic DNS)'}else{(_U ' (\u56fd\u5185DNS)')} } elseif ($dnsFakeIp) { ' (Fake-IP)' } else { '' }
-  $dnsValText = if ($Offline) {
+  $dnsValText = if ($activeSource -eq 'unverified') { 'Unverified' } elseif ($Offline) {
     if ($dnsLeakStatus -eq 'domestic_resolver') { if($isEn){'Domestic OS DNS configured (offline)'}else{(_U '\u672c\u673a\u7cfb\u7edf DNS \u4e3a\u56fd\u5185\u89e3\u6790\u5668\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')} } else { $offlineLbl }
   } else {
     (_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsLeakTag")
@@ -1645,7 +1717,7 @@ function Invoke-ClaudeEnvCheck {
   Box-Line (C-Wrap '2' $(if($isEn){(_U 'Read-only \u00b7 Masked IP \u00b7 --watch | --cleanup-check | --en | --json')}else{(_U '\u53ea\u8bfb\u96f6\u91c7\u96c6 \u00b7 --watch | --cleanup-check | --en | --show-ip | --json')}))
   Write-Host $bot
 
-  if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail)) { exit 1 }
+  if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail -or -not $coverage.complete)) { exit 1 }
 }
 
 Invoke-ClaudeEnvCheck -RawArgs $args
