@@ -297,14 +297,8 @@ export function checkNoProxyRisk(noProxy) {
       matched.push(token);
       continue;
     }
-    const clean = token.replace(/^\./, '').replace(/:\d+$/, '');
-    if (
-      ANTHROPIC_DOMAINS.some(
-        (domain) => clean === domain || domain.endsWith(`.${clean}`) || clean.endsWith(`.${domain}`)
-      )
-    ) {
-      matched.push(token);
-    }
+    const clean = token.replace(/^(\*\.)?\.?/, '').replace(/:443$/, '');
+    if (ANTHROPIC_DOMAINS.includes(clean)) matched.push(clean);
   }
 
   return {
@@ -339,7 +333,7 @@ export function checkLoopbackBypass(entriesOrCsv, opts = {}) {
         t === '127.0.0.0/8' ||
         t === '127.0.0.1/32' ||
         t === '127/8' ||
-        t.startsWith('127.0.0.')
+        t === '127.*' || t === '127.0.0.*'
     );
 
   const missingItems = [];

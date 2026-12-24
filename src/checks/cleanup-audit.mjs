@@ -20,8 +20,8 @@ async function pathExists(targetPath, accessFn) {
   try {
     await accessFn(targetPath);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    return ['ENOENT', 'ENOTDIR'].includes(err.code) ? false : null;
   }
 }
 
@@ -63,14 +63,14 @@ async function detectRunningClaudeProcesses({ platform, execFile, ownPid }) {
       return [...new Set(String(stdout || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
     }
   } catch {
-    // Non-fatal
+    return null;
   }
-  return [];
+  return null;
 }
 
 /**
  * Audit local Claude Code / Desktop residue paths and ANTHROPIC_* / CLAUDE_* env var names.
- * 100% READ-ONLY: uses existence checks and env var key names ONLY; NEVER reads credentials, tokens, cookies, or Keychain.
+ * 100% READ-ONLY: checks paths and nonempty environment variables. No file contents are read.
  */
 export async function runCleanupAudit(deps = {}) {
   const platform = deps.platform || process.platform;
@@ -81,6 +81,7 @@ export async function runCleanupAudit(deps = {}) {
   const execFile = deps.execFile || execFileAsync;
   const ownPid = deps.ownPid ?? process.pid;
 
+  const missing = [];
   const candidatePaths = [
     { category: 'claude_code', fullPath: path.join(homeDir, '.claude') },
     { category: 'claude_code', fullPath: path.join(homeDir, '.claude.json') },
@@ -95,8 +96,8 @@ export async function runCleanupAudit(deps = {}) {
       cacheMatches = entries
         .filter((name) => String(name).startsWith('com.anthropic.claudefordesktop'))
         .map((name) => path.join(cachesDir, name));
-    } catch {
-      // Caches folder missing or inaccessible
+    } catch (err) {
+      if (err.code !== 'ENOENT') missing.push('caches');
     }
     if (cacheMatches.length === 0) {
       cacheMatches.push(path.join(cachesDir, 'com.anthropic.claudefordesktop'));
@@ -153,11 +154,13 @@ export async function runCleanupAudit(deps = {}) {
     path.join(homeDir, '.claude', 'commands'),
   ];
   const backupChecks = await Promise.all(
-    backupTargets.map(async (p) => ((await pathExists(p, accessFn)) ? formatDisplayPath(p, homeDir) : null))
+    backupTargets.map(p => pathExists(p, accessFn))
   );
-  const backupRecommended = backupChecks.filter(Boolean);
+  if (paths.some(p => p.exists === null)) missing.push('paths');
+  if (backupChecks.includes(null)) missing.push('backups');
+  const backupRecommended = backupTargets.filter((p, i) => backupChecks[i]).map(p => formatDisplayPath(p, homeDir));
 
-  // Env var NAMES ONLY — values are NEVER inspected or stored
+  // Report names only for nonempty environment variables
   const envVarNames = Object.keys(env)
     .filter(
       (k) =>
@@ -168,7 +171,9 @@ export async function runCleanupAudit(deps = {}) {
     )
     .sort();
 
-  const processes = await detectRunningClaudeProcesses({ platform, execFile, ownPid });
+  const detected = await detectRunningClaudeProcesses({ platform, execFile, ownPid });
+  if (!detected) missing.push('processes');
+  const processes = detected || [];
 
   const existingPathsCount = paths.filter((p) => p.exists).length;
   const residueCount = processes.length + existingPathsCount + envVarNames.length;
@@ -177,7 +182,8 @@ export async function runCleanupAudit(deps = {}) {
     version: pkg.version,
     timestamp: new Date().toISOString(),
     platform,
-    clean: residueCount === 0,
+    coverage: { complete: !missing.length, missing, skipped: [] },
+    clean: residueCount === 0 && !missing.length,
     residueCount,
     processes,
     paths,

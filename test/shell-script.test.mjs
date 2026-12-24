@@ -673,3 +673,31 @@ exit 0
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Bash settings parsing, loopback, proxy redaction and incomplete process audit', { skip: process.platform === 'win32' }, async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-safe-'));
+  try {
+    await fs.mkdir(path.join(home, '.claude'));
+    const env = { PATH: home + ':' + process.env.PATH, HOME: home, NO_PROXY: 'localhost,127.0.0.8',
+      HTTPS_PROXY: 'http://user:sentinel@127.0.0.1:7890/sentinel?key=sentinel',
+      NODE_TLS_REJECT_UNAUTHORIZED: '0', CLAUDE_CODE_USE_BEDROCK: 'true' };
+    const settings = path.join(home, '.claude', 'settings.json');
+    const run = () => execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--json'], { env, cwd: home });
+    await fs.writeFile(settings, JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://[::1]:8787/sentinel',
+      NODE_TLS_REJECT_UNAUTHORIZED: '1', CLAUDE_CODE_USE_BEDROCK: false } }));
+    const { stdout } = await run();
+    assert.doesNotMatch(stdout, /sentinel/);
+    const result = JSON.parse(stdout);
+    assert.ok(result.findings.some(f => f.id === 'claude_local_gateway'));
+    assert.equal(result.checks.proxy.loopbackMissing, true);
+    assert.deepEqual(result.checks.env.cloudProviderOverrides, []);
+    assert.equal(result.checks.env.tlsVerificationDisabled, false);
+    await fs.writeFile(settings, '{"env":{"missing":}}');
+    assert.ok(JSON.parse((await run()).stdout).findings.some(f => f.id === 'claude_settings_parse_error'));
+    await fs.writeFile(path.join(home, 'ps'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const audit = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--json'], { env, cwd: home });
+    assert.equal(JSON.parse(audit.stdout).coverage.complete, false);
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});

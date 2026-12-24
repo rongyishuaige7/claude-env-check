@@ -13,23 +13,15 @@ export function redactProxyUrl(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      const hasCreds = Boolean(parsed.username || parsed.password);
-      parsed.username = '';
-      parsed.password = '';
-      if (hasCreds) {
-        return `${parsed.protocol}//***@${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`;
-      }
-      return `${parsed.protocol}//${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`;
-    } catch {
-      // Fall through to regex redaction for malformed URLs
-    }
+  const explicit = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  try {
+    const parsed = new URL(explicit ? trimmed : 'http://' + trimmed);
+    if (!parsed.host) return '[invalid-url]';
+    const scheme = explicit ? parsed.protocol + '//' : '';
+    return scheme + (parsed.username || parsed.password ? '***@' : '') + parsed.host;
+  } catch {
+    return '[invalid-url]';
   }
-
-  // Fallback regex for host:port or malformed proxy strings with user:pass@ (greedy to handle '@' inside passwords)
-  return trimmed.replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)?[^/\s]+@/g, '$1***@');
 }
 
 /**

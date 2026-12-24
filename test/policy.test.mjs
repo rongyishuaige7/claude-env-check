@@ -93,3 +93,45 @@ test('full DNS check bounds lookups and retains unsupported resolver evidence wi
   assert.equal(result.endpoints[1].dnsError, 'timeout');
   assert.equal(result.leakStatus, 'leak_unsupported');
 });
+
+test('output omits bypass lists, URL suffixes, raw errors and resolver addresses', async () => {
+  const secret = 'sentinel';
+  const deps = {
+    ...local, env: { HTTPS_PROXY: 'http://alice:sentinel@127.0.0.1:7890/sentinel?k=sentinel',
+      NO_PROXY: 'localhost,internal.sentinel,127.0.0.8' },
+    execFile: async (cmd, args) => ({ stdout: args[0] === '--dns' ? 'nameserver[0] : 114.114.114.114'
+      : 'ExceptionsList : <array> {\\n 0 : internal.sentinel\\n}' }),
+    httpClient: async () => { throw new Error('TLS sentinel 192.0.2.1'); },
+    readFile: async () => JSON.stringify({ env: { NO_PROXY: 'internal.sentinel',
+      ANTHROPIC_BASE_URL: 'https://relay.invalid/sentinel?key=sentinel' } }),
+  };
+  for (const maskIp of [true, false]) {
+    const report = await runEnvCheck({ maskIp }, deps);
+    assert.ok(!JSON.stringify(report).includes(secret));
+    assert.equal(JSON.stringify(report).includes('114.114.114.114'), !maskIp);
+    assert.equal(report.checks.proxy.loopbackMissing, true);
+    assert.ok(report.coverage.missing.includes('upstream'));
+  }
+});
+
+test('local settings override flags and use the shell proxy priority without authorizing traffic', async () => {
+  const calls = [];
+  const report = await runEnvCheck({}, {
+    ...local, env: { CLAUDE_CODE_USE_BEDROCK: '1', NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    readFile: async () => JSON.stringify({ env: {
+      CLAUDE_CODE_USE_BEDROCK: false, NODE_TLS_REJECT_UNAUTHORIZED: '1',
+      ALL_PROXY: 'socks5://proxy.invalid:1080', HTTP_PROXY: 'http://proxy.invalid:80',
+      ANTHROPIC_BASE_URL: 'http://[::1]:8787',
+    } }),
+    httpClient: async url => calls.push(url),
+    probeLocalTcpPort: async () => true,
+  });
+  assert.deepEqual(calls, []);
+  const code = report.checks.env.claudeCode;
+  assert.equal(code.settingsProxy, 'socks5://proxy.invalid:1080');
+  assert.equal(code.localGatewayReachable, true);
+  assert.equal(code.tlsVerificationDisabled, false);
+  assert.deepEqual(code.cloudProviderOverride, []);
+  assert.ok(report.coverage.missing.includes('upstream'));
+  assert.ok(report.coverage.missing.includes('settings_proxy'));
+});

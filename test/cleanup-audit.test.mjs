@@ -119,3 +119,16 @@ test('renderCleanupReport wraps long process lists within exact 74 columns and d
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('inaccessible paths and process listing are not a clean audit', async () => {
+  const denied = async () => { throw Object.assign(new Error('sensitive text'), { code: 'EACCES' }); };
+  const report = await runCleanupAudit({
+    platform: 'darwin', env: {}, homeDir: '/mock', access: denied, readdir: denied, execFile: denied,
+  });
+  assert.equal(report.clean, false);
+  assert.equal(report.residueCount, 0);
+  assert.deepEqual(report.coverage.missing, ['caches', 'paths', 'backups', 'processes']);
+  assert.ok(report.paths.every(p => p.exists === null));
+  assert.doesNotMatch(JSON.stringify(report), /sensitive text/);
+  assert.match(renderCleanupReport(report, { noColor: true }), /检查不完整/);
+});

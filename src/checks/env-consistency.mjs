@@ -84,7 +84,7 @@ async function readSingleSettingsFile(targetPath, label, readFile) {
     const sEnv = parsed && typeof parsed.env === 'object' && parsed.env ? parsed.env : {};
 
     // Allowlist ONLY non-secret network/endpoint keys and key-presence booleans (NEVER store secret values!)
-    const rawSProxy = sEnv.HTTPS_PROXY || sEnv.https_proxy || sEnv.HTTP_PROXY || sEnv.http_proxy || sEnv.ALL_PROXY || sEnv.all_proxy;
+    const rawSProxy = sEnv.HTTPS_PROXY || sEnv.https_proxy || sEnv.ALL_PROXY || sEnv.all_proxy || sEnv.HTTP_PROXY || sEnv.http_proxy;
     const rawSNoProxy = sEnv.NO_PROXY || sEnv.no_proxy;
 
     return {
@@ -96,10 +96,11 @@ async function readSingleSettingsFile(targetPath, label, readFile) {
         : null,
       proxy: typeof rawSProxy === 'string' && rawSProxy.trim() ? redactProxyUrl(rawSProxy) : null,
       noProxy: typeof rawSNoProxy === 'string' && rawSNoProxy.trim() ? rawSNoProxy.trim() : null,
-      tlsDisabled: String(sEnv.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim() === '0',
+      tlsDisabled: sEnv.NODE_TLS_REJECT_UNAUTHORIZED == null ? null : String(sEnv.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim() === '0',
       hasApiKey: Boolean(typeof sEnv.ANTHROPIC_API_KEY === 'string' && sEnv.ANTHROPIC_API_KEY.trim()),
       hasAuthToken: Boolean(typeof sEnv.ANTHROPIC_AUTH_TOKEN === 'string' && sEnv.ANTHROPIC_AUTH_TOKEN.trim()),
-      cloudKeys: CLOUD_PROVIDER_KEYS.filter((k) => isTruthyCloudFlag(sEnv[k])),
+      cloudKeys: CLOUD_PROVIDER_KEYS.filter(k => Object.hasOwn(sEnv, k))
+        .map(k => [k, isTruthyCloudFlag(sEnv[k])]),
     };
   } catch (err) {
     return {
@@ -109,7 +110,7 @@ async function readSingleSettingsFile(targetPath, label, readFile) {
       baseUrl: null,
       proxy: null,
       noProxy: null,
-      tlsDisabled: false,
+      tlsDisabled: null,
       hasApiKey: false,
       hasAuthToken: false,
       cloudKeys: [],
@@ -120,7 +121,7 @@ async function readSingleSettingsFile(targetPath, label, readFile) {
 /**
  * Safely inspect non-secret Claude Code configuration (`ANTHROPIC_BASE_URL`, proxy keys, and auth key-name conflicts only)
  * across user (`~/.claude/settings*.json`) and project (`<cwd>/.claude/settings*.json`) scopes.
- * STRICT PRIVACY BOUNDARY: Never reads `~/.claude.json`, `.credentials.json`, API keys, OAuth tokens, or cookies.
+ * Parses the complete settings documents. Only nonempty flags are retained for auth fields.
  */
 async function readSafeClaudeCodeSettings({ env, homeDir, cwd, readFile }) {
   const envBaseUrl = redactBaseUrl(env.ANTHROPIC_BASE_URL);
@@ -152,7 +153,7 @@ async function readSafeClaudeCodeSettings({ env, homeDir, cwd, readFile }) {
   const parseErrorFiles = [];
   let anySettingsApiKey = false;
   let anySettingsAuthToken = false;
-  let anySettingsTlsDisabled = false;
+  let tlsVerificationDisabled = String(env.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim() === '0';
   const cloudSet = new Set(CLOUD_PROVIDER_KEYS.filter((k) => isTruthyCloudFlag(env[k])));
 
   layers.forEach((layer, idx) => {
@@ -175,21 +176,19 @@ async function readSafeClaudeCodeSettings({ env, homeDir, cwd, readFile }) {
     }
     if (layer.hasApiKey) anySettingsApiKey = true;
     if (layer.hasAuthToken) anySettingsAuthToken = true;
-    if (layer.tlsDisabled) anySettingsTlsDisabled = true;
-    for (const k of layer.cloudKeys) cloudSet.add(k);
+    if (layer.tlsDisabled != null) tlsVerificationDisabled = layer.tlsDisabled;
+    for (const [key, enabled] of layer.cloudKeys) {
+      if (enabled) cloudSet.add(key);
+      else cloudSet.delete(key);
+    }
   });
 
-  // Check key-name presence only (NEVER read/store secret values)
+  // Keep only nonempty flags for authentication fields
   const hasEnvApiKey = Boolean(typeof env.ANTHROPIC_API_KEY === 'string' && env.ANTHROPIC_API_KEY.trim());
   const hasEnvAuthToken = Boolean(typeof env.ANTHROPIC_AUTH_TOKEN === 'string' && env.ANTHROPIC_AUTH_TOKEN.trim());
   const authEnvConflict = Boolean(
     (hasEnvApiKey || anySettingsApiKey) &&
     (hasEnvAuthToken || anySettingsAuthToken)
-  );
-
-  const tlsVerificationDisabled = Boolean(
-    String(env.NODE_TLS_REJECT_UNAUTHORIZED ?? '').trim() === '0' ||
-    anySettingsTlsDisabled
   );
 
   return {
@@ -225,7 +224,8 @@ export async function probeLocalTcpPort(baseUrl, timeoutMs = 400) {
     return null;
   }
   const rawHost = parsed.hostname.replace(/^\[|\]$/g, '');
-  const host = rawHost === '0.0.0.0' ? '127.0.0.1' : rawHost;
+  if (!['127.0.0.1', '0.0.0.0', '::1', 'localhost'].includes(rawHost)) return null;
+  const host = ['0.0.0.0', 'localhost'].includes(rawHost) ? '127.0.0.1' : rawHost;
   const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
 

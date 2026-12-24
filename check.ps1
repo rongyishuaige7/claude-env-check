@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   claude-env-check v0.3.2 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
-  100% read-only: never modifies system settings and never reads credentials, cookies, tokens, or API keys.
+  Reads settings locally. Reports presence flags for nonempty auth fields.
 
 .EXAMPLE
   irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
@@ -130,7 +130,9 @@ function Invoke-ClaudeEnvCheck {
 
   function Redact-ProxyUrl([string]$Raw) {
     if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
-    return ($Raw.Trim() -replace '([a-zA-Z][a-zA-Z0-9+.-]*://)?[^/\s]+@', '$1***@')
+    $clean = $Raw.Trim() -replace '^([a-zA-Z][a-zA-Z0-9+.-]*://)?[^/\s]+@', '$1***@'
+    if ($clean -match '^([a-zA-Z][a-zA-Z0-9+.-]*://)?([^/?#\s]+)') { return $Matches[0] }
+    return '[invalid-url]'
   }
 
   function Rewrite-SocksProxyForCurl([string]$Raw) {
@@ -366,6 +368,9 @@ function Invoke-ClaudeEnvCheck {
     if ($Offline -or (-not $Full -and [string]::IsNullOrWhiteSpace($ProxyUrl))) {
       return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
     }
+    if ($ProxyUrl -match '://' -and $ProxyUrl -notmatch '^(https?|socks5?h?)://') {
+      return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
+    }
     $useCurl = [bool]$CurlCmd
     if (-not $useCurl -and $ProxyUrl -match '^socks') {
       return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
@@ -473,9 +478,9 @@ function Invoke-ClaudeEnvCheck {
       $t = $tok.Trim().ToLowerInvariant()
       if (-not $t) { continue }
       if ($t -eq '*') { $matched += '*'; continue }
-      $clean = ($t -replace '^\.', '') -replace ':\d+$', ''
-      if ($clean -in @('claude.ai', 'api.anthropic.com', 'anthropic.com') -or $clean.EndsWith('.anthropic.com') -or $clean.EndsWith('.claude.ai')) {
-        $matched += $t
+      $clean = ($t -replace '^(\*\.)?\.?', '') -replace ':443$', ''
+      if ($clean -in @('claude.ai', 'api.anthropic.com', 'anthropic.com')) {
+        $matched += $clean
       }
     }
     return @{ bypassed = ($matched.Count -gt 0); matched = $matched }
@@ -493,7 +498,7 @@ function Invoke-ClaudeEnvCheck {
     foreach ($t in $tokens) {
       if ($t -eq '*') { $hasLocalhost = $true; $has127 = $true; break }
       if ($t -eq 'localhost' -or $t -eq '<local>' -or $t -eq '.localhost' -or $t -eq '*.localhost') { $hasLocalhost = $true }
-      if ($t -eq '127.0.0.1' -or $t -eq '127/8' -or $t -eq '127.0.0.0/8' -or $t -eq '127.*' -or $t.StartsWith('127.0.0.')) { $has127 = $true }
+      if ($t -eq '127.0.0.1' -or $t -eq '127/8' -or $t -eq '127.0.0.0/8' -or $t -eq '127.*' -or $t -in @('127.0.0.*','127.0.0.1/32')) { $has127 = $true }
     }
     $missing = @()
     if (-not $hasLocalhost) { $missing += 'localhost' }
@@ -503,10 +508,11 @@ function Invoke-ClaudeEnvCheck {
 
   function Invoke-CleanupAudit {
     $isEn = ($Lang -eq 'en')
+    $auditMissing = @()
     $procs = @()
     try {
-      $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(claude|AnthropicClaude)$' } | Select-Object -ExpandProperty ProcessName -Unique)
-    } catch {}
+      $procs = @(Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -match '^(claude|AnthropicClaude)$' } | Select-Object -ExpandProperty ProcessName -Unique)
+    } catch { $auditMissing += 'processes' }
 
     $candidates = @((Join-Path $HOME '.claude'), (Join-Path $HOME '.claude.json'), (Join-Path $HOME '.config\claude-code'))
     if ($env:APPDATA) { $candidates += (Join-Path $env:APPDATA 'Claude') }
@@ -517,7 +523,8 @@ function Invoke-ClaudeEnvCheck {
     $pathResults = @()
     $existingCount = 0
     foreach ($p in $candidates) {
-      $exists = Test-Path $p
+      try { $exists = Test-Path -LiteralPath $p -ErrorAction Stop }
+      catch { $exists = $null; $auditMissing += 'paths' }
       if ($exists) { $existingCount++ }
       $disp = $p.Replace($HOME, '~')
       $pathResults += @{ path = $disp; exists = $exists }
@@ -526,17 +533,18 @@ function Invoke-ClaudeEnvCheck {
     $backups = @()
     foreach ($b in @('.claude\CLAUDE.md', '.claude\skills', '.claude\settings.json', '.claude\settings.local.json', '.claude\mcp.json', '.claude\agents', '.claude\commands')) {
       $fullB = Join-Path $HOME $b
-      if (Test-Path $fullB) { $backups += ('~/' + ($b -replace '\\', '/')) }
+      try { if (Test-Path -LiteralPath $fullB -ErrorAction Stop) { $backups += ('~/' + ($b -replace '\\', '/')) }
+      } catch { $auditMissing += 'backups' }
     }
 
     # Key-name-only scan: never read .Value
     $envKeys = @()
     try {
       $envKeys = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ANTHROPIC_|CLAUDE_)' -and $_.Name -ne 'CLAUDE_ENV_CHECK_ARGS' } | Select-Object -ExpandProperty Name | Sort-Object -Unique)
-    } catch {}
+    } catch { $auditMissing += 'env' }
 
     $foundCount = $procs.Count + $existingCount + $envKeys.Count
-    $isClean = ($foundCount -eq 0)
+    $isClean = ($foundCount -eq 0 -and $auditMissing.Count -eq 0)
     if ($JsonMode) {
       @{
         version = $Version
@@ -544,6 +552,7 @@ function Invoke-ClaudeEnvCheck {
         platform = 'win32'
         runtime = 'powershell'
         cleanup = $true
+        coverage = @{ complete = ($auditMissing.Count -eq 0); missing = $auditMissing; skipped = @() }
         clean = $isClean
         residueCount = $foundCount
         foundCount = $foundCount
@@ -563,18 +572,20 @@ function Invoke-ClaudeEnvCheck {
     Box-Line ((C-Wrap '1' $ttl) + (' ' * [math]::Max(1, $INNER - (Get-DispW $ttl) - (Get-DispW $ver))) + (C-Wrap '2' $ver))
     Box-Line (C-Wrap '2' $(if($isEn){(_U '100% Read-only \u00b7 Checks presence only, never reads secrets or deletes')}else{(_U '100% \u53ea\u8bfb\u00b7\u4ec5\u68c0\u6d4b\u8def\u5f84\u4e0e\u53d8\u91cf\u540d\u662f\u5426\u5b58\u5728\uff0c\u7edd\u4e0d\u8bfb\u53d6\u51ed\u8bc1\u6216\u5220\u6587\u4ef6')}))
     Write-Host $mid
-    if ($isClean) { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf Clean: No Claude processes or residue found')}else{(_U '\u25cf \u672c\u5730\u975e\u5e38\u5e72\u51c0\uff1a\u672a\u53d1\u73b0 Claude \u8fdb\u7a0b\u6216\u6b8b\u7559\u76ee\u5f55')})) }
+    if ($auditMissing.Count) { Box-Line (C-Wrap '33' $(if ($isEn) { 'Incomplete checks' } else { (_U '\u68c0\u67e5\u4e0d\u5b8c\u6574') })) }
+    elseif ($isClean) { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf Clean: No Claude processes or residue found')}else{(_U '\u25cf \u672c\u5730\u975e\u5e38\u5e72\u51c0\uff1a\u672a\u53d1\u73b0 Claude \u8fdb\u7a0b\u6216\u6b8b\u7559\u76ee\u5f55')})) }
     else { Box-Line (C-Wrap '33' $(if($isEn){(_U "\u25b2 Found $foundCount local residue item(s) / running processes")}else{(_U "\u25b2 \u53d1\u73b0 $foundCount \u9879\u672c\u5730\u6b8b\u7559\u6216\u8fd0\u884c\u4e2d\u8fdb\u7a0b\uff08\u6362\u65b0\u53f7\u524d\u5efa\u8bae\u5148\u6e05\u573a\uff09")})) }
     Write-Host $mid
     Box-Line (C-Wrap '1' $(if($isEn){'Running Claude Processes'}else{(_U '\u8fd0\u884c\u4e2d Claude \u8fdb\u7a0b')}))
-    if ($procs.Count -gt 0) {
+    if ($auditMissing -contains 'processes') { Box-Line '?' }
+    elseif ($procs.Count -gt 0) {
       $procMsg = if($isEn){(_U "\u25b2 Active ($($procs.Count)): $($procs -join ', ')")}else{(_U "\u25b2 \u53d1\u73b0 $($procs.Count) \u4e2a\u76f8\u5173\u8fdb\u7a0b\uff0c\u8bf7\u5148\u5b8c\u5168\u9000\u51fa: $($procs -join ', ')")}
       Wrap-Emit $procMsg $INNER '' '  ' '33'
     } else { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No running Claude Desktop / Claude Code processes detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u8fd0\u884c\u4e2d\u7684 Claude Desktop / Claude Code \u8fdb\u7a0b')})) }
     Write-Host $mid
     Box-Line (C-Wrap '1' $(if($isEn){'Local Config & Cache Paths'}else{(_U '\u672c\u5730\u914d\u7f6e\u6587\u4ef6\u4e0e\u7f13\u5b58\u8def\u5f84')}))
     foreach ($pr in $pathResults) {
-      $tag = if ($pr.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '2' $(if($isEn){'[CLEAN] '}else{(_U '[\u5df2\u6e05]')}) }
+      $tag = if ($null -eq $pr.exists) { '[?]' } elseif ($pr.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '2' $(if($isEn){'[CLEAN] '}else{(_U '[\u5df2\u6e05]')}) }
       Box-Line "$tag $($pr.path)"
     }
     if ($backups.Count -gt 0) {
@@ -1350,7 +1361,7 @@ function Invoke-ClaudeEnvCheck {
         $rBase = [string](Get-JsonEnvProp $sEnv 'ANTHROPIC_BASE_URL')
         if (-not [string]::IsNullOrWhiteSpace($rBase)) { $settingsBaseUrl = Redact-BaseUrl $rBase; $baseUrlSource = $item.label }
         $rawSP = $null
-        foreach ($pk in @('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy')) {
+        foreach ($pk in @('HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy')) {
           $v = [string](Get-JsonEnvProp $sEnv $pk)
           if (-not [string]::IsNullOrWhiteSpace($v)) { $rawSP = $v; break }
         }
@@ -1358,13 +1369,15 @@ function Invoke-ClaudeEnvCheck {
         $rawNP = [string](Get-JsonEnvProp $sEnv 'NO_PROXY')
         if ([string]::IsNullOrWhiteSpace($rawNP)) { $rawNP = [string](Get-JsonEnvProp $sEnv 'no_proxy') }
         if (-not [string]::IsNullOrWhiteSpace($rawNP)) { $settingsNoProxy = $rawNP.Trim(); $settingsNoProxySource = $item.label }
-        if ([string](Get-JsonEnvProp $sEnv 'NODE_TLS_REJECT_UNAUTHORIZED') -eq '0') { $tlsVerifDisabled = $true }
+        $tlsSetting = Get-JsonEnvProp $sEnv 'NODE_TLS_REJECT_UNAUTHORIZED'
+        if ($null -ne $tlsSetting) { $tlsVerifDisabled = ([string]$tlsSetting -eq '0') }
         # Key-presence check ONLY: never capture or print secret values
         if (-not [string]::IsNullOrWhiteSpace([string](Get-JsonEnvProp $sEnv 'ANTHROPIC_API_KEY'))) { $hasApiKey = $true }
         if (-not [string]::IsNullOrWhiteSpace([string](Get-JsonEnvProp $sEnv 'ANTHROPIC_AUTH_TOKEN'))) { $hasAuthToken = $true }
         foreach ($ck in @('CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')) {
           $sv = [string](Get-JsonEnvProp $sEnv $ck)
-          if ((Is-TruthyCloudFlag $sv) -and $cloudOverrides -notcontains $ck) { $cloudOverrides += $ck }
+          if ($sv -in @('0','false')) { $cloudOverrides = @($cloudOverrides | Where-Object { $_ -ne $ck }) }
+          elseif ((Is-TruthyCloudFlag $sv) -and $cloudOverrides -notcontains $ck) { $cloudOverrides += $ck }
         }
       }
     }
@@ -1510,7 +1523,7 @@ function Invoke-ClaudeEnvCheck {
       Add-Finding 'dns_leak_under_fakeip' 'info' 0 $(if($isEn){'Underlying OS DNS still points domestically (currently masked by Fake-IP)'}else{(_U '\u5e95\u5c42\u9012\u5f52 DNS \u4ecd\u663e\u793a\u56fd\u5185\u5f52\u5c5e\uff08\u5f53\u524d\u5df2\u88ab Fake-IP \u63a5\u7ba1\uff09')}) $resDetail $null
     }
   } elseif ($dnsLeakStatus -eq 'domestic_resolver') {
-    $domList = $osDomesticServers -join ', '
+    $domList = ($osDomesticServers | ForEach-Object { Mask-Ip $_ }) -join ', '
     Add-Finding 'dns_domestic_resolver' 'warn' 10 $(if($isEn){'OS DNS is configured with domestic Chinese servers'}else{(_U '\u7cfb\u7edf DNS \u914d\u7f6e\u4e86\u56fd\u5185\u516c\u5171\u89e3\u6790\u670d\u52a1\u5668')}) $(if($isEn){"Detected domestic OS DNS ($domList). Without Fake-IP/TUN protection, DNS queries may leak domestically."}else{(_U "\u68c0\u6d4b\u5230\u672c\u673a\u7cfb\u7edf DNS \u542b\u56fd\u5185\u89e3\u6790\u5668\uff08$domList\uff09\uff0c\u672a\u5f00 Fake-IP \u65f6\u5b58\u5728 DNS \u5f52\u5c5e\u66b4\u9732\u98ce\u9669\u3002")}) $(if($isEn){'Use TUN Fake-IP or 1.1.1.1 DoH over proxy.'}else{(_U '\u5efa\u8bae\u5f00\u542f TUN Fake-IP \u6216\u4f7f\u7528\u6d77\u5916 DoH\u3002')})
   }
   if ($settingsParseError) {

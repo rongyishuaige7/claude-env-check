@@ -16,8 +16,8 @@ export function parseCloudflareTrace(body) {
     ip: fields.ip,
     countryCode: fields.loc.toUpperCase(),
     colo: /^[A-Z]{3}$/.test(fields.colo) ? fields.colo : null,
-    warp: fields.warp || null,
-    tls: fields.tls || null,
+    warp: ['on', 'off', 'plus'].includes(fields.warp) ? fields.warp : null,
+    tls: /^TLSv[\d.]+$/.test(fields.tls) ? fields.tls : null,
     country: null,
     city: null,
     asn: null,
@@ -284,6 +284,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
   const httpClient = deps.httpClient || requestUrl;
   const { proxyUrl = null, family = 4, timeoutMs = 5000, enrich = true } = opts;
   const errors = [];
+  const errorKind = err => /timeout|timedout/i.test(err.message) ? 'timeout' : 'request_failed';
 
   // Primary: direct trace from claude.ai itself (accurate under Clash/Mihomo rule mode)
   try {
@@ -318,7 +319,10 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     }
     errors.push(`claude.ai-trace: HTTP ${traceRes.statusCode}`);
   } catch (err) {
-    errors.push(`claude.ai-trace: ${err.message}`);
+    if (proxyUrl && /ECONNREFUSED|proxy CONNECT failed with HTTP 407|SOCKS5 username/i.test([err.code, err.message].join(' '))) {
+      return { ok: false, evidence: 'unavailable', errors: ['proxy_down'] };
+    }
+    errors.push('claude.ai-trace: ' + errorKind(err));
   }
 
   // Lightweight comparison probes only need ipwho.is + cloudflare-trace fallback to avoid 25s stall on blocked direct links
@@ -345,7 +349,7 @@ export async function probeEgressIp(opts = {}, deps = {}) {
       }
       errors.push(`${provider.name}: HTTP ${res.statusCode}`);
     } catch (err) {
-      errors.push(`${provider.name}: ${err.message}`);
+      errors.push(`${provider.name}: ${errorKind(err)}`);
     }
   }
 

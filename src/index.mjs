@@ -31,7 +31,7 @@ function sanitizeProxyConfig(proxyConfig) {
       enabled: proxyConfig.system.enabled,
       url: proxyConfig.system.url,
       pacEnabled: proxyConfig.system.pacEnabled,
-      exceptions: proxyConfig.system.exceptions || [],
+      exceptionCount: proxyConfig.system.exceptions?.length || 0,
       source: proxyConfig.system.source,
     },
     env: {
@@ -40,7 +40,7 @@ function sanitizeProxyConfig(proxyConfig) {
       httpsProxy: proxyConfig.env.httpsProxy,
       httpProxy: proxyConfig.env.httpProxy,
       allProxy: proxyConfig.env.allProxy,
-      noProxy: proxyConfig.env.noProxy,
+      noProxyConfigured: Boolean(proxyConfig.env.noProxy),
       conflicts: proxyConfig.env.conflicts || [],
     },
     tun: proxyConfig.tun || { active: false, iface: null, mode: 'none' },
@@ -177,13 +177,20 @@ export async function runEnvCheck(options = {}, deps = {}) {
     ip: shouldMaskIp ? maskIp(ipv6.ip) : ipv6.ip,
   };
 
+  const safeIp = (ip) => shouldMaskIp ? maskIp(ip) : ip;
+  const { settingsNoProxy, ...publicCode } = code;
   const sanitizedDns = {
     ...dns,
+    systemDns: {
+      ...dns.systemDns,
+      servers: dns.systemDns.servers.map(safeIp),
+      classified: dns.systemDns.classified.map(item => ({ ...item, ip: safeIp(item.ip) })),
+    },
     endpoints: (dns.endpoints || []).map((ep) => ({
       ...ep,
       resolvedIps: (ep.resolvedIps || []).map((r) => ({
         ...r,
-        address: shouldMaskIp && r.classification === 'public' ? maskIp(r.address) : r.address,
+        address: safeIp(r.address),
       })),
     })),
     dnsEgress: dns.dnsEgress
@@ -195,6 +202,9 @@ export async function runEnvCheck(options = {}, deps = {}) {
   };
 
   const maskedFindings = findings.map((f) => {
+    if (f.meta?.domesticServers) {
+      return { ...f, meta: { ...f.meta, domesticServers: f.meta.domesticServers.map(safeIp) } };
+    }
     if (f.id === 'dns_leak_unsupported' && f.meta?.resolverIp) {
       return {
         ...f,
@@ -227,7 +237,10 @@ export async function runEnvCheck(options = {}, deps = {}) {
         config: sanitizeProxyConfig(proxyConfig),
       },
       dns: sanitizedDns,
-      env: envConsistency,
+      env: {
+        ...envConsistency,
+        claudeCode: { ...publicCode, settingsNoProxyConfigured: Boolean(settingsNoProxy) },
+      },
     },
     findings: maskedFindings,
   };

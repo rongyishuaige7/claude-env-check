@@ -31,7 +31,10 @@ export function renderCleanupReport(audit, options = {}) {
   pushLine(s.dim(truncateToWidth(t.subtitle, INNER_WIDTH)));
   lines.push(midBorder);
 
-  if (audit.clean) {
+  const incomplete = lang === 'en' ? 'Incomplete checks' : '检查不完整';
+  if (audit.coverage?.complete === false) {
+    pushLine(s.yellow(incomplete + ' · ' + audit.coverage.missing.join(', ')));
+  } else if (audit.clean) {
     pushLine(`${s.green('●')} ${s.bold(s.green(t.statusClean))}`);
   } else {
     pushLine(`${s.yellow('▲')} ${s.bold(s.yellow(t.statusResidue(audit.residueCount)))}`);
@@ -39,7 +42,9 @@ export function renderCleanupReport(audit, options = {}) {
 
   lines.push(midBorder);
   pushLine(s.bold(t.sections.processes));
-  if (audit.processes.length === 0) {
+  if (audit.coverage?.missing.includes('processes')) {
+    pushLine(s.yellow(incomplete));
+  } else if (audit.processes.length === 0) {
     pushLine(`${s.green('●')} ${t.noProcess}`);
   } else {
     const procMsg = `${t.foundProcess(audit.processes.length)}: ${audit.processes.join(', ')}`;
@@ -53,7 +58,7 @@ export function renderCleanupReport(audit, options = {}) {
   lines.push(midBorder);
   pushLine(s.bold(t.sections.paths));
   for (const item of audit.paths) {
-    const tag = item.exists ? s.yellow(`[${t.existsTag}]`) : s.green(`[${t.cleanTag}]`);
+    const tag = item.exists === null ? s.yellow('[?]') : item.exists ? s.yellow(`[${t.existsTag}]`) : s.green(`[${t.cleanTag}]`);
     const row = `${tag} ${item.path}`;
     pushLine(truncateToWidth(row, INNER_WIDTH));
   }

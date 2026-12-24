@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # claude-env-check v0.3.2 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
-# Privacy guarantee: 100% read-only; never reads ~/.claude.json, credentials, cookies, tokens, or API keys.
+# Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
@@ -226,12 +226,13 @@ trim_str() {
 }
 
 redact_proxy_url() {
-  local raw="$1"
-  if [ -z "$raw" ]; then
-    printf ''
-    return
-  fi
-  printf '%s' "$raw" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)?[^/[:space:]]+@#\1***@#'
+  local raw="$1" scheme="" host="" auth=""
+  [ -n "$raw" ] || return 0
+  case "$raw" in *://*) scheme="${raw%%://*}://"; raw="${raw#*://}" ;; esac
+  host="${raw%%[/?#]*}"
+  case "$host" in *@*) auth='***@'; host="${host##*@}" ;; esac
+  case "$host" in ""|*[[:space:]]*) printf '[invalid-url]'; return ;; esac
+  printf '%s%s%s' "$scheme" "$auth" "$host"
 }
 
 # Rewrite socks5:// and socks:// to socks5h:// so curl always resolves DNS remotely through the proxy
@@ -243,7 +244,13 @@ probe_curl() {
   [ "$OFFLINE_MODE" -eq 0 ] || return 7
   local arg prev="" proxied=0
   for arg in "$@"; do
-    if [ "$prev" = "-x" ] && [ -n "$arg" ]; then proxied=1; fi
+    if [ "$prev" = "-x" ]; then
+      case "$(to_lower "$arg")" in
+        http://*|https://*|socks5h://*) proxied=1 ;;
+        *://*|"") return 7 ;;
+        *) proxied=1 ;;
+      esac
+    fi
     prev="$arg"
   done
   if [ "$proxied" -eq 1 ]; then
@@ -305,12 +312,7 @@ is_valid_ip() {
 }
 
 redact_base_url() {
-  local raw="$1"
-  if [ -z "$raw" ]; then
-    printf ''
-    return
-  fi
-  printf '%s' "$raw" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*://)?([^/@[:space:]]+@)?([^/?#]+).*#\1\3#'
+  redact_proxy_url "$1" | sed 's/\*\*\*@//'
 }
 
 mask_ip_addr() {
@@ -579,9 +581,9 @@ check_no_proxy_risk() {
       continue
     fi
     local clean
-    clean="$(printf '%s' "$tok" | sed -E 's/^\.//; s/:[0-9]+$//')"
+    clean="$(printf '%s' "$tok" | sed -E 's/^(\*\.)?\.?//; s/:443$//')"
     case "$clean" in
-      claude.ai|*.claude.ai|api.anthropic.com|anthropic.com|*.anthropic.com)
+      claude.ai|api.anthropic.com|anthropic.com)
         NO_PROXY_BYPASSED=1
         NO_PROXY_MATCHED="${NO_PROXY_MATCHED:+$NO_PROXY_MATCHED, }$tok"
         ;;
@@ -609,7 +611,7 @@ check_loopback_bypass() {
     case "$tok" in
       '*') has_lh=1; has_127=1 ;;
       localhost|.localhost|'*.localhost'|'<local>') has_lh=1 ;;
-      127.0.0.1|127.0.0.0/8|127.0.0.1/32|127/8|127.0.0.*) has_127=1 ;;
+      127.0.0.1|127.0.0.0/8|127.0.0.1/32|127/8|'127.*'|'127.0.0.*') has_127=1 ;;
     esac
   done
   IFS="$old_ifs"
@@ -1169,9 +1171,9 @@ END {
 }
 
 run_cleanup_check() {
-  local procs_list="" proc_count=0
+  local procs_list="" proc_count=0 incomplete=0 proc_failed=0
   if command -v ps >/dev/null 2>&1; then
-    procs_list="$(ps -eo pid=,comm= 2>/dev/null | LC_ALL=C awk -v self="$$" '
+    procs_list="$(set -o pipefail; ps -eo pid=,comm= 2>/dev/null | LC_ALL=C awk -v self="$$" '
       {
         pid = $1 + 0
         if (pid == self) next
@@ -1189,8 +1191,11 @@ run_cleanup_check() {
         }
       }
       END { printf "%s", out }
-    ' || true)"
+    ')" || proc_failed=1
+  else
+    proc_failed=1
   fi
+  incomplete=$proc_failed
   if [ -n "$procs_list" ]; then
     proc_count="$(printf '%s' "$procs_list" | awk -F', ' '{print NF}')"
   fi
@@ -1231,7 +1236,13 @@ ${HOME}/.cache/Claude"
     case "$p" in
       "${HOME}"*) disp_p="~${p#"${HOME}"}" ;;
     esac
-    if [ -e "$p" ]; then
+    local parent="${p%/*}"
+    while [ ! -d "$parent" ] && [ "$parent" != "$HOME" ] && [ -n "$parent" ]; do parent="${parent%/*}"; done
+    if [ ! -x "$parent" ]; then
+      incomplete=1
+      path_rows="${path_rows}2${US_SEP}${disp_p}
+"
+    elif [ -e "$p" ]; then
       existing_path_count=$((existing_path_count + 1))
       path_rows="${path_rows}1${US_SEP}${disp_p}
 "
@@ -1274,7 +1285,8 @@ EOF_CAND_PATHS
 
   local residue_count=$((proc_count + existing_path_count + env_count))
   local is_clean=0
-  [ "$residue_count" -eq 0 ] && is_clean=1
+  if [ -d "$HOME/.claude" ] && [ ! -x "$HOME/.claude" ]; then incomplete=1; fi
+  [ "$residue_count" -eq 0 ] && [ "$incomplete" -eq 0 ] && is_clean=1
 
   if [ "$JSON_MODE" -eq 1 ]; then
     local ts
@@ -1285,6 +1297,7 @@ EOF_CAND_PATHS
     printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
     printf '  "runtime": "bash",\n'
 
+    printf '  "coverage": {"complete": %s},\n' "$([ "$incomplete" -eq 0 ] && echo true || echo false)"
     printf '  "clean": %s,\n' "$([ "$is_clean" -eq 1 ] && echo true || echo false)"
     printf '  "residueCount": %d,\n' "$residue_count"
     printf '  "processes": '
@@ -1298,7 +1311,7 @@ EOF_CAND_PATHS
       local ex="${row%%${US_SEP}*}"
       local dp="${row#*${US_SEP}}"
       [ "$first_p" -eq 1 ] && first_p=0 || printf ',\n'
-      printf '    { "path": "%s", "exists": %s }' "$(json_escape "$dp")" "$([ "$ex" -eq 1 ] && echo true || echo false)"
+      printf '    { "path": "%s", "exists": %s }' "$(json_escape "$dp")" "$(if [ "$ex" -eq 2 ]; then echo null; elif [ "$ex" -eq 1 ]; then echo true; else echo false; fi)"
     done <<EOF_JSON_PATHS
 $path_rows
 EOF_JSON_PATHS
@@ -1361,6 +1374,9 @@ EOF_JSON_ENVS
     c_footer="100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json"
   fi
 
+  if [ "$incomplete" -eq 1 ]; then
+    [ "$LANG_MODE" = en ] && c_stat="Incomplete checks" || c_stat="检查不完整"
+  fi
   {
     printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$c_title" "$US_SEP" "$VERSION"
     printf 'DIM%s%s\n' "$US_SEP" "$c_sub"
@@ -1372,7 +1388,9 @@ EOF_JSON_ENVS
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_proc"
-    if [ "$proc_count" -eq 0 ]; then
+    if [ "$proc_failed" -eq 1 ]; then
+      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_stat"
+    elif [ "$proc_count" -eq 0 ]; then
       printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_proc"
     else
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_proc"
@@ -1384,7 +1402,9 @@ EOF_JSON_ENVS
       [ -z "$row" ] && continue
       local ex="${row%%${US_SEP}*}"
       local dp="${row#*${US_SEP}}"
-      if [ "$ex" -eq 1 ]; then
+      if [ "$ex" -eq 2 ]; then
+        printf 'TAG_ROW%swarn%s?%s%s\n' "$US_SEP" "$US_SEP" "$US_SEP" "$dp"
+      elif [ "$ex" -eq 1 ]; then
         printf 'TAG_ROW%swarn%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$dp"
       else
         printf 'TAG_ROW%spass%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$dp"
@@ -2657,7 +2677,8 @@ classify_base_url() {
     return
   fi
   local host
-  host="$(printf '%s' "$u" | sed -E 's#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^\[([^]]+)\].*#\1#; s#[:/?#].*$##' | tr '[:upper:]' '[:lower:]')"
+  host="$(to_lower "${u#*://}")"
+  case "$host" in \[*\]*) host="${host#\[}"; host="${host%%\]*}" ;; *) host="${host%%:*}" ;; esac
   case "$host" in
     api.anthropic.com) printf 'official' ;;
     127.0.0.1|localhost|::1|0.0.0.0) printf 'local_gateway' ;;
@@ -2674,6 +2695,7 @@ SETTINGS_NO_PROXY_SOURCE=""
 SETTINGS_PATH="${HOME}/.claude/settings.json"
 SETTINGS_LOCAL_PATH="${HOME}/.claude/settings.local.json"
 SETTINGS_LOCAL_FOUND=0
+SETTINGS_PARSE_ERROR=0
 BASE_URL_SOURCE=""
 TLS_VERIF_DISABLED=0
 HAS_API_KEY_SET=0
@@ -2698,13 +2720,55 @@ json_has_nonempty_path() {
   json_get_path "$json_text" "$target_path" | grep -q '[^[:space:]]'
 }
 
+# Validate the full document before extracting fields. POSIX awk, no jq dependency.
+valid_settings_json() {
+  LC_ALL=C awk '
+    function ws() { while (substr(doc,p,1) ~ /[[:space:]]/) p++ }
+    function take(c) { ws(); if (substr(doc,p,1)!=c) return 0; p++; return 1 }
+    function str(   c) {
+      if (!take("\"")) return 0
+      while (p<=length(doc)) {
+        c=substr(doc,p++,1)
+        if (c=="\"") return 1
+        if (c ~ /[[:cntrl:]]/) return 0
+        if (c=="\\") {
+          c=substr(doc,p++,1)
+          if (c=="u") {
+            if (substr(doc,p,4) !~ /^[a-fA-F0-9][a-fA-F0-9][a-fA-F0-9][a-fA-F0-9]$/) return 0
+            p+=4
+          } else if (c !~ /^["\\\/bfnrt]$/) return 0
+        }
+      }
+      return 0
+    }
+    function value(depth,   c,closeChar) {
+      if (depth>100) return 0
+      ws(); c=substr(doc,p,1)
+      if (c=="\"") return str()
+      if (c=="{" || c=="[") {
+        closeChar=(c=="{" ? "}" : "]"); p++
+        if (take(closeChar)) return 1
+        do {
+          if (c=="{" && (!str() || !take(":"))) return 0
+          if (!value(depth+1)) return 0
+        } while (take(","))
+        return take(closeChar)
+      }
+      if (!match(substr(doc,p), /^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?)/)) return 0
+      p+=RLENGTH; return 1
+    }
+    { doc=doc $0 "\n" }
+    END { p=1; if (!value(0)) exit 1; ws(); exit (p<=length(doc)) }
+  '
+}
+
 read_safe_claude_settings() {
   local sfile="$1"
   local slabel="$2"
   [ -f "$sfile" ] || return 0
   local sraw=""
   sraw="$(cat "$sfile" 2>/dev/null || true)"
-  [ -z "$sraw" ] && return 0
+  if ! printf '%s' "$sraw" | valid_settings_json; then SETTINGS_PARSE_ERROR=1; return 0; fi
 
   # shellcheck disable=SC2088
   if [ "$slabel" = "~/.claude/settings.local.json" ] || [ "$slabel" = ".claude/settings.local.json" ]; then
@@ -2720,10 +2784,10 @@ read_safe_claude_settings() {
 
   r_proxy="$(json_get_path "$sraw" "env.HTTPS_PROXY")"
   [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.https_proxy")"
-  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.HTTP_PROXY")"
-  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.http_proxy")"
   [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.ALL_PROXY")"
   [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.all_proxy")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.HTTP_PROXY")"
+  [ -z "$r_proxy" ] && r_proxy="$(json_get_path "$sraw" "env.http_proxy")"
   if [ -n "$r_proxy" ]; then
     SETTINGS_PROXY="$(redact_proxy_url "$r_proxy")"
     SETTINGS_PROXY_SOURCE="$slabel"
@@ -2737,9 +2801,9 @@ read_safe_claude_settings() {
   fi
 
   r_tls="$(json_get_path "$sraw" "env.NODE_TLS_REJECT_UNAUTHORIZED")"
-  [ "$r_tls" = "0" ] && TLS_VERIF_DISABLED=1
+  case "$r_tls" in 0) TLS_VERIF_DISABLED=1 ;; ?*) TLS_VERIF_DISABLED=0 ;; esac
 
-  # Key-presence check ONLY: secret values never enter any shell variable
+  # Keep only nonempty flags for authentication fields.
   if json_has_nonempty_path "$sraw" "env.ANTHROPIC_API_KEY"; then
     HAS_API_KEY_SET=1
   fi
@@ -2750,7 +2814,9 @@ read_safe_claude_settings() {
   for ck in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY; do
     r_ck="$(json_get_path "$sraw" "env.${ck}")"
     r_ck_lc="$(to_lower "$(trim_str "$r_ck")")"
-    if [ -n "$r_ck_lc" ] && [ "$r_ck_lc" != "0" ] && [ "$r_ck_lc" != "false" ]; then
+    if [ "$r_ck_lc" = false ] || [ "$r_ck_lc" = 0 ]; then
+      CLOUD_OVERRIDE_KEYS="$(printf '%s' "$CLOUD_OVERRIDE_KEYS" | awk -v drop="$ck" -F', ' '{for(i=1;i<=NF;i++) if($i!=drop) {printf "%s%s", sep, $i; sep=", "}}')"
+    elif [ -n "$r_ck_lc" ] && [ "$r_ck_lc" != "0" ] && [ "$r_ck_lc" != "false" ]; then
       case ", $CLOUD_OVERRIDE_KEYS, " in
         *", $ck, "*) ;;
         *) CLOUD_OVERRIDE_KEYS="${CLOUD_OVERRIDE_KEYS:+$CLOUD_OVERRIDE_KEYS, }${ck}" ;;
@@ -2813,7 +2879,7 @@ probe_local_tcp_port() {
       host="$authority"
       ;;
   esac
-  [ "$host" = "0.0.0.0" ] && host="127.0.0.1"
+  case "$host" in localhost|0.0.0.0) host=127.0.0.1 ;; 127.0.0.1|::1) ;; *) return 1 ;; esac
   if [ -z "$port" ]; then
     case "$raw_url" in
       https://*) port="443" ;;
@@ -3266,12 +3332,12 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
     if [ "$LANG_MODE" = "en" ]; then
       add_finding "dns_leak_unsupported" "fail" 20 \
         "DNS queries leak to an unsupported region" \
-        "DNS resolver exited in ${DNS_RESOLVER_CC:-unsupported region} (${DNS_RESOLVER_IP_OUT:-unknown}) without Fake-IP protection." \
+        "DNS resolver exited in ${DNS_RESOLVER_CC:-unsupported region} (${DNS_RESOLVER_IP_OUT:-unknown})." \
         "Enable TUN + Fake-IP DNS or DoH via proxy instead of domestic ISP DNS."
     else
       add_finding "dns_leak_unsupported" "fail" 20 \
         "DNS 解析出口泄露至不受支持地区" \
-        "上游 DNS 出口落在 ${DNS_RESOLVER_CC:-不受支持地区}（${DNS_RESOLVER_IP_OUT:-未知}），未使用 Fake-IP 接管且非代理本地解析。" \
+        "上游 DNS 出口落在 ${DNS_RESOLVER_CC:-不受支持地区}（${DNS_RESOLVER_IP_OUT:-未知}）。" \
         "建议开启 TUN + Fake-IP（或代理远程 DoH 解析），避免使用 114/223.5 等国内 DNS 直连。"
     fi
   elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
@@ -3301,12 +3367,12 @@ elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ]; then
   if [ "$LANG_MODE" = "en" ]; then
     add_finding "dns_domestic_resolver" "warn" 10 \
       "OS DNS is configured with domestic Chinese servers" \
-      "Detected domestic OS DNS (${OS_DNS_SERVERS:-system}). Without Fake-IP/TUN protection, DNS queries may leak domestically." \
+      "Detected domestic OS DNS. Without Fake-IP/TUN protection, DNS queries may leak domestically." \
       "Use TUN Fake-IP or 1.1.1.1 / 8.8.8.8 DoH over proxy to prevent DNS-exit splits."
   else
     add_finding "dns_domestic_resolver" "warn" 10 \
       "系统 DNS 配置了国内公共解析服务器" \
-      "检测到本机系统 DNS 含国内解析器（${OS_DNS_SERVERS:-系统默认}），未开 Fake-IP 时存在 DNS 归属暴露风险。" \
+      "检测到本机系统 DNS 含国内解析器，未开 Fake-IP 时存在 DNS 归属暴露风险。" \
       "建议开启 TUN Fake-IP 或将代理 DNS 切至海外 DoH（如 1.1.1.1 / 8.8.8.8）。"
   fi
 fi
@@ -3326,6 +3392,10 @@ if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ]; then
   fi
 fi
 
+if [ "$SETTINGS_PARSE_ERROR" -eq 1 ]; then
+  [ "$LANG_MODE" = en ] && msg="Could not parse Claude settings" || msg="Claude配置文件无法读取或解析"
+  add_finding "claude_settings_parse_error" "warn" 5 "$msg" "" ""
+fi
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ]; then
   s_proxy_src="${SETTINGS_PROXY_SOURCE:-~/.claude/settings.json}"
   if [ "$LANG_MODE" = "en" ]; then
@@ -3456,6 +3526,7 @@ else
   SKIPPED="direct, ipv6, local_dns"
   [ "$PROBE_ENABLED" -ne 1 ] && SKIPPED="$SKIPPED, web, api"
 fi
+[ "$SETTINGS_PARSE_ERROR" -eq 1 ] && missing_check settings
 if [[ "$BASE_URL_KIND" = *_gateway ]] || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then missing_check upstream; fi
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || { [ -n "$SETTINGS_PROXY" ] && [ "$ENV_PROXY_ENABLED" -eq 0 ]; }; then missing_check settings_proxy; fi
 ACTIVE_IP_OUT="$(mask_ip_addr "$ACTIVE_IP")"

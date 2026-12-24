@@ -199,6 +199,7 @@ export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {},
     if (timerId) clearTimeout(timerId);
   }
 
+  if (!net.isIP(resolverIp || '')) resolverIp = null;
   if (!resolverIp || classifyResolvedIp(resolverIp) !== 'public') {
     return {
       probed: Boolean(resolverIp),
@@ -325,7 +326,8 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
       reachable = true;
     }
   } catch (err) {
-    httpError = err.message;
+    httpError = /cert|tls|self.signed|unable to verify/i.test(err.message)
+      ? 'tls_error' : /timeout|timedout/i.test(err.message) ? 'timeout' : 'request_failed';
   }
 
   // When an explicit HTTP/SOCKS5 proxy resolves DNS remotely and HTTPS succeeds through it,
@@ -340,9 +342,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
     issue = 'dns_hijack';
   } else if (!reachable) {
     status = 'fail';
-    issue = httpError && /cert|tls|self.signed|unable to verify/i.test(httpError)
-      ? 'tls_error'
-      : 'unreachable';
+    issue = httpError === 'tls_error' ? 'tls_error' : 'unreachable';
   } else if (timingMs !== null && timingMs > 2000) {
     status = 'warn';
     issue = 'high_latency';
