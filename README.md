@@ -4,7 +4,7 @@
 
 [![npm version](https://img.shields.io/npm/v/claude-env-check)](https://www.npmjs.com/package/claude-env-check)
 [![CI](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml/badge.svg)](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![License: SCNC-1.0](https://img.shields.io/badge/License-SCNC--1.0-red.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#核心特性)
 
 轻量、零依赖、全程只读的 **Claude 网页版 / 桌面端 / Claude Code** 本地网络与环境防封体检 CLI。一键生成高可读性的终端体检报告卡（0–100 健康分、红/黄/绿分项状态、雷区原因与可执行修复命令）。
@@ -169,6 +169,6 @@ bash check.sh        # 或 node bin/claude-env-check.mjs
 
 ## License
 
-MIT License. 详见 [LICENSE](./LICENSE)。
+本项目采用 **Strong Copyleft + No Claude License, Version 1.0 (`SCNC-1.0` / `LicenseRef-SCNC-1.0`)** 许可（强著佐权源码可用协议，非 OSI 开源协议）。详见 [LICENSE](./LICENSE)。
 
 免折腾本地隔离工作台参考：[YIClaude (https://yiclaude.cc)](https://yiclaude.cc)

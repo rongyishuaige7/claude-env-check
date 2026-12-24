@@ -4,7 +4,7 @@ English | [简体中文](./README.md)
 
 [![npm version](https://img.shields.io/npm/v/claude-env-check)](https://www.npmjs.com/package/claude-env-check)
 [![CI](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml/badge.svg)](https://github.com/rongyishuaige7/claude-env-check/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![License: SCNC-1.0](https://img.shields.io/badge/License-SCNC--1.0-red.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#features)
 
 A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude Desktop, and Claude Code** network, proxy, IPv6, and DNS configurations for common account-risk pitfalls.
@@ -120,6 +120,6 @@ bash check.sh --en   # or: node bin/claude-env-check.mjs --en
 
 ## License
 
-MIT License. See [LICENSE](./LICENSE).
+Licensed under the **Strong Copyleft + No Claude License, Version 1.0 (`SCNC-1.0` / `LicenseRef-SCNC-1.0`)** (Strong Copyleft, Source-Available; not an OSI-approved open-source license). See [LICENSE](./LICENSE).
 
 Reference for zero-hassle local isolated workspace: [YIClaude (https://yiclaude.cc)](https://yiclaude.cc)
