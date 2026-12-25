@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile as execFileCb } from 'node:child_process';
@@ -709,12 +710,15 @@ test('check.sh UX polish: TUN probes by default without domestic DNS false penal
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-ux-'));
   const fakeBin = path.join(tmpDir, 'bin');
   const curlLog = path.join(tmpDir, 'curl.log');
+  const gwServer = net.createServer();
+  await new Promise((resolve) => gwServer.listen(0, '127.0.0.1', resolve));
+  const gwPort = gwServer.address().port;
   try {
     await fs.mkdir(fakeBin, { recursive: true });
     await fs.mkdir(path.join(tmpDir, '.claude'), { recursive: true });
     await fs.writeFile(
       path.join(tmpDir, '.claude', 'settings.json'),
-      JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:15721' } }),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${gwPort}` } }),
       'utf8'
     );
     await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
@@ -812,6 +816,7 @@ esac
       assert.equal(displayWidth(line), 74, `No-net line ${idx + 1} width mismatch: ${line}`);
     }
   } finally {
+    await new Promise((resolve) => gwServer.close(resolve));
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
