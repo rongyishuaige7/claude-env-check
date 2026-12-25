@@ -703,3 +703,72 @@ test('Bash settings parsing, loopback, proxy redaction and incomplete process au
     await fs.rm(home, { recursive: true, force: true });
   }
 });
+
+test('check.sh UX polish: proxy mode skips false domestic DNS penalty, renders compact TUN hint & 74-col box, preserves IPv4 wraps', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-ux-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--dns" ]; then
+  printf 'resolver #1\\n  nameserver[0] : 223.5.5.5\\n'
+else
+  printf '<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n'
+fi
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'netstat'),
+      '#!/bin/sh\nprintf "default 198.18.0.1 UGSc utun1024\\n"\n',
+      { mode: 0o755 }
+    );
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+
+    const cleanEnv = {
+      PATH: `${fakeBin}:/usr/bin:/bin`,
+      HOME: tmpDir,
+      TZ: 'UTC',
+      HTTPS_PROXY: '',
+      https_proxy: '',
+      HTTP_PROXY: '',
+      http_proxy: '',
+      ALL_PROXY: '',
+      all_proxy: '',
+      NO_PROXY: '',
+      no_proxy: '',
+    };
+
+    // 1) Default proxy mode on TUN-only + domestic OS DNS: no false -10 domestic_resolver penalty
+    const { stdout: jsonOut, stderr: jsonErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+      cwd: tmpDir,
+      env: cleanEnv,
+    });
+    assert.equal(jsonErr, '');
+    const parsed = JSON.parse(jsonOut);
+    assert.equal(parsed.mode, 'proxy');
+    assert.equal(parsed.checks.dns.leakStatus, 'unverified');
+    assert.equal(parsed.checks.dns.status, 'info');
+    assert.equal(parsed.score, 100);
+    assert.ok(!parsed.findings.some((f) => f.id === 'dns_domestic_resolver'));
+
+    // 2) Terminal card: 74-col alignment, TUN hint, compact Proxy State, ○ 提示 on unverified proxy, no raw keys
+    const { stdout: cardOut, stderr: cardErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
+      cwd: tmpDir,
+      env: cleanEnv,
+    });
+    assert.equal(cardErr, '');
+    assert.ok(cardOut.includes('OS=关 | ENV=关 | TUN=开'), `Expected compact TUN proxy line:\n${cardOut}`);
+    assert.ok(cardOut.includes('▸ 检测到 TUN 透明代理'), `Expected TUN --full hint:\n${cardOut}`);
+    assert.ok(cardOut.includes('○ 提示  代理分流一致性'), `Expected INFO badge on unverified proxy:\n${cardOut}`);
+    assert.ok(!cardOut.includes('web_trace') && !cardOut.includes('api_trace'));
+    for (const [idx, line] of cardOut.trimEnd().split('\n').entries()) {
+      assert.equal(displayWidth(line), 74, `Line ${idx + 1} width mismatch: ${line}`);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

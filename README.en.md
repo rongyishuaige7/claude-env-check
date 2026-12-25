@@ -31,11 +31,23 @@ Downloading scripts, cloning the repository and using npx can make their own net
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --offline --en
 ```
 
-**Windows** supports the [PowerShell script](./check.ps1) on Windows PowerShell 5.1 and PowerShell 7. Keep `curl.exe` available for online checks. The script also reads extra arguments from `CLAUDE_ENV_CHECK_ARGS`.
+**Windows** supports the [PowerShell script](./check.ps1) on Windows PowerShell 5.1 and PowerShell 7. Keep `curl.exe` available for online checks. Extra arguments passed via `CLAUDE_ENV_CHECK_ARGS` are automatically cleared after the script reads them so they do not linger across runs (set `CLAUDE_ENV_CHECK_KEEP_ARGS=1` to keep them).
 
 ```powershell
 $script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1
 & ([scriptblock]::Create($script)) --offline --en
+```
+
+If you run a **TUN-only transparent proxy** (Clash / Mihomo / Surge with OS proxy and shell env vars both OFF), the default `proxy` mode intentionally skips direct probes to avoid leaks. Once TUN is active, add `--full` to audit your real exit, IPv6, and Fake-IP DNS:
+
+```bash
+# macOS / Linux
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --full --en
+```
+
+```powershell
+# Windows PowerShell
+$env:CLAUDE_ENV_CHECK_ARGS="--full --en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
 **Node.js 20 or newer** runs the source without installing npm dependencies.
@@ -50,6 +62,7 @@ Run the checker from the project directory whose `.claude` settings you want to 
 
 ```bash
 bash check.sh --en
+bash check.sh --full --en
 bash check.sh --json --strict
 bash check.sh --en --watch --interval 5 --count 6
 bash check.sh --en --cleanup-check

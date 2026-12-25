@@ -31,11 +31,23 @@
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --offline
 ```
 
-**Windows**可使用[PowerShell脚本](./check.ps1)，支持Windows PowerShell 5.1和PowerShell 7。在线检查建议保留系统的`curl.exe`。脚本还会读取`CLAUDE_ENV_CHECK_ARGS`中的附加参数。
+**Windows**可使用[PowerShell脚本](./check.ps1)，支持Windows PowerShell 5.1和PowerShell 7。在线检查建议保留系统的`curl.exe`。通过`CLAUDE_ENV_CHECK_ARGS`传参时，脚本读取后会自动清空该环境变量避免污染后续运行（如需保留可设`CLAUDE_ENV_CHECK_KEEP_ARGS=1`）。
 
 ```powershell
 $script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1
 & ([scriptblock]::Create($script)) --offline
+```
+
+如果你使用Clash / Surge / Mihomo的**仅TUN透明代理模式**（系统代理和终端环境变量均为关闭），默认`proxy`模式会跳过直连以免泄露；确认TUN已接管全局路由后，可加`--full`做完整防封体检：
+
+```bash
+# macOS / Linux
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --full
+```
+
+```powershell
+# Windows PowerShell
+$env:CLAUDE_ENV_CHECK_ARGS="--full"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
 **Node.js 20及以上版本**可直接运行源码，无需安装npm依赖。
@@ -50,6 +62,7 @@ node bin/claude-env-check.mjs --offline
 
 ```bash
 bash check.sh
+bash check.sh --full
 bash check.sh --json --strict
 bash check.sh --watch --interval 5 --count 6
 bash check.sh --cleanup-check

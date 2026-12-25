@@ -81,7 +81,9 @@ jobs:
           $jsonStr1 = (Invoke-Expression $isoCode) -join "`n"
           $p1 = $jsonStr1 | ConvertFrom-Json
           if ($p1.runtime -ne 'powershell' -or -not $p1.offline -or -not $p1.checks.egress.webApiSplit) { throw "ISO iex check failed" }
+          if (-not [string]::IsNullOrEmpty($env:CLAUDE_ENV_CHECK_ARGS)) { throw "CLAUDE_ENV_CHECK_ARGS was not auto-cleared" }
 
+          $env:CLAUDE_ENV_CHECK_ARGS = '--offline --json'
           $jsonStr2 = (Invoke-Expression $utf8Code) -join "`n"
           $p2 = $jsonStr2 | ConvertFrom-Json
           if ($p2.runtime -ne 'powershell' -or -not $p2.offline) { throw "UTF8 iex check failed" }

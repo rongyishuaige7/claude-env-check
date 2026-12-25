@@ -175,3 +175,42 @@ resolver #1
   assert.equal(proxied.hasHijack, false);
   assert.equal(proxied.endpoints[0].localDnsPoisoned, true);
 });
+
+test('default proxy mode does not falsely penalize domestic OS DNS when Fake-IP lookup is skipped', async () => {
+  const deps = {
+    platform: 'darwin',
+    execFile: async () => ({ stdout: 'nameserver[0] : 223.5.5.5\n' }),
+    dnsLookup: async () => {
+      throw new Error('local dnsLookup must not run in proxy mode');
+    },
+    dnsResolveTxt: async () => {
+      throw new Error('local dnsResolveTxt must not run in proxy mode');
+    },
+    httpClient: async () => ({ statusCode: 403, timingMs: 180, tlsAuthorized: true, body: '' }),
+  };
+
+  // Explicit proxy in default proxy mode: no false domestic_resolver penalty
+  const withProxy = await runDnsConnectivityCheck(
+    { full: false, offline: false, proxyUrl: 'http://127.0.0.1:7890', timeoutMs: 1000 },
+    deps
+  );
+  assert.equal(withProxy.leakStatus, 'unverified');
+  assert.equal(withProxy.status, 'pass');
+  assert.equal(withProxy.systemDns.hasDomesticCn, true);
+
+  // TUN-only (no explicit proxy) in default proxy mode: stays info/unverified, not warn/domestic_resolver
+  const noProxy = await runDnsConnectivityCheck(
+    { full: false, offline: false, proxyUrl: null, timeoutMs: 1000 },
+    deps
+  );
+  assert.equal(noProxy.leakStatus, 'unverified');
+  assert.equal(noProxy.status, 'info');
+
+  // Offline mode still warns about domestic OS DNS
+  const offlineRes = await runDnsConnectivityCheck(
+    { full: false, offline: true, proxyUrl: null, timeoutMs: 1000 },
+    deps
+  );
+  assert.equal(offlineRes.leakStatus, 'domestic_resolver');
+  assert.equal(offlineRes.status, 'warn');
+});

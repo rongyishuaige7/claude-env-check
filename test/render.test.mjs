@@ -218,3 +218,79 @@ test('renders platform-aware Windows fix commands and keeps 74-col box alignment
     assert.equal(displayWidth(line), 74);
   }
 });
+
+test('wrapText preserves IPv4 literals and short ASCII words intact across wraps', () => {
+  const ipLines = wrapText('检测到本机系统 DNS 含国内解析器（114.114.114.114、8.8.8.8）并建议切 DoH。', 36);
+  assert.ok(ipLines.some((l) => l.includes('8.8.8.8')), `8.8.8.8 was split across lines: ${JSON.stringify(ipLines)}`);
+  for (const l of ipLines) assert.ok(displayWidth(l) <= 36);
+
+  const wordLines = wrapText('配置代理即可稳定访问 Claude Code 和网页版服务', 24);
+  assert.ok(wordLines.some((l) => l.includes('Claude')), `Claude was split: ${JSON.stringify(wordLines)}`);
+});
+
+test('UX polish: progress bar, TUN --full hint, info proxy badge, real sysUrl fix, compact proxy line & severity sort', () => {
+  // 1. TUN-only default proxy mode: info badge on unverified proxy, progress bar visible, TUN hint shown, zero raw keys
+  const tunProxyReport = {
+    ...sampleRiskReport,
+    mode: 'proxy',
+    score: 100,
+    grade: 'low_risk',
+    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: { offline: false, status: 'info', activeSource: 'unverified', active: null, direct: null },
+      ipv6: { reachable: false, status: 'info', code: 'skipped', skipped: true },
+      proxy: {
+        status: 'info',
+        code: 'unverified',
+        tunActive: true,
+        config: { system: { enabled: false, url: null }, env: { enabled: false, primary: null } },
+      },
+      dns: { status: 'info', endpoints: [], hasFakeIp: false, hasHijack: false, maxRttMs: 0, systemDns: { hasDomesticCn: true } },
+    },
+    findings: [],
+  };
+  const zhTun = renderTerminalReport(tunProxyReport, { lang: 'zh', noColor: true });
+  assert.ok(zhTun.includes('████████████████'), 'Progress bar must still render on incomplete low_risk');
+  assert.ok(zhTun.includes('OS=关 | ENV=关 | TUN=开'), 'Compact proxy line must show TUN=开');
+  assert.ok(zhTun.includes('▸ 检测到 TUN 透明代理'), 'TUN-only proxy mode must show actionable --full hint');
+  assert.ok(zhTun.includes('○ 提示  代理分流一致性'), 'Unverified proxy must render ○ 提示 instead of green ● 正常');
+  assert.ok(!zhTun.includes('web_trace') && !zhTun.includes('api_trace'), 'Raw coverage keys must not leak to terminal UI');
+  for (const line of zhTun.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // 2. Severity sort + real sysUrl interpolation + compact http:// stripping
+  const splitReport = {
+    ...sampleRiskReport,
+    mode: 'full',
+    platform: 'darwin',
+    score: 50,
+    grade: 'high_risk',
+    coverage: { complete: true, missing: [], skipped: [] },
+    checks: {
+      ...sampleRiskReport.checks,
+      proxy: {
+        status: 'fail',
+        code: 'system_on_env_empty_split',
+        tunActive: true,
+        config: {
+          system: { enabled: true, url: 'http://127.0.0.1:7890' },
+          env: { enabled: true, primary: 'http://127.0.0.1:7909' },
+        },
+      },
+    },
+    findings: [
+      { id: 'timezone_mismatch_harmless', severity: 'info', category: 'env', deduction: 0, meta: {} },
+      { id: 'egress_datacenter_asn', severity: 'warn', category: 'egress', deduction: 20, meta: { asn: 'AS54600', org: 'PEG TECH' } },
+      { id: 'proxy_split_system_vs_terminal', severity: 'fail', category: 'proxy', deduction: 30, meta: { sysCountry: 'US', directCountry: 'CN', sysUrl: 'http://127.0.0.1:7890' } },
+    ],
+  };
+  const zhSplit = renderTerminalReport(splitReport, { lang: 'zh', noColor: true });
+  assert.ok(zhSplit.includes('OS=127.0.0.1:7890 | ENV=127.0.0.1:7909 | TUN=开'), 'Compact proxy line must strip http:// and preserve TUN=开');
+  assert.ok(zhSplit.includes('export HTTPS_PROXY=http://127.0.0.1:7890'), 'Fix command must interpolate real sysUrl');
+  assert.ok(!zhSplit.includes('<端口>'), 'Fix command must not show placeholder when sysUrl is known');
+  const failIdx = zhSplit.indexOf('✖ 浏览器走了代理，但终端直连');
+  const warnIdx = zhSplit.indexOf('▲ 当前出口为常见机房');
+  const infoIdx = zhSplit.indexOf('○ 本地时区与出口地区不同');
+  assert.ok(failIdx > 0 && warnIdx > failIdx && infoIdx > warnIdx, 'Findings must render in fail -> warn -> info severity order');
+  for (const line of zhSplit.split('\n')) assert.equal(displayWidth(line), 74);
+});
