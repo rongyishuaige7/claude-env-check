@@ -123,13 +123,13 @@ export function wrapText(str, maxWidth) {
     }
     const cw = charWidth(ch);
     if (currentW + cw > maxWidth) {
-      // Preserve short ASCII words & IPv4 literals (e.g. Claude, 8.8.8.8) intact across wrap boundaries
+      // Preserve short ASCII words, CLI flags (--cleanup-check), & IPv4 literals (8.8.8.8) intact across wrap boundaries
       const isAsciiAlnum = (c) => /^[A-Za-z0-9]$/.test(c);
-      const isWordTok = (c) => /^[A-Za-z0-9.]$/.test(c);
+      const isWordTok = (c) => /^[A-Za-z0-9._-]$/.test(c);
       const prevChar = current.length > 0 ? current[current.length - 1] : '';
       const midWordOrIp =
         (isAsciiAlnum(ch) && isWordTok(prevChar)) ||
-        (ch === '.' && /^[0-9]$/.test(prevChar));
+        ((ch === '.' || ch === '-' || ch === '_') && isWordTok(prevChar));
       let wordHandled = false;
       if (midWordOrIp) {
         let idx = current.length - 1;
@@ -162,7 +162,18 @@ export function wrapText(str, maxWidth) {
           moved.push(chars.pop());
         }
         if (chars.length > 1 && moved.length < 4 && chars[chars.length - 1] !== ' ') {
-          moved.push(chars.pop());
+          const pulled = chars.pop();
+          moved.push(pulled);
+          // If the pulled char ends a short ASCII word (e.g. "IP。"), pull the full word intact
+          if (isWordTok(pulled)) {
+            while (
+              chars.length > 1 &&
+              moved.length < Math.floor(maxWidth * 0.45) &&
+              isWordTok(chars[chars.length - 1])
+            ) {
+              moved.push(chars.pop());
+            }
+          }
         }
         const head = chars.join('').replace(/\s+$/, '');
         if (head) {

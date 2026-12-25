@@ -213,6 +213,7 @@ test('v0.5.0 deep residue check detects tracking key names (never values), telem
       assert.ok(card.includes('Claude Code-credentials'));
       assert.ok(card.includes('Cookies'));
       assert.ok(card.includes('security delete-generic-password'));
+      assert.ok(!card.includes('[已清]') && !card.includes('[CLEAN]'), 'Clean items must collapse into 1 summary line instead of noisy [CLEAN] rows');
       assert.ok(!card.includes('NEVER-LEAK'));
       for (const [idx, line] of card.split('\n').entries()) {
         assert.equal(displayWidth(line), 74, `Deep cleanup card (${lang}) line ${idx + 1} width mismatch: ${line}`);

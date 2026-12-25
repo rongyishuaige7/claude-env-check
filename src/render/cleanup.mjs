@@ -41,9 +41,9 @@ export function renderCleanupReport(audit, options = {}) {
     pushLine(`${s.yellow('▲')} ${s.bold(s.yellow(t.statusResidue(totalCount)))}`);
   }
 
-  // 1. Processes
+  // 1. Live Processes & ~/.claude.json Persistent Tracking Keys (merged for compact scan)
   lines.push(midBorder);
-  pushLine(s.bold(t.sections.processes));
+  pushLine(s.bold(t.sections.liveAndKeys));
   if (audit.coverage?.missing.includes('processes')) {
     pushLine(s.yellow(incomplete));
   } else if (audit.processes.length === 0) {
@@ -56,11 +56,7 @@ export function renderCleanupReport(audit, options = {}) {
       pushLine(`${prefix}${wLine}`);
     });
   }
-
-  // 2. ~/.claude.json persistent tracking keys (key names only)
   if (Array.isArray(audit.claudeJsonTrackingKeys)) {
-    lines.push(midBorder);
-    pushLine(s.bold(t.sections.trackingKeys));
     if (audit.claudeJsonTrackingKeys.length === 0) {
       pushLine(`${s.green('●')} ${t.noTrackingKeys}`);
     } else {
@@ -71,33 +67,46 @@ export function renderCleanupReport(audit, options = {}) {
     }
   }
 
-  // 3. Telemetry, Statsig, plaintext credentials & historical sessions
+  // 2. Telemetry, Statsig, plaintext credentials & historical sessions (show hits; collapse clean rows)
   if (Array.isArray(audit.telemetryAndSessions) && audit.telemetryAndSessions.length > 0) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.telemetry));
-    for (const item of audit.telemetryAndSessions) {
-      const tag = item.exists === null ? s.yellow('[?]') : item.exists ? s.yellow(`[${t.existsTag}]`) : s.green(`[${t.cleanTag}]`);
+    const hitItems = audit.telemetryAndSessions.filter((i) => i.exists !== false);
+    const cleanCount = audit.telemetryAndSessions.length - hitItems.length;
+    for (const item of hitItems) {
+      const tag = item.exists === null ? s.yellow('[?]') : s.yellow(`[${t.existsTag}]`);
       const countSuffix =
         item.exists && typeof item.projectCount === 'number'
           ? (lang === 'en' ? ` (${item.projectCount} projects)` : `（${item.projectCount} 个历史项目）`)
           : '';
       pushLine(truncateToWidth(`${tag} ${item.path}${countSuffix}`, INNER_WIDTH));
     }
+    if (cleanCount > 0) {
+      const cleanLine = hitItems.length === 0 ? t.allTelemetryClean(cleanCount) : t.restTelemetryClean(cleanCount);
+      pushLine(`${s.green('●')} ${s.dim(cleanLine)}`);
+    }
   }
 
-  // 4. OS credential store & Desktop Electron storage
+  // 3. OS credential store & Desktop Electron storage (show hits; collapse clean rows)
   const osCreds = Array.isArray(audit.osCredentials) ? audit.osCredentials : [];
   const desktopHits = Array.isArray(audit.desktopStorage) ? audit.desktopStorage.filter((d) => d.exists === true) : [];
   if (osCreds.length > 0 || Array.isArray(audit.desktopStorage)) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.credentials));
     if (osCreds.length > 0) {
-      for (const cred of osCreds) {
-        const tag = cred.exists ? s.yellow(`[${t.existsTag}]`) : s.green(`[${t.cleanTag}]`);
+      const hitCreds = osCreds.filter((c) => c.exists);
+      const cleanCreds = osCreds.length - hitCreds.length;
+      for (const cred of hitCreds) {
+        const tag = s.yellow(`[${t.existsTag}]`);
         const storeLabel = cred.store === 'macos_keychain'
           ? (lang === 'en' ? 'macOS Keychain' : 'macOS 钥匙串')
           : (lang === 'en' ? 'Windows Credential Manager' : 'Windows 凭据管理器');
         pushLine(truncateToWidth(`${tag} ${storeLabel}: ${cred.item}`, INNER_WIDTH));
+      }
+      if (hitCreds.length === 0) {
+        pushLine(`${s.green('●')} ${t.noOsCreds}`);
+      } else if (cleanCreds > 0) {
+        pushLine(`${s.green('●')} ${s.dim(t.restCredsClean(cleanCreds))}`);
       }
     }
     if (desktopHits.length > 0) {
@@ -110,25 +119,26 @@ export function renderCleanupReport(audit, options = {}) {
     }
   }
 
-  // 5. Top-level config & cache paths
+  // 4. Top-level config & cache paths (show hits; collapse clean rows + inline backup recommendation)
   lines.push(midBorder);
   pushLine(s.bold(t.sections.paths));
-  for (const item of audit.paths) {
-    const tag = item.exists === null ? s.yellow('[?]') : item.exists ? s.yellow(`[${t.existsTag}]`) : s.green(`[${t.cleanTag}]`);
-    const row = `${tag} ${item.path}`;
-    pushLine(truncateToWidth(row, INNER_WIDTH));
+  const hitPaths = audit.paths.filter((p) => p.exists !== false);
+  const cleanPathCount = audit.paths.length - hitPaths.length;
+  for (const item of hitPaths) {
+    const tag = item.exists === null ? s.yellow('[?]') : s.yellow(`[${t.existsTag}]`);
+    pushLine(truncateToWidth(`${tag} ${item.path}`, INNER_WIDTH));
   }
-
-  // 6. Backup recommendations
+  if (cleanPathCount > 0) {
+    const pCleanLine = hitPaths.length === 0 ? t.allPathsClean(cleanPathCount) : t.restPathsClean(cleanPathCount);
+    pushLine(`${s.green('●')} ${s.dim(pCleanLine)}`);
+  }
   if (audit.backupRecommended.length > 0) {
-    lines.push(midBorder);
-    pushLine(s.bold(t.sections.backup));
-    for (const p of audit.backupRecommended) {
-      pushLine(`${s.cyan('○')} ${truncateToWidth(p, INNER_WIDTH - 2)}`);
-    }
+    wrapText(t.backupInline(audit.backupRecommended), INNER_WIDTH - 2).forEach((wLine, idx) => {
+      pushLine(`${idx === 0 ? `${s.cyan('○')} ` : '  '}${s.cyan(wLine)}`);
+    });
   }
 
-  // 7. Env var names
+  // 5. Env var names & persistent shell RC / Registry var names (merged section)
   lines.push(midBorder);
   pushLine(s.bold(t.sections.envVars));
   if (audit.envVarNames.length === 0) {
@@ -141,11 +151,7 @@ export function renderCleanupReport(audit, options = {}) {
       pushLine(`${prefix}${wLine}`);
     });
   }
-
-  // 7b. Persistent shell RC / Registry var names (when detected)
   if (Array.isArray(audit.shellProfileVars) && audit.shellProfileVars.length > 0) {
-    lines.push(midBorder);
-    pushLine(s.bold(t.sections.shellProfileVars));
     for (const item of audit.shellProfileVars) {
       const loc = item.line ? `${item.file}:${item.line}` : item.file;
       const lineText = `${loc}  ${item.name}`;

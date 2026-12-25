@@ -29,13 +29,14 @@ export const zh = {
     warn: '注意',
     fail: '高危',
     info: '提示',
+    skip: '跳过',
   },
   asnTypes: {
-    residential: '住宅/消费级宽带',
-    datacenter: '机房/VPS 节点',
-    transit: '中转/骨干网络（疑似伪家宽）',
-    vpn: '商业 VPN 节点',
-    unknown: '未知网络归属',
+    residential: '住宅宽带',
+    datacenter: '机房/VPS',
+    transit: '中转骨干',
+    vpn: '商业 VPN',
+    unknown: '未知归属',
   },
   egressSources: {
     env_proxy: '环境变量代理',
@@ -48,10 +49,14 @@ export const zh = {
     egress: '出口地区与归属',
     ipv6: 'IPv6 裸连泄露',
     proxy: '代理分流一致性',
-    dns: 'DNS 与链路可达',
-    env: '本地环境一致性',
+    dns: '域名与链路可达',
+    env: '本地环境与时钟',
     residue: '账号与设备残留',
     residueClean: '未发现旧账号或设备指纹残留',
+    residueActive: (n) => `${n} 项（在用无需处理，换号需清场）`,
+    ipv6ProxySkipped: '安全模式跳过（加 --full 排查）',
+    clockOk: 'UTC 时钟正常',
+    auxOkTag: '附属域OK',
     residueTags: {
       device_id: '设备ID',
       oauth_account: '历史账号',
@@ -60,7 +65,7 @@ export const zh = {
       credentials: '系统凭据',
       desktop_storage: '桌面端存储',
     },
-    activePath: '当前主出口',
+    activePath: '出口链路',
     directPath: '裸连对比',
     proxyMode: '代理状态',
     tunActive: 'TUN 透明代理接管',
@@ -78,14 +83,16 @@ export const zh = {
     fakeIpTag: 'Fake-IP',
   },
   sections: {
-    checks: '分项体检结果',
+    checks: '分项体检',
     findings: '风险与建议',
+    actionableFindings: '扣分项与修复建议',
+    advisoryFindings: '补充提示（不扣分）',
     mythNote: '客观说明',
   },
   antiMythSummary:
-    '本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。',
+    '时区/语言差异不影响使用，无需改系统时间或“养号”；请用原版浏览器 + 独立 Profile（勿用反指纹浏览器），勿向第三方提交 Cookie 或 Org ID。',
   footer:
-    '只读零采集 · --full 完整 | --watch 监控 | --cleanup-check 残留 | --en',
+    '--full 查IPv6/DNS泄露 · --cleanup-check 换号清场 · --watch 监控 · --en',
   findings: {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',
@@ -106,8 +113,8 @@ export const zh = {
       title: '当前出口为常见机房 / VPS ASN',
       detail: (m) =>
         m.subType === 'relay_vps'
-          ? `归属 ${m.asn || ''} ${m.org || ''}（常见中转机房 ASN）。这类节点更适合做前置中转拉流，不建议直出登录或注册 Claude。`
-          : `归属 ${m.asn || ''} ${m.org || ''}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。`,
+          ? `${m.asn || ''} ${m.org || ''}（常见中转机房）。建议仅作前置中转，切勿直出登录或注册 Claude。`
+          : `${m.asn || ''} ${m.org || ''}。共享机房 IP 易触发频繁验证，建议优先切换住宅宽带或独享线路。`,
       fix: null,
     },
     egress_transit_asn: {
@@ -254,9 +261,11 @@ export const zh = {
     },
     anthropic_aux_domain_issue: {
       title: 'Anthropic 辅助域名分流异常或不可达',
-      detail: (m) =>
-        `主域名可达，但关联域名存在不可达或未命中 Fake-IP：${(m.hosts || []).join(', ')}。可能触发附件加载失败、Console 异常或暗地直连泄露。`,
-      fix: '请确保代理规则覆盖全部 DOMAIN-SUFFIX：claude.ai、claude.com、anthropic.com、claudeusercontent.com。',
+      detail: (m) => {
+        const list = (m.hosts || m.auxIssues || []).join(', ');
+        return `主域名可达，但关联域名异常或未命中 Fake-IP：${list}。可能影响附件加载、Console 或触发直连泄露。`;
+      },
+      fix: '请将 claude.ai、claude.com、anthropic.com、claudeusercontent.com 统一走代理。',
     },
     stripe_checkout_route_split: {
       title: '支付域名 checkout.stripe.com 未命中 Fake-IP',
@@ -325,15 +334,16 @@ export const zh = {
     claude_local_gateway: {
       title: '检测到本地代理/切换网关 (ANTHROPIC_BASE_URL)',
       detail: (m) => {
-        const liveness = m.reachable === true ? '（本地端口监听正常）' : '';
-        return `当前指向 ${m.baseUrl}（来自${m.source}，常见于 cc-switch 等工具）${liveness}，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。`;
+        const compact = String(m.baseUrl || '').replace(/^http:\/\//i, '');
+        const state = m.reachable === true ? '，监听正常' : '';
+        return `${compact}（来自 ${m.source}${state}），实际出口取决于该网关自身上游代理配置。`;
       },
       fix: null,
     },
     claude_local_gateway_unreachable: {
       title: '本地网关端口未监听 (ANTHROPIC_BASE_URL)',
       detail: (m) =>
-        `当前配置指向 ${m.baseUrl}（来自${m.source}），但本地回环端口当前无服务监听，Claude Code 请求将直接连接失败。`,
+        `当前指向 ${m.baseUrl}（来自 ${m.source}），但本地回环端口无服务监听，Claude Code 请求将直接失败。`,
       fix: '请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。',
     },
     anthropic_web_api_region_split: {
@@ -362,18 +372,19 @@ export const zh = {
       title: '检测到本机历史账号与设备指纹痕迹',
       detail: (m) => {
         const tagMap = {
-          device_id: '设备ID(userID)',
-          oauth_account: '旧账号绑定',
-          telemetry: '遥测/Statsig缓存',
+          device_id: '设备ID',
+          oauth_account: '历史账号',
+          telemetry: '遥测/Statsig',
           sessions: '历史会话',
           credentials: '系统凭据',
           desktop_storage: '桌面端存储',
         };
-        const tags = (m.summaryTags || []).map((k) => tagMap[k] || k).join('、');
-        const extra = tags ? `（含 ${tags}）` : '';
-        return `命中 ${m.highRiskCount || 1} 项跨号关联痕迹${extra}。当前账号正常使用无需处理；但若此设备曾被封号或准备换新号，仅点退出登录清不掉这些指纹，请先运行 --cleanup-check 查看完整清场清单。`;
+        const list = (m.summaryTags || []).map((k) => tagMap[k] || k);
+        const top = list.slice(0, 4).join('、') + (list.length > 4 ? '等' : '');
+        const extra = top ? `（含${top}）` : '';
+        return `命中 ${m.highRiskCount || 1} 项${extra}。当前在用无需处理，换号或封号后请先清场：`;
       },
-      fix: 'claude-env-check --cleanup-check',
+      fix: 'npx -y claude-env-check --cleanup-check',
     },
   },
   watch: {
@@ -397,22 +408,29 @@ export const zh = {
   },
   cleanup: {
     title: 'Claude 换号前本地残留只读审计',
-    subtitle: '100% 只读·仅检测路径与变量名是否存在，不输出变量值或删除文件',
+    subtitle: '100% 只读 · 仅查路径与变量名，绝不读密钥值或删文件',
     statusClean: '本地 Claude Code / Desktop 相关路径与进程均已清空',
     statusResidue: (n) => `发现 ${n} 项本地残留或运行中进程（换新号前建议先清场）`,
     sections: {
+      liveAndKeys: '运行中进程与持久追踪主键',
       processes: '运行中 Claude 进程',
       trackingKeys: '~/.claude.json 持久追踪主键（登出不清空，仅显示键名）',
-      telemetry: '遥测缓存、历史会话、备份与明文凭据',
-      credentials: '系统钥匙串凭据与桌面端存储库',
-      paths: '本地配置文件与缓存路径',
-      backup: '清理前建议先备份以下个人配置',
-      envVars: '当前 Shell 残留环境变量名（不输出值）',
+      telemetry: '遥测、会话、备份与明文凭据',
+      credentials: '系统钥匙串凭据与桌面端存储',
+      paths: '本地配置与缓存路径',
+      backup: '清理前建议先备份',
+      envVars: '环境变量与持久化配置（仅键名，不读值）',
       shellProfileVars: 'Shell 启动脚本 / 注册表持久化变量名（仅文件名与键名，不读值）',
       browserAdvisory: '浏览器环境参考提示（仅检查目录名，不读取 Cookie/历史）',
       commands: '安全清场参考命令（仅展示，本工具绝不自动删文件）',
       manual: '必须手动核对的高风险痕迹（本工具不触碰）',
     },
+    allTelemetryClean: (n) => `全部 ${n} 项遥测/会话/备份路径均已清空`,
+    restTelemetryClean: (n) => `其余 ${n} 项遥测/会话/备份路径均已清空`,
+    allPathsClean: (n) => `全部 ${n} 项本地配置/缓存路径均已清空`,
+    restPathsClean: (n) => `其余 ${n} 项本地配置/缓存路径均已清空`,
+    restCredsClean: (n) => `其余 ${n} 项系统凭据均已清空`,
+    backupInline: (items) => `建议先备份: ${items.join(', ')}`,
     singleProfileHint: (browsers) =>
       `检测到 ${browsers.join(' / ')} 当前仅使用 Default 单配置文件；建议为每个 Claude 账号新建独立 Profile，并关闭浏览器内置「安全 DNS (DoH)」。`,
     antiDetectHint: (apps) =>
@@ -443,7 +461,7 @@ export const zh = {
     noEnvVars: '未检测到残留 ANTHROPIC_* / CLAUDE_* 变量',
     manualSteps: [
       '系统凭据：macOS「钥匙串访问」或 Windows「凭据管理器」搜 claude / anthropic 删除旧条目。',
-      '浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。',
+      '浏览器隔离：新建独立 Profile（勿只点退登），避免使用反指纹浏览器。',
       '彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。',
       '出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。',
     ],

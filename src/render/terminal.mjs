@@ -15,6 +15,7 @@ function statusColor(status, s) {
   if (status === 'pass') return s.green;
   if (status === 'warn') return s.yellow;
   if (status === 'fail') return s.red;
+  if (status === 'skip') return s.dim;
   return s.cyan;
 }
 
@@ -80,16 +81,32 @@ export function renderTerminalReport(report, options = {}) {
   pushLine(s.dim(truncateToWidth(t.subtitle, INNER_WIDTH)));
   lines.push(midBorder);
 
-  // Metadata refs needed for unscored network-skipped detection
+  // Metadata refs needed for unscored network-skipped detection & compact summary
   const egress = report.checks.egress;
   const proxy = report.checks.proxy;
+  const envCheck = report.checks.env;
+  const envCc = envCheck?.claudeCode;
   const active = egress.active;
 
+  // Suppress noisy "Incomplete checks: upstream route" ONLY when a healthy local gateway is the sole missing item
+  // (JSON coverage.complete & --strict exit code remain 100% unchanged; gateway is surfaced in Proxy State + Notes)
+  const rawMissing = Array.isArray(report.coverage?.missing) ? report.coverage.missing : [];
+  const hasHealthyLocalGw = Boolean(
+    envCc?.baseUrlKind === 'local_gateway' && envCc?.localGatewayReachable !== false
+  );
+  const onlyHealthyLocalGwUpstream = Boolean(
+    rawMissing.length === 1 &&
+      rawMissing[0] === 'upstream' &&
+      hasHealthyLocalGw &&
+      report.grade !== 'high_risk'
+  );
+  const visibleMissing = onlyHealthyLocalGwUpstream ? [] : rawMissing;
+  const visibleIncomplete = report.coverage?.complete === false && !onlyHealthyLocalGwUpstream;
+
   // Score Summary: never display a misleading 100/100 full solid bar when zero network checks ran
-  const incomplete = report.coverage?.complete === false;
   const noNetworkProbe = Boolean(report.offline || egress.activeSource === 'unverified');
   const unscored = noNetworkProbe && report.grade === 'low_risk' && report.score === 100;
-  const barGrade = incomplete && report.grade === 'low_risk' ? 'medium_risk' : report.grade;
+  const barGrade = visibleIncomplete && report.grade === 'low_risk' ? 'medium_risk' : report.grade;
   const gColor = unscored ? s.yellow : gradeColor(barGrade, s);
   const scoreStr = unscored
     ? s.dim(s.bold(' -- / 100'))
@@ -97,37 +114,42 @@ export function renderTerminalReport(report, options = {}) {
   const barStr = unscored
     ? s.gray('░'.repeat(16))
     : buildProgressBar(report.score, s, barGrade);
-  const label = report.offline
+  const deductedCount = (report.findings || []).filter((f) => (f.deduction || 0) > 0).length;
+  const incompleteLabel = report.offline
     ? (unscored ? t.coverage.offline_unscored : t.coverage.offline)
     : (unscored ? t.coverage.unscored : t.coverage.incomplete);
-  const verdictLabel = unscored || (incomplete && report.grade === 'low_risk')
-    ? label
-    : (t.grades[report.grade] || report.grade);
+  let gradeLabel = t.grades[report.grade] || report.grade;
+  if (report.grade === 'medium_risk' && deductedCount > 0) {
+    gradeLabel =
+      lang === 'en'
+        ? `Medium Risk (${deductedCount} ${deductedCount === 1 ? 'issue' : 'issues'})`
+        : `中风险（${deductedCount} 项扣分）`;
+  } else if (report.grade === 'high_risk' && deductedCount > 0) {
+    gradeLabel =
+      lang === 'en'
+        ? `High Risk (${deductedCount} ${deductedCount === 1 ? 'issue' : 'issues'})`
+        : `高风险（${deductedCount} 项扣分）`;
+  }
+  const verdictLabel = unscored || (visibleIncomplete && report.grade === 'low_risk')
+    ? incompleteLabel
+    : gradeLabel;
   const verdictStr = gColor(s.bold(verdictLabel));
   pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
 
-  // One-line actionable TL;DR verdict
-  const tldrText =
-    report.grade === 'high_risk'
-      ? t.coverage.verdict_high
-      : report.grade === 'medium_risk'
-        ? t.coverage.verdict_medium
-        : !incomplete
-          ? t.coverage.verdict_low
-          : null;
-  if (tldrText) {
-    const tldrCol = report.grade === 'high_risk' ? s.red : report.grade === 'medium_risk' ? s.yellow : s.green;
-    pushLine(tldrCol(truncateToWidth(tldrText, INNER_WIDTH)));
+  // Urgent TL;DR line only on high_risk (medium_risk already states exact deduction count in score bar)
+  if (report.grade === 'high_risk') {
+    pushLine(s.red(truncateToWidth(t.coverage.verdict_high, INNER_WIDTH)));
   }
 
   let activeDesc = t.labels.offlineTag;
   if (!report.offline) {
     if (active?.ok) {
+      const asnStr = active.asn ? `${active.asn} ` : '';
       const asnType = t.asnTypes[active.asnProfile?.type || 'unknown'];
       const srcLabel = t.egressSources[egress.activeSource] || egress.activeSource;
       const locTag = active.colo ? `${active.countryCode || '?'}·${active.colo}` : (active.countryCode || '?');
       const reference = active.evidence === 'reference' ? t.coverage.reference + ' · ' : '';
-      activeDesc = `${reference}${active.ip} (${locTag}) · ${asnType} · ${srcLabel}`;
+      activeDesc = `${reference}${active.ip} (${locTag}) · ${asnStr}${asnType} · ${srcLabel}`;
     } else {
       activeDesc = egress.activeSource === 'unverified' ? t.coverage.skipped : t.labels.lookupFailed;
     }
@@ -147,28 +169,32 @@ export function renderTerminalReport(report, options = {}) {
     : offShort;
   const tunOn = Boolean(egress.activeSource === 'tun_proxy' || proxy.tunActive);
   const tunPart = tunOn ? ` | TUN=${onShort}` : '';
-  const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunPart}`;
+  let gwPart = '';
+  if (envCc?.baseUrlKind === 'local_gateway' && envCc?.activeBaseUrl) {
+    const gwHost = compactUrl(envCc.activeBaseUrl);
+    const gwState =
+      envCc.localGatewayReachable === true
+        ? (lang === 'en' ? ' (up)' : ' (监听中)')
+        : envCc.localGatewayReachable === false
+          ? (lang === 'en' ? ' (down)' : ' (未监听)')
+          : '';
+    gwPart = lang === 'en' ? ` · Local GW ${gwHost}${gwState}` : ` · 本地网关 ${gwHost}${gwState}`;
+  }
+  const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunPart}${gwPart}`;
   pushLine(s.dim(truncateToWidth(proxyLine, INNER_WIDTH)));
 
-  // Actionable mode / coverage guidance (localized, never raw internal keys)
-  if (report.mode === 'proxy') {
-    const hintKey = !active?.ok
-      ? (tunOn ? 'hint_tun' : 'hint_no_proxy')
-      : egress.activeSource === 'tun_proxy'
-        ? 'hint_tun_probed'
-        : report.checks.dns?.systemDns?.hasDomesticCn
-          ? 'hint_proxy_dns'
-          : 'hint_proxy';
+  // Actionable guidance only when no proxy/TUN allowed probing (when probed, Row 2 + footer already explain --full)
+  if (report.mode === 'proxy' && !active?.ok) {
+    const hintKey = tunOn ? 'hint_tun' : 'hint_no_proxy';
     const hintText = t.coverage[hintKey] || t.coverage.proxy;
     const hintLines = wrapText(hintText, INNER_WIDTH - 2);
     for (let i = 0; i < hintLines.length; i++) {
       pushLine(s.cyan(`${i === 0 ? '▸ ' : '  '}${hintLines[i]}`));
     }
   }
-  if (incomplete) {
-    const rawMissing = Array.isArray(report.coverage?.missing) ? report.coverage.missing : [];
+  if (visibleIncomplete) {
     if (noNetworkProbe) {
-      const localNames = rawMissing.filter((k) => k === 'settings').map((k) => t.coverage[k] || k);
+      const localNames = visibleMissing.filter((k) => k === 'settings').map((k) => t.coverage[k] || k);
       if (report.grade !== 'low_risk') {
         const base = report.offline ? t.coverage.offline : t.coverage.unscored;
         const text = localNames.length > 0
@@ -183,7 +209,7 @@ export function renderTerminalReport(report, options = {}) {
         for (const line of wrapText(detail, INNER_WIDTH)) pushLine(s.dim(line));
       }
     } else {
-      const names = rawMissing.map((key) => t.coverage[key] || key);
+      const names = visibleMissing.map((key) => t.coverage[key] || key);
       if (report.grade !== 'low_risk') {
         const prefix = `${statusGlyph('warn')} `;
         const text = names.length > 0
@@ -202,15 +228,19 @@ export function renderTerminalReport(report, options = {}) {
 
   lines.push(midBorder);
 
-  // 5-item Check Breakdown
+  // 6-item Check Breakdown
   pushLine(s.bold(t.sections.checks));
 
-  // 1. Egress
+  // 1. Egress (show inline deduction when deducted)
   let egressVal = t.labels.offlineTag;
   if (!report.offline) {
     if (active?.ok) {
       const asnPart = active.asn ? `${active.asn} ` : '';
-      egressVal = `${active.countryCode || '?'} · ${asnPart}${t.asnTypes[active.asnProfile?.type || 'unknown']}`;
+      const egressDed = (report.findings || [])
+        .filter((f) => f.category === 'egress' && (f.deduction || 0) > 0)
+        .reduce((sum, f) => sum + f.deduction, 0);
+      const dedTag = egressDed > 0 ? ` (-${egressDed})` : '';
+      egressVal = `${active.countryCode || '?'} · ${asnPart}${t.asnTypes[active.asnProfile?.type || 'unknown']}${dedTag}`;
     } else {
       egressVal = egress.activeSource === 'unverified' ? t.coverage.skipped : t.labels.lookupFailed;
     }
@@ -219,10 +249,13 @@ export function renderTerminalReport(report, options = {}) {
 
   // 2. IPv6
   const ipv6 = report.checks.ipv6;
+  let ipv6Status = ipv6.status;
   let ipv6Val = t.labels.offlineTag;
   if (!report.offline) {
-    if (ipv6.skipped) ipv6Val = t.coverage.skipped;
-    else if (ipv6.reachable) {
+    if (ipv6.skipped) {
+      ipv6Status = 'skip';
+      ipv6Val = t.labels.ipv6ProxySkipped;
+    } else if (ipv6.reachable) {
       ipv6Val = `${ipv6.ip} (${ipv6.countryCode || '?'})`;
     } else if (ipv6.code === 'ipv6_local_enabled') {
       ipv6Val = t.labels.ipv6LocalOn;
@@ -230,7 +263,7 @@ export function renderTerminalReport(report, options = {}) {
       ipv6Val = ipv6.code === 'ipv6_unverified' ? t.coverage.missing : t.labels.unreachable;
     }
   }
-  pushLine(formatRow({ status: ipv6.status, label: t.labels.ipv6, value: ipv6Val, s, t }));
+  pushLine(formatRow({ status: ipv6Status, label: t.labels.ipv6, value: ipv6Val, s, t }));
 
   // 3. Proxy split (includes Web vs API split, TUN, localhost bypass, env conflicts)
   const webApiSplit = egress.webApiSplit;
@@ -286,29 +319,47 @@ export function renderTerminalReport(report, options = {}) {
       : proxyWarnTitle;
   pushLine(formatRow({ status: effectiveProxyStatus, label: t.labels.proxy, value: proxySummary, s, t }));
 
-  // 4. DNS & Connectivity
+  // 4. Domains & DNS (surfaces healthy aux domain checks cleanly when space allows)
   const dns = report.checks.dns;
   let dnsVal = t.labels.offlineTag;
   if (!report.offline) {
     const primaryEps = (dns.endpoints || []).filter(
       (ep) => !ep.isAux && (ep.host === 'claude.ai' || ep.host === 'api.anthropic.com')
     );
+    const auxEps = (dns.endpoints || []).filter((ep) => ep.isAux);
     const epTexts = primaryEps.map((ep) => {
       const shortHost = ep.host === 'api.anthropic.com' ? 'api' : 'claude.ai';
       if (ep.hasHijack) return `${shortHost}:hijack`;
       if (!ep.reachable) return `${shortHost}:err`;
-      return `${shortHost}:${ep.timingMs ?? '?'}ms`;
+      return `${shortHost} ${ep.timingMs ?? '?'}ms`;
     });
     dnsVal = epTexts.join(' · ') || t.coverage.skipped;
     if (dns.leakStatus === 'leak_unsupported') dnsVal += ` ${t.labels.dnsLeakTag}`;
     else if (dns.auxIssues?.length > 0) dnsVal += ` ${t.labels.auxSplitTag}`;
     else if (dns.leakStatus === 'domestic_resolver' || dns.leakStatus === 'leak_mismatch') dnsVal += ` ${t.labels.domesticDnsTag}`;
     else if (dns.hasFakeIp) dnsVal += ' (Fake-IP)';
+    else if (
+      primaryEps.length > 0 &&
+      primaryEps.every((ep) => ep.reachable && !ep.hasHijack) &&
+      auxEps.length > 0 &&
+      auxEps.every((ep) => ep.reachable && !ep.hasHijack)
+    ) {
+      const candidate = `${dnsVal} · ${t.labels.auxOkTag}`;
+      if (displayWidth(candidate) <= 40) dnsVal = candidate;
+    }
   }
   pushLine(formatRow({ status: dns.status, label: t.labels.dns, value: dnsVal, s, t }));
 
-  // 5. Env consistency
-  const envCheck = report.checks.env;
+  // 5. Local Env & Clock (healthy local gateway stays PASS; UTC clock OK surfaced when probed)
+  let envVisualStatus = envCheck.status;
+  if (envVisualStatus !== 'warn' && envVisualStatus !== 'fail') {
+    const hasEnvNotice = Boolean(
+      envCheck.timezoneMismatch ||
+        envCc?.baseUrlKind === 'remote_gateway' ||
+        (envCc?.cloudProviderOverride && envCc.cloudProviderOverride.length > 0)
+    );
+    envVisualStatus = hasEnvNotice ? 'info' : 'pass';
+  }
   let envVal = `${envCheck.localTimezone} (${envCheck.localLocale})`;
   if (envCheck.clockSkewWarning && typeof envCheck.clockSkewSec === 'number') {
     const sign = envCheck.clockSkewSec >= 0 ? '+' : '-';
@@ -317,29 +368,21 @@ export function renderTerminalReport(report, options = {}) {
       lang === 'en'
         ? `${envCheck.localTimezone} (clock ${sign}${absSec}s)`
         : `${envCheck.localTimezone} (时钟偏差 ${sign}${absSec}秒)`;
+  } else if (typeof envCheck.clockSkewSec === 'number') {
+    envVal = `${envCheck.localTimezone} · ${t.labels.clockOk}`;
   }
-  pushLine(formatRow({ status: envCheck.status, label: t.labels.env, value: envVal, s, t }));
+  pushLine(formatRow({ status: envVisualStatus, label: t.labels.env, value: envVal, s, t }));
 
-  // 6. Account & device fingerprint residue (fast local read-only scan)
+  // 6. Account & device fingerprint residue (neutral INFO on main card so active users don't panic)
   const residueCheck = report.checks.residue;
   if (residueCheck) {
-    let residueVal = t.labels.residueClean;
-    if (residueCheck.hasResidue) {
-      const tagMap = t.labels.residueTags || {};
-      const renderedTags = (residueCheck.summaryTags || []).map((k) => tagMap[k] || k);
-      const countPart =
-        lang === 'en'
-          ? `${residueCheck.highRiskCount} trace(s)`
-          : `${residueCheck.highRiskCount} 项痕迹`;
-      const sep = '/';
-      residueVal =
-        renderedTags.length > 0
-          ? `${countPart} (${renderedTags.slice(0, 3).join(sep)})`
-          : countPart;
-    }
+    const residueVisualStatus = residueCheck.hasResidue ? 'info' : 'pass';
+    const residueVal = residueCheck.hasResidue
+      ? t.labels.residueActive(residueCheck.highRiskCount)
+      : t.labels.residueClean;
     pushLine(
       formatRow({
-        status: residueCheck.status || (residueCheck.hasResidue ? 'warn' : 'pass'),
+        status: residueVisualStatus,
         label: t.labels.residue,
         value: residueVal,
         s,
@@ -348,10 +391,9 @@ export function renderTerminalReport(report, options = {}) {
     );
   }
 
-  // Findings & Fixes (sorted by severity: fail -> warn -> info, then descending deduction)
+  // Findings split into Actionable (deducted / fail) vs Advisory (0-deduction notes) with breathing space
   if (report.findings.length > 0) {
     lines.push(midBorder);
-    pushLine(s.bold(t.sections.findings));
 
     const sevRank = { fail: 0, warn: 1, info: 2, pass: 3 };
     const sortedFindings = [...report.findings].sort((a, b) => {
@@ -361,36 +403,54 @@ export function renderTerminalReport(report, options = {}) {
       return (b.deduction || 0) - (a.deduction || 0);
     });
 
-    for (const f of sortedFindings) {
-      const copy = t.findings[f.id];
-      if (!copy) continue;
+    const actionableFindings = sortedFindings.filter((f) => (f.deduction || 0) > 0 || f.severity === 'fail');
+    const advisoryFindings = sortedFindings.filter((f) => !((f.deduction || 0) > 0 || f.severity === 'fail'));
 
-      const colFn = statusColor(f.severity, s);
-      const glyph = colFn(statusGlyph(f.severity));
-      const dedStr = f.deduction > 0 ? s.dim(` (-${f.deduction})`) : '';
-      const titleLine = `${glyph} ${s.bold(copy.title)}${dedStr}`;
-      pushLine(truncateToWidth(titleLine, INNER_WIDTH));
+    const renderFindingList = (list, forceInfoGlyph) => {
+      for (const f of list) {
+        const copy = t.findings[f.id];
+        if (!copy) continue;
 
-      const detailStr = typeof copy.detail === 'function' ? copy.detail(f.meta || {}, report.platform) : copy.detail;
-      if (detailStr) {
-        for (const wLine of wrapText(detailStr, INNER_WIDTH - 2)) {
-          pushLine(`  ${s.dim(wLine)}`);
+        const visualSev = forceInfoGlyph ? 'info' : f.severity;
+        const colFn = statusColor(visualSev, s);
+        const glyph = colFn(statusGlyph(visualSev));
+        const dedStr = f.deduction > 0 ? s.dim(` (-${f.deduction})`) : '';
+        const titleLine = `${glyph} ${s.bold(copy.title)}${dedStr}`;
+        pushLine(truncateToWidth(titleLine, INNER_WIDTH));
+
+        const detailStr = typeof copy.detail === 'function' ? copy.detail(f.meta || {}, report.platform) : copy.detail;
+        if (detailStr) {
+          for (const wLine of wrapText(detailStr, INNER_WIDTH - 2)) {
+            pushLine(`  ${s.dim(wLine)}`);
+          }
+        }
+        const fixStr = typeof copy.fix === 'function' ? copy.fix(f.meta || {}, report.platform) : copy.fix;
+        if (fixStr) {
+          const wrappedFix = wrapText(fixStr, INNER_WIDTH - 4);
+          wrappedFix.forEach((fLine, idx) => {
+            const prefix = idx === 0 ? '  ▸ ' : '    ';
+            pushLine(s.cyan(`${prefix}${fLine}`));
+          });
         }
       }
-      const fixStr = typeof copy.fix === 'function' ? copy.fix(f.meta || {}, report.platform) : copy.fix;
-      if (fixStr) {
-        const wrappedFix = wrapText(fixStr, INNER_WIDTH - 4);
-        wrappedFix.forEach((fLine, idx) => {
-          const prefix = idx === 0 ? '  ▸ ' : '    ';
-          pushLine(s.cyan(`${prefix}${fLine}`));
-        });
-      }
+    };
+
+    if (actionableFindings.length > 0) {
+      pushLine(s.bold(t.sections.actionableFindings));
+      renderFindingList(actionableFindings, false);
+    }
+    if (actionableFindings.length > 0 && advisoryFindings.length > 0) {
+      pushLine('');
+    }
+    if (advisoryFindings.length > 0) {
+      pushLine(s.bold(t.sections.advisoryFindings));
+      renderFindingList(advisoryFindings, true);
     }
   }
 
-  // Anti-myth objective reminder only when timezone differs or any warn/fail exists
-  const hasWarnOrFail = report.findings.some((f) => f.severity === 'warn' || f.severity === 'fail');
-  if (report.checks.env.timezoneMismatch || hasWarnOrFail) {
+  // Context-gated Reality Check: show only when timezone differs or a fail-level risk exists
+  const hasFail = report.findings.some((f) => f.severity === 'fail');
+  if (report.checks.env.timezoneMismatch || hasFail) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.mythNote));
     for (const wLine of wrapText(t.antiMythSummary, INNER_WIDTH)) {

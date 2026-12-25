@@ -267,7 +267,7 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   assert.ok(!zhOffline.includes('100 / 100'));
   for (const line of zhOffline.split('\n')) assert.equal(displayWidth(line), 74);
 
-  // 1c. TUN default probed report shows real score, TUN hint, and PASS proxy row
+  // 1c. TUN default probed report shows real score with deduction count, Row 2 SKIP, inline deduction, and PASS proxy row
   const tunProbed = {
     ...sampleRiskReport,
     mode: 'proxy',
@@ -282,20 +282,51 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
         activeSource: 'tun_proxy',
         active: { ...sampleRiskReport.checks.egress.active, ok: true, evidence: 'verified' },
       },
+      ipv6: { reachable: false, status: 'info', code: 'unverified', skipped: true },
       proxy: {
         status: 'pass',
         code: 'direct_or_tun',
         tunActive: true,
         config: { system: { enabled: false, url: null }, env: { enabled: false, primary: null } },
       },
+      dns: {
+        ...sampleRiskReport.checks.dns,
+        hasFakeIp: false,
+        endpoints: [
+          { host: 'claude.ai', reachable: true, timingMs: 110, hasHijack: false, isAux: false },
+          { host: 'api.anthropic.com', reachable: true, timingMs: 135, hasHijack: false, isAux: false },
+          { host: 'claude.com', reachable: true, timingMs: 90, hasHijack: false, isAux: true },
+        ],
+      },
+      env: {
+        localTimezone: 'America/New_York',
+        localLocale: 'en-US',
+        timezoneMismatch: false,
+        clockSkewSec: 1,
+        clockSkewWarning: false,
+        status: 'info',
+        claudeCode: { baseUrlKind: 'local_gateway', activeBaseUrl: 'http://127.0.0.1:15721', localGatewayReachable: true },
+      },
     },
     findings: [{ id: 'egress_datacenter_asn', severity: 'warn', category: 'egress', deduction: 20, meta: { asn: 'AS54600', org: 'PEG TECH' } }],
   };
   const zhTun = renderTerminalReport(tunProbed, { lang: 'zh', noColor: true });
-  assert.ok(zhTun.includes(' 80 / 100') && zhTun.includes('OS=关 | ENV=关 | TUN=开'));
-  assert.ok(zhTun.includes('▸ 已通过 TUN 检测出口与连通性'), `Expected TUN probed hint:\n${zhTun}`);
+  assert.ok(zhTun.includes(' 80 / 100') && zhTun.includes('中风险（1 项扣分）'), `Expected compact deduction count verdict:\n${zhTun}`);
+  assert.ok(zhTun.includes('OS=关 | ENV=关 | TUN=开 · 本地网关 127.0.0.1:15721 (监听中)'), `Expected merged proxy + local gw line:\n${zhTun}`);
+  assert.ok(zhTun.includes('○ 跳过  IPv6 裸连泄露'), `Expected SKIP badge on proxy-mode IPv6:\n${zhTun}`);
   assert.ok(zhTun.includes('● 正常  代理分流一致性'));
+  assert.ok(zhTun.includes('附属域OK'), `Expected aux OK indicator:\n${zhTun}`);
+  assert.ok(zhTun.includes('● 正常  本地环境与时钟') && zhTun.includes('UTC 时钟正常'), `Expected PASS + UTC OK on healthy local gw:\n${zhTun}`);
+  assert.ok(!zhTun.includes('客观说明'), 'Clean timezone + medium_risk must not emit redundant Reality Check');
   for (const line of zhTun.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // 1d. Healthy local gateway as the SOLE missing coverage item suppresses noisy yellow "Incomplete checks: upstream" banner
+  const zhGwOnly = renderTerminalReport(
+    { ...tunProbed, coverage: { complete: false, missing: ['upstream'], skipped: ['direct', 'ipv6', 'local_dns'] } },
+    { lang: 'zh', noColor: true }
+  );
+  assert.ok(!zhGwOnly.includes('检测不完整') && !zhGwOnly.includes('上游链路'), `Healthy local gw alone must not show noisy incomplete banner:\n${zhGwOnly}`);
+  for (const line of zhGwOnly.split('\n')) assert.equal(displayWidth(line), 74);
 
   // 2. Severity sort + real sysUrl interpolation + compact http:// stripping
   const splitReport = {
@@ -344,11 +375,11 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
     ],
   };
   const zhMed = renderTerminalReport(medIncomplete, { lang: 'zh', noColor: true });
-  assert.ok(zhMed.includes('中风险（建议排查）'), 'Incomplete medium_risk must keep Medium Risk on score bar');
+  assert.ok(zhMed.includes('中风险（1 项扣分）'), 'Incomplete medium_risk must keep Medium Risk with deduction count on score bar');
   assert.ok(zhMed.includes('▲ 检测不完整 · 未核验项: 站点连通性'), 'Incomplete medium_risk must show incomplete warning line');
   for (const line of zhMed.split('\n')) assert.equal(displayWidth(line), 74);
 
-  // 4. 6th main check row (Account / Device residue) renders cleanly at 74 columns in zh and en
+  // 4. 6th main check row (Account / Device residue) renders as calm INFO + split into advisory Notes section at 74 cols
   const withResidue = {
     ...tunProbed,
     score: 75,
@@ -367,15 +398,17 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
     ],
   };
   const zhRes = renderTerminalReport(withResidue, { lang: 'zh', noColor: true });
-  assert.ok(zhRes.includes('▲ 注意  账号与设备残留'), `Missing zh 6th residue row:\n${zhRes}`);
-  assert.ok(zhRes.includes('6 项痕迹 (设备ID/历史账号/遥测缓存)'), `Missing zh residue summary:\n${zhRes}`);
-  assert.ok(zhRes.includes('检测到本机历史账号与设备指纹痕迹'));
-  assert.ok(zhRes.includes('claude-env-check --cleanup-check'));
+  assert.ok(zhRes.includes('○ 提示  账号与设备残留'), `Expected neutral INFO zh 6th residue row:\n${zhRes}`);
+  assert.ok(zhRes.includes('6 项（在用无需处理，换号需清场）'), `Missing zh residue summary:\n${zhRes}`);
+  assert.ok(zhRes.includes('扣分项与修复建议') && zhRes.includes('补充提示（不扣分）'));
+  assert.ok(zhRes.includes('○ 检测到本机历史账号与设备指纹痕迹'));
+  assert.ok(zhRes.includes('npx -y claude-env-check --cleanup-check'));
   for (const line of zhRes.split('\n')) assert.equal(displayWidth(line), 74);
 
   const enRes = renderTerminalReport(withResidue, { lang: 'en', noColor: true });
-  assert.ok(enRes.includes('▲ WARN  Account / Device ID'), `Missing en 6th residue row:\n${enRes}`);
-  assert.ok(enRes.includes('6 trace(s) (Device ID/OAuth/Telemetry)'), `Missing en residue summary:\n${enRes}`);
+  assert.ok(enRes.includes('○ INFO  Account / Device ID'), `Expected neutral INFO en 6th residue row:\n${enRes}`);
+  assert.ok(enRes.includes('6 traces (active ok; audit to switch)'), `Missing en residue summary:\n${enRes}`);
+  assert.ok(enRes.includes('Issues & Fixes') && enRes.includes('Notes (0 deduction)'));
   for (const line of enRes.split('\n')) assert.equal(displayWidth(line), 74);
 
   const cleanRes = renderTerminalReport(
@@ -387,7 +420,7 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   for (const line of cleanRes.split('\n')) assert.equal(displayWidth(line), 74);
 });
 
-test('v0.6.0 renders compact 2-digit residue count without ellipsis, PAC warning, aux split tag, clock skew, and DoH tip at 74 cols', () => {
+test('v0.6.1 renders compact 2-digit residue row without ellipsis, PAC warning, aux split tag, clock skew, anti-split IP, and DoH tip at 74 cols', () => {
   const v06Report = {
     ...sampleRiskReport,
     version: '0.6.0',
@@ -444,8 +477,8 @@ test('v0.6.0 renders compact 2-digit residue count without ellipsis, PAC warning
   };
 
   const zhOut = renderTerminalReport(v06Report, { lang: 'zh', noColor: true });
-  assert.ok(zhOut.includes('14 项痕迹 (设备ID/历史账号/遥测缓存)'), `Expected untruncated 2-digit Row 6:\n${zhOut}`);
-  assert.ok(!zhOut.includes('遥测缓…'), 'Row 6 must not clip 遥测缓存 with ellipsis');
+  assert.ok(zhOut.includes('14 项（在用无需处理，换号需清场）'), `Expected untruncated 2-digit Row 6:\n${zhOut}`);
+  assert.ok(!zhOut.includes('公网 I '), 'wrapText must keep "IP。" intact across punctuation wraps');
   assert.ok(zhOut.includes('辅助域异常'));
   assert.ok(zhOut.includes('时钟偏差 +210秒'));
   assert.ok(zhOut.includes('DoH'));

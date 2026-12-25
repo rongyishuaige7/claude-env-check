@@ -29,10 +29,11 @@ export const en = {
     warn: 'WARN',
     fail: 'FAIL',
     info: 'INFO',
+    skip: 'SKIP',
   },
   asnTypes: {
     residential: 'Residential ISP',
-    datacenter: 'Datacenter / VPS',
+    datacenter: 'Datacenter',
     transit: 'Transit / Backbone',
     vpn: 'Commercial VPN',
     unknown: 'Unknown ASN',
@@ -48,10 +49,14 @@ export const en = {
     egress: 'Egress IP & ASN',
     ipv6: 'IPv6 Leak Guard',
     proxy: 'Proxy Split Check',
-    dns: 'DNS & Connectivity',
-    env: 'Env Consistency',
+    dns: 'Domains & DNS',
+    env: 'Env & Clock',
     residue: 'Account / Device ID',
     residueClean: 'No legacy account or device traces',
+    residueActive: (n) => `${n} traces (active ok; audit to switch)`,
+    ipv6ProxySkipped: 'Skipped in proxy mode (--full)',
+    clockOk: 'UTC OK',
+    auxOkTag: 'aux OK',
     residueTags: {
       device_id: 'Device ID',
       oauth_account: 'OAuth',
@@ -80,12 +85,14 @@ export const en = {
   sections: {
     checks: 'Check Breakdown',
     findings: 'Findings & Fixes',
+    actionableFindings: 'Issues & Fixes',
+    advisoryFindings: 'Notes (0 deduction)',
     mythNote: 'Reality Check',
   },
   antiMythSummary:
-    'OS timezone/locale differences do NOT require changing your clock or "warming up" accounts; avoid anti-detect browsers (clean standard profile is safer) and never share Cookies/Org ID with 3rd-party checkers.',
+    'OS timezone/locale differences are harmless — no clock changes or account warm-up needed. Prefer a clean standard browser Profile (avoid anti-detect browsers) and never share Cookies or Org IDs.',
   footer:
-    'Read-only · --full | --watch | --cleanup-check | --show-ip | --zh',
+    '--full IPv6/DNS · --cleanup-check residue · --watch monitor · --zh',
   findings: {
     egress_probe_failed: {
       title: 'Could not determine public egress IP',
@@ -106,8 +113,8 @@ export const en = {
       title: 'Exit IP belongs to a Datacenter / VPS ASN',
       detail: (m) =>
         m.subType === 'relay_vps'
-          ? `Owner: ${m.asn || ''} ${m.org || ''} (common relay VPS). Best kept as an upstream transit hop rather than your direct Claude exit.`
-          : `Owner: ${m.asn || ''} ${m.org || ''}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs.`,
+          ? `${m.asn || ''} ${m.org || ''} (common relay VPS). Use as an upstream hop rather than your direct Claude exit.`
+          : `${m.asn || ''} ${m.org || ''}. Shared cloud/VPS IPs trigger extra verification more often than residential ISPs.`,
       fix: null,
     },
     egress_transit_asn: {
@@ -252,9 +259,11 @@ export const en = {
     },
     anthropic_aux_domain_issue: {
       title: 'Anthropic auxiliary domains split or unreachable',
-      detail: (m) =>
-        `Primary endpoints work, but auxiliary host(s) failed or bypassed Fake-IP: ${(m.hosts || []).join(', ')}. Assets, Console, or direct leaks may occur.`,
-      fix: 'Ensure proxy rules cover all suffixes: claude.ai, claude.com, anthropic.com, claudeusercontent.com.',
+      detail: (m) => {
+        const list = (m.hosts || m.auxIssues || []).join(', ');
+        return `Primary hosts work, but auxiliary host(s) failed or bypassed Fake-IP: ${list}.`;
+      },
+      fix: 'Route claude.ai, claude.com, anthropic.com, and claudeusercontent.com via the same proxy.',
     },
     stripe_checkout_route_split: {
       title: 'checkout.stripe.com bypassed Fake-IP proxy',
@@ -323,8 +332,9 @@ export const en = {
     claude_local_gateway: {
       title: 'Local loopback gateway configured (ANTHROPIC_BASE_URL)',
       detail: (m) => {
-        const liveness = m.reachable === true ? ' (port listening)' : '';
-        return `Points to ${m.baseUrl} (from ${m.source}, common with cc-switch/local routers)${liveness}; upstream may still use official API depending on that service's proxy.`;
+        const compact = String(m.baseUrl || '').replace(/^http:\/\//i, '');
+        const state = m.reachable === true ? ', listening' : '';
+        return `${compact} (${m.source}${state}); actual upstream exit depends on that gateway's own proxy.`;
       },
       fix: null,
     },
@@ -360,18 +370,19 @@ export const en = {
       title: 'Legacy Claude account & device fingerprint traces found',
       detail: (m) => {
         const tagMap = {
-          device_id: 'device ID (userID)',
+          device_id: 'device ID',
           oauth_account: 'oauthAccount',
-          telemetry: 'telemetry/Statsig cache',
-          sessions: 'session history',
-          credentials: 'OS credentials',
+          telemetry: 'telemetry/Statsig',
+          sessions: 'sessions',
+          credentials: 'OS creds',
           desktop_storage: 'Desktop storage',
         };
-        const tags = (m.summaryTags || []).map((k) => tagMap[k] || k).join(', ');
-        const extra = tags ? ` (${tags})` : '';
-        return `Found ${m.highRiskCount || 1} cross-account trace item(s)${extra}. Harmless for your active account, but if switching accounts or recovering from a ban, signing out leaves these behind — run --cleanup-check first.`;
+        const list = (m.summaryTags || []).map((k) => tagMap[k] || k);
+        const top = list.slice(0, 4).join(', ') + (list.length > 4 ? ', etc.' : '');
+        const extra = top ? ` (${top})` : '';
+        return `Found ${m.highRiskCount || 1} cross-account trace(s)${extra}. Safe while using current account; audit before switching accounts or recovering from a ban:`;
       },
-      fix: 'claude-env-check --en --cleanup-check',
+      fix: 'npx -y claude-env-check --en --cleanup-check',
     },
   },
   watch: {
@@ -395,22 +406,29 @@ export const en = {
   },
   cleanup: {
     title: 'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)',
-    subtitle: '100% read-only · checks existence & var names only, no values printed',
+    subtitle: '100% read-only · checks paths & var names only, never reads secrets',
     statusClean: 'Local Claude Code / Desktop paths and processes are clean',
     statusResidue: (n) => `Found ${n} local residue item(s) or running Claude process(es)`,
     sections: {
+      liveAndKeys: 'Running Processes & Persistent Tracking Keys',
       processes: 'Running Claude Processes',
       trackingKeys: '~/.claude.json Persistent Tracking Keys (names only, survive logout)',
-      telemetry: 'Telemetry, Statsig, Backups, Plaintext Creds & Sessions',
-      credentials: 'OS Credential Store & Desktop Electron Storage',
+      telemetry: 'Telemetry, Sessions, Backups & Plaintext Creds',
+      credentials: 'OS Credential Store & Desktop Storage',
       paths: 'Local Config & Cache Paths',
-      backup: 'Back up these personal files before wiping',
-      envVars: 'Active Shell Env Var Names Found (values not printed)',
+      backup: 'Back up before wiping',
+      envVars: 'Env Vars & Persistent Shell Config (names only)',
       shellProfileVars: 'Persistent Shell RC / Registry Var Names (names only)',
       browserAdvisory: 'Browser Environment Advisory (dir names only)',
       commands: 'Reference Cleanup Commands (printed only — tool never deletes)',
       manual: 'Manual Checklist (not touched by this tool)',
     },
+    allTelemetryClean: (n) => `All ${n} telemetry/session/backup paths clean`,
+    restTelemetryClean: (n) => `${n} other telemetry/session/backup path(s) clean`,
+    allPathsClean: (n) => `All ${n} local config/cache paths clean`,
+    restPathsClean: (n) => `${n} other config/cache path(s) clean`,
+    restCredsClean: (n) => `${n} other OS credential entry(s) clean`,
+    backupInline: (items) => `Back up first: ${items.join(', ')}`,
     singleProfileHint: (browsers) =>
       `${browsers.join(' / ')} appears to use only the Default profile; create a dedicated Profile per Claude account and disable browser built-in Secure DNS (DoH).`,
     antiDetectHint: (apps) =>
