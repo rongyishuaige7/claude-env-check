@@ -1808,7 +1808,7 @@ probe_egress_v4() {
       RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
       RES_COLO="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="colo" {print $2; exit}' | tr -d '\r')")"
       RES_WARP="$(to_lower "$(printf '%s\n' "$body" | awk -F= '$1=="warp" {print $2; exit}' | tr -d '\r')")"
-      if ! is_valid_ip "$RES_IP" || ! [[ "$RES_CC" =~ ^[A-Z]{2}$ ]]; then
+      if ! is_valid_ip "$RES_IP" || [ "$(classify_region "$RES_CC")" = unknown ]; then
         RES_OK=0; RES_IP=""; RES_CC=""; RES_COLO=""; RES_WARP=""
       else
         RES_EVIDENCE=verified
@@ -2275,8 +2275,9 @@ else
       IPV6_STATUS="warn"
       IPV6_CODE="ipv6_local_enabled"
     else
-      IPV6_STATUS="pass"
-      IPV6_CODE="ipv6_unreachable"
+      # curl failures alone cannot distinguish a missing route from timeouts or TLS errors.
+      IPV6_STATUS="info"
+      IPV6_CODE="ipv6_unverified"
     fi
   else
     v6_reg="$(classify_region "$IPV6_CC")"
@@ -2326,6 +2327,7 @@ DNS_STATUS="info"
 DNS_HAS_HIJACK=0
 DNS_HAS_FAKE_IP=0
 DNS_LOOKUPS=0
+DNS_FAKE_ONLY_COUNT=0
 WEB_FAKE=false; API_FAKE=false
 DNS_HAS_TLS_ERR=0
 DNS_UNREACHABLE_HOSTS=""
@@ -2443,10 +2445,11 @@ probe_endpoint_to_file() {
   local ips=""
   [ "$FULL_MODE" -eq 1 ] && ips="$(resolve_host_ips "$host" || true)"
   local local_poison=0
-  local fake=0
+  local fake=0 fake_only=1
   for ip in $ips; do
     local cls
     cls="$(classify_resolved_ip "$ip")"
+    [ "$cls" = fake_ip ] || fake_only=0
     if [ "$cls" = "loopback" ] || [ "$cls" = "unspecified" ] || [ "$cls" = "private" ]; then
       local_poison=1
     elif [ "$cls" = "fake_ip" ]; then
@@ -2516,6 +2519,7 @@ probe_endpoint_to_file() {
     printf '%s\n' "$(sanitize_field "$ep_unreach")"
     printf '%s\n' "$ep_rtt"
     [ -n "$ips" ] && printf '1\n' || printf '0\n'
+    [ "$fake" -eq 1 ] && [ "$fake_only" -eq 1 ] && printf '1\n' || printf '0\n'
   } > "$out_file"
 }
 
@@ -2569,7 +2573,7 @@ else
       IFS= read -r API_TRACE_IP || true
       IFS= read -r API_TRACE_CC || true
     } < "${TMP_PROBE_DIR}/apitrace.out"
-    if ! is_valid_ip "$API_TRACE_IP" || ! [[ "$API_TRACE_CC" =~ ^[A-Z]{2}$ ]]; then
+    if ! is_valid_ip "$API_TRACE_IP" || [ "$(classify_region "$API_TRACE_CC")" = unknown ]; then
       API_TRACE_IP=""; API_TRACE_CC=""
     elif [ "$ACTIVE_EVIDENCE" != verified ]; then
       WEB_API_SPLIT_CODE=unavailable
@@ -2584,10 +2588,10 @@ else
     fi
   fi
 
-  if [ "$ACTIVE_OK" -ne 1 ]; then
-    EGRESS_STATUS="warn"
-  elif [ "$ACTIVE_REGION_STATUS" = "unsupported" ] || [ "$WEB_API_SPLIT_STATUS" = "fail" ]; then
+  if [ "$ACTIVE_REGION_STATUS" = unsupported ] || [ "$ENV_REGION_STATUS" = unsupported ] || [ "$SYS_REGION_STATUS" = unsupported ] || [ "$(classify_region "$API_TRACE_CC")" = unsupported ] || [ "$WEB_API_SPLIT_STATUS" = fail ]; then
     EGRESS_STATUS="fail"
+  elif [ "$ACTIVE_EVIDENCE" != verified ]; then
+    EGRESS_STATUS="warn"
   elif [ "$ACTIVE_REGION_STATUS" = "unknown" ] || [ "$ACTIVE_ASN_TYPE" = "datacenter" ] || [ "$ACTIVE_ASN_TYPE" = "transit" ] || [ "$ACTIVE_ASN_TYPE" = "vpn" ] || [ "$WEB_API_SPLIT_STATUS" = "warn" ]; then
     EGRESS_STATUS="warn"
   elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
@@ -2607,8 +2611,10 @@ else
       IFS= read -r ep_u || true
       IFS= read -r ep_r || ep_r=0
       IFS= read -r ep_lookup || ep_lookup=0
+      IFS= read -r ep_fake_only || ep_fake_only=0
     } < "$ep_file"
     [ "${ep_lookup:-0}" -eq 1 ] && DNS_LOOKUPS=$((DNS_LOOKUPS + 1))
+    [ "$ep_fake_only" -eq 1 ] && DNS_FAKE_ONLY_COUNT=$((DNS_FAKE_ONLY_COUNT + 1))
     [ "${ep_h:-0}" -eq 1 ] && DNS_HAS_HIJACK=1
     [ "${ep_f:-0}" -eq 1 ] && DNS_HAS_FAKE_IP=1
     [ "${ep_t:-0}" -eq 1 ] && DNS_HAS_TLS_ERR=1
@@ -2630,15 +2636,15 @@ else
     } < "${TMP_PROBE_DIR}/dns_egress.out"
   fi
 
-  dns_res_cls="public"
-  [ -n "$DNS_RESOLVER_IP" ] && dns_res_cls="$(classify_dns_server "$DNS_RESOLVER_IP")"
-  dns_res_reg="unknown"
-  [ -n "$DNS_RESOLVER_CC" ] && dns_res_reg="$(classify_region "$DNS_RESOLVER_CC")"
+  dns_res_reg="$(classify_region "$DNS_RESOLVER_CC")"
+  [ "$dns_res_reg" = unknown ] && DNS_RESOLVER_CC=""
 
   if [ "$dns_res_reg" = unsupported ]; then
     DNS_LEAK_STATUS=leak_unsupported
   elif [ -n "$DNS_RESOLVER_CC" ] && [ -n "$ACTIVE_CC" ] && [ "$DNS_RESOLVER_CC" != "$ACTIVE_CC" ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
     DNS_LEAK_STATUS=leak_mismatch
+  elif [ "$DNS_FAKE_ONLY_COUNT" -eq 2 ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
+    DNS_LEAK_STATUS=fakeip_domestic_underlying
   elif [ -z "$DNS_RESOLVER_CC" ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
     DNS_LEAK_STATUS=domestic_resolver
   elif [ -n "$DNS_RESOLVER_CC" ]; then
@@ -3515,7 +3521,7 @@ missing_check() { MISSING="${MISSING:+$MISSING, }$1"; }
 if [ "$PROBE_ENABLED" -ne 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ "$DNS_HAS_HIJACK" -eq 1 ]; then missing_check connectivity; fi
 if [ "$FULL_MODE" -eq 1 ]; then
   { [ -n "$DNS_RESOLVER_CC" ] && [ "$DNS_LOOKUPS" -eq 2 ]; } || missing_check dns
-  case "$IPV6_CODE" in ipv6_local_enabled|ipv6_unknown_region) missing_check ipv6 ;; esac
+  case "$IPV6_CODE" in ipv6_local_enabled|ipv6_unknown_region|ipv6_unverified) missing_check ipv6 ;; esac
 else
   SKIPPED="direct, ipv6, local_dns"
   [ "$PROBE_ENABLED" -ne 1 ] && SKIPPED="$SKIPPED, web, api"

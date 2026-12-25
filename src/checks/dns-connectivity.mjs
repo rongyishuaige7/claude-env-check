@@ -238,8 +238,8 @@ export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {},
       const res = await httpClient(gp.url, { method: 'GET', proxyUrl, timeoutMs: probeTimeout });
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const info = gp.parse(res.body);
-        if (info && /^[a-z]{2}$/i.test(info.countryCode)) {
-          countryCode = info.countryCode;
+        if (info && classifyRegion(info.countryCode) !== 'unknown') {
+          countryCode = info.countryCode.trim().toUpperCase();
           org = info.org;
           break;
         }

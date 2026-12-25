@@ -17,9 +17,9 @@ function compare(report, code, fixture) {
   assert.equal(report.score, fixture.score);
   assert.equal(report.grade, fixture.grade);
   assert.equal(report.coverage.complete, fixture.complete);
-  assert.ok(Array.isArray(report.coverage.missing));
+  assert.deepEqual(report.coverage.missing, fixture.missing);
   assert.deepEqual(report.coverage.skipped, ['direct', 'ipv6', 'local_dns']);
-  assert.equal(report.checks.egress.active.evidence, fixture.web ? 'verified' : 'reference');
+  assert.equal(report.checks.egress.active.evidence, fixture.missing.includes('web_trace') ? 'reference' : 'verified');
   assert.equal(report.checks.egress.webApiSplit.code, fixture.split);
   assert.equal(report.checks.dns.leakStatus, 'unverified');
   assert.equal(code, fixture.strict);
@@ -66,5 +66,20 @@ test('Bash policy · same response matrix and strict exit codes', { skip: proces
     }).catch(error => error);
     assert.equal(result.stderr, '');
     compare(JSON.parse(result.stdout), result.code || 0, fixture);
+  }
+
+  await stub('scutil', 'if [ "$1" = --dns ]; then echo "nameserver[0] : 223.5.5.5"; fi');
+  await stub('dscacheutil', 'echo "ip_address: 198.18.0.2"; if [ "$MIXED" = 1 ]; then echo "ip_address: 192.0.2.2"; fi');
+  for (const mixed of [0, 1]) {
+    const result = await promisify(execFile)('/bin/bash', [
+      path.resolve(import.meta.dirname, '../check.sh'), '--json', '--full',
+    ], {
+      cwd: dir, env: { ...env, HOME: dir, PATH: dir + ':/usr/bin:/bin', TZ: 'UTC',
+        STATUS: 403, WEB: 'US', API: 'US', MIXED: mixed },
+    });
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.checks.dns.leakStatus, mixed ? 'domestic_resolver' : 'fakeip_domestic_underlying');
+    assert.equal(report.checks.ipv6.code, 'ipv6_unverified');
+    assert.deepEqual(report.coverage.missing, ['dns', 'ipv6']);
   }
 });

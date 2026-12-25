@@ -107,7 +107,7 @@ resolver #2
   assert.deepEqual(linuxServers, ['223.5.5.5', '1.1.1.1']);
 });
 
-test('detects real DNS leak without Fake-IP vs harmless Fake-IP underlying domestic DNS', async () => {
+test('does not suppress unsupported resolver evidence when both targets return Fake-IP', async () => {
   const leakRes = await runDnsConnectivityCheck(
     { full: true, proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
     {

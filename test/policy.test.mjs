@@ -164,3 +164,23 @@ test('metadata is reused for the same resolver and exit only on the same route a
   }
   assert.deepEqual(queries, [env.HTTPS_PROXY, env.HTTPS_PROXY]);
 });
+
+test('unknown resolver regions and failed IPv6 requests leave full checks incomplete', async () => {
+  for (const mixed of [false, true]) {
+    const report = await runEnvCheck({ full: true }, {
+      ...local, env,
+      execFile: async (cmd, args) => ({ stdout: args[0] === '--dns' ? 'nameserver[0] : 223.5.5.5' : '' }),
+      dnsResolveTxt: async () => [['ns', '192.0.2.5']],
+      dnsLookup: async () => [{ address: '198.18.0.2', family: 4 },
+        ...(mixed ? [{ address: '192.0.2.2', family: 4 }] : [])],
+      httpClient: async (url, opts) => {
+        if (opts.family === 6) throw new Error('ETIMEDOUT');
+        if (url.includes('192.0.2.5')) return { statusCode: 200, body: '{"country_code":"XX","country":"ZZ"}' };
+        return trace;
+      },
+    });
+    assert.equal(report.checks.dns.leakStatus, mixed ? 'domestic_resolver' : 'fakeip_domestic_underlying');
+    assert.equal(report.checks.ipv6.code, 'ipv6_unverified');
+    assert.deepEqual(report.coverage.missing, ['dns', 'ipv6']);
+  }
+});

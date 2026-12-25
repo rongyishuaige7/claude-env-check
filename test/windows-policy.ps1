@@ -54,9 +54,10 @@ foreach ($item in $matrix) {
   $lines = & $target --json --strict
   $code = $LASTEXITCODE
   $report = ($lines -join [Environment]::NewLine) | ConvertFrom-Json
-  $evidence = if ($item.web) { 'verified' } else { 'reference' }
+  $evidence = if ($item.missing -contains 'web_trace') { 'reference' } else { 'verified' }
   if ($report.score -ne $item.score -or $report.grade -ne $item.grade -or
       $report.coverage.complete -ne $item.complete -or $report.mode -ne 'proxy' -or
+      ($report.coverage.missing -join ',') -ne ($item.missing -join ',') -or
       ($report.coverage.skipped -join ',') -ne 'direct,ipv6,local_dns' -or
       $report.checks.egress.active.evidence -ne $evidence -or
       $report.checks.egress.webApiSplit.code -ne $item.split -or
@@ -65,3 +66,16 @@ foreach ($item in $matrix) {
   }
 }
 $global:LASTEXITCODE = 0
+
+# An empty settings file cannot be verified. Use only the disposable CI directory.
+$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$null = New-Item -ItemType Directory -Path (Join-Path $tmpDir '.claude') -Force
+Push-Location $tmpDir
+try {
+  $null = New-Item -ItemType File -Path '.claude\settings.json'
+  $report = (& $target --offline --json) -join [Environment]::NewLine | ConvertFrom-Json
+  if ($report.coverage.missing -notcontains 'settings') { throw 'Empty settings file went unreported' }
+} finally {
+  Pop-Location
+  Remove-Item -LiteralPath $tmpDir -Recurse -Force
+}

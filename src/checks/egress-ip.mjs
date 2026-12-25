@@ -303,11 +303,10 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     });
     if (traceRes.statusCode >= 200 && traceRes.statusCode < 300) {
       const trace = parseCloudflareTrace(traceRes.body);
-      if (trace && trace.ip) {
+      if (trace && classifyRegion(trace.countryCode) !== 'unknown') {
         const meta = enrich ? await enrichIpMetadata(trace.ip, { proxyUrl, family, timeoutMs }, deps) : null;
         const merged = {
           ...trace,
-          countryCode: trace.countryCode || meta?.countryCode || null,
           country: meta?.country || null,
           city: meta?.city || null,
           asn: meta?.asn || null,
@@ -418,7 +417,7 @@ async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
     });
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const parsed = parseCloudflareTrace(res.body);
-      if (parsed && net.isIP(parsed.ip) && /^[A-Z]{2}$/i.test(parsed.countryCode)) {
+      if (parsed && classifyRegion(parsed.countryCode) !== 'unknown') {
         return {
           ok: true,
           ip: parsed.ip,
