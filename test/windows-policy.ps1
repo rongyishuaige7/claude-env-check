@@ -179,8 +179,64 @@ try {
   if ($resClean.clean -or -not $projItem -or $projItem.projectCount -ne 2 -or -not $credHit -or -not $deskHit) {
     throw "Windows deep cleanup audit failed: $resCleanRaw"
   }
+
+  # v0.6.0: Chromium 96+ Network/Cookies, backups, PowerShell profile var name-only scan (zero leak), browserAdvisory, PAC CLI warn, clock skew, aux domain split
+  $null = New-Item -ItemType Directory -Path (Join-Path $resHome 'AppData\Roaming\Claude\Network') -Force
+  Set-Content -Path (Join-Path $resHome 'AppData\Roaming\Claude\Network\Cookies') -Value 'net-cookie' -Encoding UTF8
+  Set-Content -Path (Join-Path $resHome '.claude.json.backup') -Value '{"userID":"BAK-SECRET"}' -Encoding UTF8
+  $null = New-Item -ItemType Directory -Path (Join-Path $resHome 'Documents\PowerShell') -Force
+  Set-Content -Path (Join-Path $resHome 'Documents\PowerShell\Microsoft.PowerShell_profile.ps1') -Value '$env:ANTHROPIC_API_KEY = "PS-PROFILE-SECRET-ZERO-LEAK"' -Encoding UTF8
+  $oldLocalAppData = $env:LOCALAPPDATA
+  try {
+    $env:LOCALAPPDATA = Join-Path $resHome 'AppData\Local'
+    $null = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Google\Chrome\User Data\Default') -Force
+    $null = New-Item -ItemType Directory -Path (Join-Path $env:LOCALAPPDATA 'Programs\AdsPower') -Force
+    $v06CleanRaw = (& $patchedScript --cleanup-check --json) -join [Environment]::NewLine
+    if ($v06CleanRaw.Contains('PS-PROFILE-SECRET-ZERO-LEAK') -or $v06CleanRaw.Contains('BAK-SECRET')) {
+      throw 'Windows v0.6.0 cleanup JSON leaked secret value'
+    }
+    $v06Clean = $v06CleanRaw | ConvertFrom-Json
+    $netCookie = $v06Clean.desktopStorage | Where-Object { $_.name -eq 'Network/Cookies' -and $_.exists } | Select-Object -First 1
+    $bakHit = $v06Clean.telemetryAndSessions | Where-Object { $_.kind -eq 'config_backup' -and $_.exists } | Select-Object -First 1
+    $psProfHit = $v06Clean.shellProfileVars | Where-Object { $_.name -eq 'ANTHROPIC_API_KEY' -and $_.file -like '*PowerShell_profile.ps1' } | Select-Object -First 1
+    if (-not $netCookie -or -not $bakHit -or -not $psProfHit -or ($v06Clean.browserAdvisory.singleProfileBrowsers -notcontains 'Chrome') -or ($v06Clean.browserAdvisory.antiDetectApps -notcontains 'AdsPower')) {
+      throw "Windows v0.6.0 cleanup assertions failed: $v06CleanRaw"
+    }
+  } finally {
+    $env:LOCALAPPDATA = $oldLocalAppData
+  }
 } finally {
   Remove-Item Env:CEC_TEST_HOME -ErrorAction SilentlyContinue
   $env:APPDATA = $oldAppData
   if (Test-Path -LiteralPath $resHome) { Remove-Item -LiteralPath $resHome -Recurse -Force }
+}
+
+# v0.6.0: PAC ignored by terminal CLI + UTC clock skew + aux domain split
+$env:HTTPS_PROXY = ''
+function Get-NetRoute {}
+function Get-ItemProperty { [pscustomobject]@{ AutoConfigURL = 'http://127.0.0.1:7890/pac'; ProxyEnable = 0 } }
+$pacRep = (& $target --offline --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($pacRep.checks.proxy.code -ne 'pac_ignored_by_cli' -or -not ($pacRep.findings | Where-Object { $_.id -eq 'proxy_pac_ignored_by_cli' -and $_.deduction -eq 10 })) {
+  throw 'Windows v0.6.0 PAC CLI warning check failed'
+}
+
+$env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+$env:NO_PROXY = 'localhost,127.0.0.1'
+function Get-ItemProperty {}
+$unixEpoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
+$global:skewedTs = [int64](([DateTime]::UtcNow - $unixEpoch).TotalSeconds - 360)
+function curl.exe {
+  $global:LASTEXITCODE = 0
+  if ($args -contains '-I') {
+    if ($args[-1] -like '*assets-proxy.anthropic.com*') { return '503' }
+    return '403'
+  }
+  if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=73.15.20.10'; 'loc=US'; 'colo=SJC'; "ts=$($global:skewedTs).000"; '__CEC_CODE__:200' }
+  else { '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; '__CEC_CODE__:200' }
+}
+$v06Onl = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
+if (-not $v06Onl.checks.env.clockSkewWarning -or
+    -not ($v06Onl.findings | Where-Object { $_.id -eq 'system_clock_skew' -and $_.deduction -eq 10 }) -or
+    -not ($v06Onl.findings | Where-Object { $_.id -eq 'anthropic_aux_domain_issue' -and $_.deduction -eq 10 })) {
+  throw 'Windows v0.6.0 clock skew / aux domain split check failed'
 }

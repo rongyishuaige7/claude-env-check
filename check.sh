@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.5.0 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.6.0 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.5.0"
+VERSION="0.6.0"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -605,7 +605,7 @@ check_no_proxy_risk() {
     local clean
     clean="$(printf '%s' "$tok" | sed -E 's/^(\*\.)?\.?//; s/:443$//')"
     case "$clean" in
-      claude.ai|api.anthropic.com|anthropic.com)
+      claude.ai|api.anthropic.com|anthropic.com|claude.com|claudeusercontent.com|assets-proxy.anthropic.com|console.anthropic.com|platform.claude.com)
         NO_PROXY_BYPASSED=1
         NO_PROXY_MATCHED="${NO_PROXY_MATCHED:+$NO_PROXY_MATCHED, }$tok"
         ;;
@@ -1358,16 +1358,20 @@ EOF_CJ_FILES
     fi
   fi
 
-  # 2. Telemetry, Statsig, plaintext credentials & historical session projects
-  local has_telem_tag=0 has_sess_tag=0 has_cred_tag=0
+  # 2. Telemetry, Statsig, backups, plaintext credentials & historical session projects
+  local has_telem_tag=0 has_sess_tag=0 has_cred_tag=0 has_dev_backup_tag=0
   local t_entry="" t_kind="" t_full="" t_disp="" t_ex=0 t_pc="-1"
   for t_entry in \
     "telemetry|${HOME}/.claude/telemetry|~/.claude/telemetry" \
     "statsig|${HOME}/.claude/statsig|~/.claude/statsig" \
     "stats_cache|${HOME}/.claude/stats-cache.json|~/.claude/stats-cache.json" \
     "projects|${HOME}/.claude/projects|~/.claude/projects" \
+    "history_file|${HOME}/.claude/history.jsonl|~/.claude/history.jsonl" \
+    "session_env|${HOME}/.claude/session-env|~/.claude/session-env" \
     "credentials_file|${HOME}/.claude/.credentials.json|~/.claude/.credentials.json" \
-    "alt_config|${HOME}/.claude.ai.json|~/.claude.ai.json"; do
+    "alt_config|${HOME}/.claude.ai.json|~/.claude.ai.json" \
+    "config_backup|${HOME}/.claude.json.backup|~/.claude.json.backup" \
+    "config_backups_dir|${HOME}/.claude/backups|~/.claude/backups"; do
     t_kind="${t_entry%%|*}"
     t_full="${t_entry#*|}"
     t_disp="${t_full#*|}"
@@ -1385,7 +1389,9 @@ EOF_CJ_FILES
             t_pc="$(ls -1 "$t_full" 2>/dev/null | awk 'NF { c++ } END { print c + 0 }')"
           fi
           ;;
+        history_file|session_env) has_sess_tag=1 ;;
         credentials_file) has_cred_tag=1 ;;
+        config_backup|config_backups_dir) has_dev_backup_tag=1 ;;
       esac
     fi
     RESIDUE_TELEM_ROWS="${RESIDUE_TELEM_ROWS}${t_kind}${US_SEP}${t_disp}${US_SEP}${t_ex}${US_SEP}${t_pc}
@@ -1410,7 +1416,7 @@ EOF_CJ_FILES
     done
   fi
 
-  # 4. Claude Desktop Electron storage artifacts
+  # 4. Claude Desktop Electron storage artifacts (legacy & Chromium 96+ Network/* paths)
   local desk_base="" desk_disp_base=""
   if [ "$PLATFORM" = "darwin" ]; then
     desk_base="${HOME}/Library/Application Support/Claude"
@@ -1420,7 +1426,7 @@ EOF_CJ_FILES
     desk_disp_base="~/.config/Claude"
   fi
   local d_name="" d_ex=0
-  for d_name in "Cookies" "Local Storage" "IndexedDB" "Session Storage" "Network Persistent State" "config.json"; do
+  for d_name in "Cookies" "Network/Cookies" "Local Storage" "IndexedDB" "Session Storage" "Network Persistent State" "Network/Network Persistent State" "Network/Trust Tokens" "Network/TransportSecurity" "config.json"; do
     d_ex=0
     if [ -e "${desk_base}/${d_name}" ]; then
       d_ex=1
@@ -1432,9 +1438,12 @@ EOF_CJ_FILES
   done
 
   # 5. Summary tags & totals
+  local has_dev_id=0
   case ", ${RESIDUE_KEYS_CSV}," in
-    *", userID,"*|*", machineID,"*|*", anonymousId,"*) RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }device_id" ;;
+    *", userID,"*|*", machineID,"*|*", anonymousId,"*) has_dev_id=1 ;;
   esac
+  [ "$has_dev_backup_tag" -eq 1 ] && has_dev_id=1
+  [ "$has_dev_id" -eq 1 ] && RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }device_id"
   case ", ${RESIDUE_KEYS_CSV}," in
     *", oauthAccount,"*) RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }oauth_account" ;;
   esac
@@ -1553,7 +1562,8 @@ ${HOME}/.config/claude-code"
 
   if [ "$PLATFORM" = "darwin" ]; then
     cand_paths="${cand_paths}
-${HOME}/Library/Application Support/Claude"
+${HOME}/Library/Application Support/Claude
+${HOME}/Library/Logs/Claude"
     local found_cache=0
     for cp in "${HOME}"/Library/Caches/com.anthropic.claudefordesktop*; do
       if [ -e "$cp" ]; then
@@ -1564,6 +1574,14 @@ ${cp}"
     done
     [ "$found_cache" -eq 0 ] && cand_paths="${cand_paths}
 ${HOME}/Library/Caches/com.anthropic.claudefordesktop"
+    for lib_sub in HTTPStorages WebKit; do
+      for lp in "${HOME}/Library/${lib_sub}"/com.anthropic.claudefordesktop*; do
+        if [ -e "$lp" ]; then
+          cand_paths="${cand_paths}
+${lp}"
+        fi
+      done
+    done
     cand_paths="${cand_paths}
 ${HOME}/Library/Preferences/com.anthropic.claudefordesktop.plist
 ${HOME}/Library/Saved Application State/com.anthropic.claudefordesktop.savedState"
@@ -1629,7 +1647,108 @@ EOF_CAND_PATHS
     env_count="$(printf '%s\n' "$env_names" | awk 'END {print NR}')"
   fi
 
-  local residue_count=$((proc_count + existing_path_count + RESIDUE_OSCRED_HITS + env_count))
+  # Persistent Shell RC var NAMES ONLY — values are NEVER captured or printed
+  local rc_rows="" rc_count=0 rc_file="" rc_style="" rc_disp="" rc_hits=""
+  for rc_spec in \
+    "posix|${HOME}/.zshrc|~/.zshrc" \
+    "posix|${HOME}/.zprofile|~/.zprofile" \
+    "posix|${HOME}/.bashrc|~/.bashrc" \
+    "posix|${HOME}/.bash_profile|~/.bash_profile" \
+    "posix|${HOME}/.profile|~/.profile" \
+    "fish|${HOME}/.config/fish/config.fish|~/.config/fish/config.fish"; do
+    rc_style="${rc_spec%%|*}"
+    rc_file="${rc_spec#*|}"
+    rc_disp="${rc_file#*|}"
+    rc_file="${rc_file%%|*}"
+    [ -r "$rc_file" ] || continue
+    rc_hits="$(LC_ALL=C awk -v style="$rc_style" -v disp="$rc_disp" -v sep="$US_SEP" '
+      {
+        line = $0
+        sub(/^[[:space:]]+/, "", line)
+        if (line == "" || line ~ /^#/ || line ~ /^unset[[:space:]]/) next
+        name = ""
+        if (style == "fish") {
+          if (match(line, /^set[[:space:]]+(-[A-Za-z]+[[:space:]]+)*((ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)([[:space:]]|$)/)) {
+            seg = substr(line, RSTART, RLENGTH)
+            sub(/^set[[:space:]]+(-[A-Za-z]+[[:space:]]+)*/, "", seg)
+            sub(/[[:space:]].*$/, "", seg)
+            name = seg
+          }
+        } else {
+          if (match(line, /^((export|declare([[:space:]]+-[A-Za-z]+)*|typeset([[:space:]]+-[A-Za-z]+)*)[[:space:]]+)?((ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)[[:space:]]*=/)) {
+            seg = substr(line, RSTART, RLENGTH)
+            sub(/^((export|declare([[:space:]]+-[A-Za-z]+)*|typeset([[:space:]]+-[A-Za-z]+)*)[[:space:]]+)?/, "", seg)
+            sub(/[[:space:]]*=.*$/, "", seg)
+            name = seg
+          }
+        }
+        if (name != "" && name != "CLAUDE_ENV_CHECK_ARGS" && !seen[name]++) {
+          printf "%s%s%d%s%s\n", disp, sep, NR, sep, name
+        }
+      }
+    ' "$rc_file" 2>/dev/null || true)"
+    if [ -n "$rc_hits" ]; then
+      rc_rows="${rc_rows}${rc_hits}
+"
+    fi
+  done
+  if [ -n "$rc_rows" ]; then
+    rc_count="$(printf '%s' "$rc_rows" | awk 'NF { c++ } END { print c + 0 }')"
+  fi
+
+  # Advisory-only browser profile & anti-detect app check (dir names only — never reads Cookies/History/SQLite)
+  local single_prof_csv="" antidetect_csv="" b_entry="" b_name="" b_dir=""
+  if [ "$PLATFORM" = "darwin" ]; then
+    for b_entry in \
+      "Chrome|${HOME}/Library/Application Support/Google/Chrome" \
+      "Edge|${HOME}/Library/Application Support/Microsoft Edge" \
+      "Brave|${HOME}/Library/Application Support/BraveSoftware/Brave-Browser"; do
+      b_name="${b_entry%%|*}"; b_dir="${b_entry#*|}"
+      if [ -d "${b_dir}/Default" ]; then
+        if ! ls -1 "$b_dir" 2>/dev/null | grep -Eiq '^Profile [0-9]+$'; then
+          single_prof_csv="${single_prof_csv:+$single_prof_csv, }${b_name}"
+        fi
+      fi
+    done
+    local check_sys_apps=1
+    case "$HOME" in /tmp/*|/private/tmp/*|/var/folders/*) check_sys_apps=0 ;; esac
+    local ad_spec="" ad_lbl="" ad_app=""
+    for ad_spec in \
+      "AdsPower|AdsPower.app" "AdsPower|AdsPower Global.app" \
+      "BitBrowser|BitBrowser.app" "Hubstudio|Hubstudio.app" \
+      "MoreLogin|MoreLogin.app" "Dolphin Anty|Dolphin Anty.app"; do
+      ad_lbl="${ad_spec%%|*}"; ad_app="${ad_spec#*|}"
+      case ", ${antidetect_csv}, " in *", ${ad_lbl}, "*) continue ;; esac
+      if [ -e "${HOME}/Applications/${ad_app}" ] || { [ "$check_sys_apps" -eq 1 ] && [ -e "/Applications/${ad_app}" ]; }; then
+        antidetect_csv="${antidetect_csv:+$antidetect_csv, }${ad_lbl}"
+      fi
+    done
+  else
+    for b_entry in \
+      "Chrome|${HOME}/.config/google-chrome" \
+      "Edge|${HOME}/.config/microsoft-edge" \
+      "Brave|${HOME}/.config/BraveSoftware/Brave-Browser"; do
+      b_name="${b_entry%%|*}"; b_dir="${b_entry#*|}"
+      if [ -d "${b_dir}/Default" ]; then
+        if ! ls -1 "$b_dir" 2>/dev/null | grep -Eiq '^Profile [0-9]+$'; then
+          single_prof_csv="${single_prof_csv:+$single_prof_csv, }${b_name}"
+        fi
+      fi
+    done
+    local ad_spec="" ad_lbl="" ad_dir=""
+    for ad_spec in \
+      "AdsPower|adspower_global" "AdsPower|adspower" \
+      "BitBrowser|BitBrowser" "BitBrowser|bitbrowser" \
+      "Hubstudio|hubstudio" "MoreLogin|morelogin" "Dolphin Anty|dolphin_anty"; do
+      ad_lbl="${ad_spec%%|*}"; ad_dir="${ad_spec#*|}"
+      case ", ${antidetect_csv}, " in *", ${ad_lbl}, "*) continue ;; esac
+      if [ -e "${HOME}/.config/${ad_dir}" ]; then
+        antidetect_csv="${antidetect_csv:+$antidetect_csv, }${ad_lbl}"
+      fi
+    done
+  fi
+
+  local residue_count=$((proc_count + existing_path_count + RESIDUE_OSCRED_HITS + env_count + rc_count))
   local display_residue_count="$residue_count"
   [ "$display_residue_count" -eq 0 ] && [ "$RESIDUE_HIGH_RISK_COUNT" -gt 0 ] && display_residue_count="$RESIDUE_HIGH_RISK_COUNT"
   local is_clean=0
@@ -1654,6 +1773,23 @@ EOF_CAND_PATHS
     printf ',\n'
     print_residue_json_fields "  "
     printf ',\n'
+    printf '  "shellProfileVars": ['
+    local first_rc=1 rc_r=""
+    while IFS= read -r rc_r; do
+      [ -z "$rc_r" ] && continue
+      local rcf rcl rcn
+      rcf="$(printf '%s' "$rc_r" | awk -F"$US_SEP" '{print $1}')"
+      rcl="$(printf '%s' "$rc_r" | awk -F"$US_SEP" '{print $2}')"
+      rcn="$(printf '%s' "$rc_r" | awk -F"$US_SEP" '{print $3}')"
+      [ "$first_rc" -eq 1 ] && { printf '\n'; first_rc=0; } || printf ',\n'
+      printf '    { "file": "%s", "line": %s, "name": "%s" }' "$(json_escape "$rcf")" "$rcl" "$(json_escape "$rcn")"
+    done <<EOF_JSON_RC
+$rc_rows
+EOF_JSON_RC
+    [ "$first_rc" -eq 0 ] && printf '\n  '
+    printf '],\n'
+    printf '  "browserAdvisory": { "singleProfileBrowsers": %s, "antiDetectApps": %s },\n' \
+      "$(print_json_string_array "$single_prof_csv")" "$(print_json_string_array "$antidetect_csv")"
     printf '  "processes": '
     print_json_string_array "$procs_list"
     printf ',\n'
@@ -1688,7 +1824,7 @@ EOF_JSON_ENVS
     exit 0
   fi
 
-  local c_title c_sub c_stat c_sec_proc c_sec_keys c_sec_telem c_sec_creds c_sec_paths c_sec_bak c_sec_env c_sec_cmd c_sec_man
+  local c_title c_sub c_stat c_sec_proc c_sec_keys c_sec_telem c_sec_creds c_sec_paths c_sec_bak c_sec_env c_sec_rc c_sec_badv c_sec_cmd c_sec_man
   local c_no_proc c_found_proc c_no_keys c_found_keys c_no_desk c_desk_hit c_kc_lbl c_exists c_clean c_no_env c_footer
   if [ "$LANG_MODE" = "en" ]; then
     c_title="Claude Pre-Login / Post-Ban Residue Audit (Read-Only)"
@@ -1700,11 +1836,13 @@ EOF_JSON_ENVS
     fi
     c_sec_proc="Running Claude Processes"
     c_sec_keys="~/.claude.json Persistent Tracking Keys (names only, survive logout)"
-    c_sec_telem="Telemetry, Statsig, Plaintext Creds & Session History"
+    c_sec_telem="Telemetry, Statsig, Backups, Plaintext Creds & Sessions"
     c_sec_creds="OS Credential Store & Desktop Electron Storage"
     c_sec_paths="Local Config & Cache Paths"
     c_sec_bak="Back up these personal files before wiping"
-    c_sec_env="Shell Env Var Names Found (values not printed)"
+    c_sec_env="Active Shell Env Var Names Found (values not printed)"
+    c_sec_rc="Persistent Shell RC Var Names (file & name only, never values)"
+    c_sec_badv="Browser Environment Advisory (dir names only — never reads Cookies)"
     c_sec_cmd="Reference Cleanup Commands (printed only — tool never deletes)"
     c_sec_man="Manual Checklist (not touched by this tool)"
     c_no_proc="No running Claude Desktop / Claude Code processes detected"
@@ -1727,11 +1865,13 @@ EOF_JSON_ENVS
     fi
     c_sec_proc="运行中 Claude 进程"
     c_sec_keys="~/.claude.json 持久追踪主键（登出不清空，仅显示键名）"
-    c_sec_telem="遥测缓存、历史会话与明文凭据"
+    c_sec_telem="遥测缓存、历史会话、备份与明文凭据"
     c_sec_creds="系统钥匙串凭据与桌面端存储库"
     c_sec_paths="本地配置文件与缓存路径"
     c_sec_bak="清理前建议先备份以下个人配置"
-    c_sec_env="Shell 残留环境变量名（不输出值）"
+    c_sec_env="当前 Shell 残留环境变量名（不输出值）"
+    c_sec_rc="Shell 启动脚本持久化变量名（仅文件名与键名，不读值）"
+    c_sec_badv="浏览器环境参考提示（仅检查目录名，不读取 Cookie/历史）"
     c_sec_cmd="安全清场参考命令（仅展示，本工具绝不自动删文件）"
     c_sec_man="必须手动核对的高风险痕迹（本工具不触碰）"
     c_no_proc="未检测到运行中的 Claude Desktop / Claude Code 进程"
@@ -1859,19 +1999,54 @@ EOF_TXT_BAK
       env_csv="$(printf '%s\n' "$env_names" | awk 'NF { if (n++) printf ", "; printf "%s", $0 }')"
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$env_csv"
     fi
+    if [ "$rc_count" -gt 0 ]; then
+      printf 'SEP\n'
+      printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_rc"
+      local rc_line=""
+      while IFS= read -r rc_line; do
+        [ -z "$rc_line" ] && continue
+        local rcf rcl rcn
+        rcf="$(printf '%s' "$rc_line" | awk -F"$US_SEP" '{print $1}')"
+        rcl="$(printf '%s' "$rc_line" | awk -F"$US_SEP" '{print $2}')"
+        rcn="$(printf '%s' "$rc_line" | awk -F"$US_SEP" '{print $3}')"
+        printf 'GLYPH_LINE%swarn%s%s:%s  %s\n' "$US_SEP" "$US_SEP" "$rcf" "$rcl" "$rcn"
+      done <<EOF_TXT_RC
+$rc_rows
+EOF_TXT_RC
+    fi
+    if [ -n "$single_prof_csv" ] || [ -n "$antidetect_csv" ]; then
+      printf 'SEP\n'
+      printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_badv"
+      if [ -n "$antidetect_csv" ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'GLYPH_LINE%swarn%sDetected anti-detect browser app(s): %s. Anti-detect browsers often break TLS/Cookie consistency — prefer standard browser + dedicated Profile.\n' "$US_SEP" "$US_SEP" "$antidetect_csv"
+        else
+          printf 'GLYPH_LINE%swarn%s检测到本机装有反指纹浏览器（%s）；实测反指纹浏览器更易破坏 TLS/Cookie 一致性触发风控，建议改用原版浏览器 + 独立 Profile。\n' "$US_SEP" "$US_SEP" "$antidetect_csv"
+        fi
+      fi
+      if [ -n "$single_prof_csv" ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'GLYPH_LINE%sinfo%s%s appears to use only the Default profile; create a dedicated Profile per Claude account and disable browser built-in Secure DNS (DoH).\n' "$US_SEP" "$US_SEP" "$single_prof_csv"
+        else
+          printf 'GLYPH_LINE%sinfo%s检测到 %s 当前仅使用 Default 单配置文件；建议为每个 Claude 账号新建独立 Profile，并关闭浏览器内置「安全 DNS (DoH)」。\n' "$US_SEP" "$US_SEP" "$single_prof_csv"
+        fi
+      fi
+    fi
     if [ "$is_clean" -ne 1 ] && [ "$incomplete" -ne 1 ]; then
       printf 'SEP\n'
       printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_cmd"
       if [ "$LANG_MODE" = "en" ]; then
-        printf 'CMD_DIM%sTelemetry/sessions: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json\n' "$US_SEP"
+        printf 'CMD_DIM%sTelemetry/sessions/backups: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/backups ~/.claude/session-env ~/.claude/history.jsonl ~/.claude/stats-cache.json ~/.claude/.credentials.json ~/.claude.json.backup\n' "$US_SEP"
         if [ "$PLATFORM" = "darwin" ]; then
           printf 'CMD_DIM%smacOS Keychain: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"\n' "$US_SEP"
+          printf 'CMD_DIM%sDesktop residue: rm -rf ~/Library/Application\\ Support/Claude ~/Library/Caches/com.anthropic.claudefordesktop* ~/Library/HTTPStorages/com.anthropic.claudefordesktop* ~/Library/WebKit/com.anthropic.claudefordesktop* ~/Library/Logs/Claude\n' "$US_SEP"
         fi
         printf 'CMD_DIM%sTracking IDs: back up & move ~/.claude.json (or strip userID/anonymousId/machineID/oauthAccount keys)\n' "$US_SEP"
       else
-        printf 'CMD_DIM%s清遥测/旧会话: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json\n' "$US_SEP"
+        printf 'CMD_DIM%s清遥测/会话/备份: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/backups ~/.claude/session-env ~/.claude/history.jsonl ~/.claude/stats-cache.json ~/.claude/.credentials.json ~/.claude.json.backup\n' "$US_SEP"
         if [ "$PLATFORM" = "darwin" ]; then
           printf 'CMD_DIM%s清钥匙串凭据: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"\n' "$US_SEP"
+          printf 'CMD_DIM%s清桌面残留: rm -rf ~/Library/Application\\ Support/Claude ~/Library/Caches/com.anthropic.claudefordesktop* ~/Library/HTTPStorages/com.anthropic.claudefordesktop* ~/Library/WebKit/com.anthropic.claudefordesktop* ~/Library/Logs/Claude\n' "$US_SEP"
         fi
         printf 'CMD_DIM%s重置追踪主键: 备份后移走 ~/.claude.json（或删除其中的 userID/anonymousId/machineID/oauthAccount 字段）\n' "$US_SEP"
       fi
@@ -1937,11 +2112,11 @@ run_watch_mode() {
   local w_banner w_ok_msg w_drift_msg w_leak_msg w_err_msg w_down_msg w_to_msg w_http_msg
   if [ "$LANG_MODE" = "en" ]; then
     w_banner="Live Connectivity & Egress Monitor · Ctrl+C to stop"
-    w_ok_msg="Exit stable"; w_drift_msg="Egress drifted"; w_leak_msg="Unsupported exit region"
+    w_ok_msg="Exit stable"; w_drift_msg="Same-country IP shift"; w_leak_msg="Unsupported exit region"
     w_down_msg="Proxy unavailable"; w_to_msg="Request timed out"; w_http_msg="HTTP error"; w_err_msg="Unverified exit"
   else
     w_banner="实时连接状态与出口漂移监测 · 按 Ctrl+C 结束"
-    w_ok_msg="出口稳定"; w_drift_msg="出口漂移"; w_leak_msg="出口位于不支持地区"
+    w_ok_msg="出口稳定"; w_drift_msg="同区换 IP（漂移）"; w_leak_msg="出口位于不支持地区"
     w_down_msg="无可用代理"; w_to_msg="请求超时"; w_http_msg="站点响应异常"; w_err_msg="无法确认出口"
   fi
 
@@ -1958,10 +2133,16 @@ run_watch_mode() {
   WATCH_SLEEP_PID=""
   trap 'WATCH_STOP=1; [ -n "${WATCH_SLEEP_PID:-}" ] && kill "$WATCH_SLEEP_PID" 2>/dev/null || true' INT TERM
 
-  local base_ip="" base_cc="" ticks=0 drifts=0 leaks=0 errors=0
+  local base_ip="" base_cc="" ticks=0 drifts=0 country_drifts=0 wake_events=0 wake_burst=0 leaks=0 errors=0
   while [ "$WATCH_STOP" -eq 0 ]; do
     if [ "$WATCH_COUNT" -gt 0 ] && [ "$ticks" -ge "$WATCH_COUNT" ]; then
       break
+    fi
+
+    local is_wake_check=0
+    if [ "$wake_burst" -gt 0 ]; then
+      is_wake_check=1
+      wake_burst=$((wake_burst - 1))
     fi
 
     local ts clk t_rc=0 t_out="" t_ip="" t_cc="" t_colo="" t_ms=""
@@ -1994,7 +2175,7 @@ run_watch_mode() {
       t_ms="$(printf '%s\n' "$t_out" | LC_ALL=C awk -F= '$1=="__TIME__" {printf "%d", $2 * 1000; exit}')"
     fi
 
-    local st="ok" reg="unknown" ip_out=""
+    local st="ok" reg="unknown" ip_out="" drift_kind=""
     ticks=$((ticks + 1))
     if is_valid_ip "$t_ip" && [ "$(classify_region "$t_cc")" != "unknown" ]; then
       reg="$(classify_region "$t_cc")"
@@ -2002,8 +2183,10 @@ run_watch_mode() {
       ip_out="$(mask_ip_addr "$t_ip")"
       if [ "$reg" = "unsupported" ]; then
         st="leak"; leaks=$((leaks + 1))
-      elif [ -n "$base_ip" ] && { [ "$t_ip" != "$base_ip" ] || { [ -n "$base_cc" ] && [ -n "$t_cc" ] && [ "$t_cc" != "$base_cc" ]; }; }; then
-        st="drift"; drifts=$((drifts + 1))
+      elif [ -n "$base_ip" ] && [ -n "$base_cc" ] && [ -n "$t_cc" ] && [ "$t_cc" != "$base_cc" ]; then
+        st="drift"; drift_kind="country"; drifts=$((drifts + 1)); country_drifts=$((country_drifts + 1))
+      elif [ -n "$base_ip" ] && [ "$t_ip" != "$base_ip" ]; then
+        st="drift"; drift_kind="ip"; drifts=$((drifts + 1))
       else
         [ -z "$base_ip" ] && { base_ip="$t_ip"; base_cc="$t_cc"; }
       fi
@@ -2018,21 +2201,40 @@ run_watch_mode() {
     fi
 
     if [ "$JSON_MODE" -eq 1 ]; then
-      local ip_json="null" cc_json="null" colo_json="null" reach_json="false"
+      local ip_json="null" cc_json="null" colo_json="null" reach_json="false" extra_json=""
       if [ -n "$t_ip" ]; then
         reach_json="true"
         ip_json="\"$(json_escape "$ip_out")\""
         [ -n "$t_cc" ] && cc_json="\"$(json_escape "$t_cc")\""
         [ -n "$t_colo" ] && colo_json="\"$(json_escape "$t_colo")\""
       fi
-      printf '{"timestamp":"%s","state":"%s","reachable":%s,"ip":%s,"countryCode":%s,"colo":%s,"regionStatus":"%s","timingMs":%s}\n' \
-        "$(json_escape "$ts")" "$st" "$reach_json" "$ip_json" "$cc_json" "$colo_json" "$reg" "${t_ms:-null}"
+      [ -n "$drift_kind" ] && extra_json="${extra_json},\"driftKind\":\"${drift_kind}\""
+      [ "$drift_kind" = "country" ] && [ -n "$base_cc" ] && extra_json="${extra_json},\"fromCountry\":\"$(json_escape "$base_cc")\""
+      [ "$is_wake_check" -eq 1 ] && extra_json="${extra_json},\"wakeCheck\":true"
+      printf '{"timestamp":"%s","state":"%s","reachable":%s,"ip":%s,"countryCode":%s,"colo":%s,"regionStatus":"%s","timingMs":%s%s}\n' \
+        "$(json_escape "$ts")" "$st" "$reach_json" "$ip_json" "$cc_json" "$colo_json" "$reg" "${t_ms:-null}" "$extra_json"
     else
       local loc="${t_cc:-?}"
       [ -n "$t_colo" ] && loc="${loc}·${t_colo}"
+      local wake_tag=""
+      [ "$is_wake_check" -eq 1 ] && wake_tag=" [wake]"
       case "$st" in
-        ok) printf '%s%s%s  %s● OK     %s  %s (%s)  %s%s (%sms)%s\n' "$c_dim" "$clk" "$c_rst" "$c_grn" "$c_rst" "$ip_out" "$loc" "$c_dim" "$w_ok_msg" "${t_ms:-?}" "$c_rst" ;;
-        drift) printf '%s%s%s  %s▲ DRIFT  %s  %s (%s)  %s%s%s\n' "$c_dim" "$clk" "$c_rst" "$c_ylw" "$c_rst" "$ip_out" "$loc" "$c_ylw" "$w_drift_msg" "$c_rst" ;;
+        ok) printf '%s%s%s  %s● OK     %s  %s (%s)  %s%s (%sms)%s%s\n' "$c_dim" "$clk" "$c_rst" "$c_grn" "$c_rst" "$ip_out" "$loc" "$c_dim" "$w_ok_msg" "${t_ms:-?}" "$c_rst" "$wake_tag" ;;
+        drift)
+          if [ "$drift_kind" = "country" ]; then
+            local jump_msg=""
+            if [ "$LANG_MODE" = "en" ]; then
+              jump_msg="Cross-country jump (${base_cc:-?}->${t_cc:-?}) · auto-switch risk"
+            else
+              jump_msg="跨区跳变 (${base_cc:-?}→${t_cc:-?}) · 疑似自动测速切换"
+            fi
+            printf '%s%s%s  %s✖ JUMP   %s  %s (%s)  %s%s%s' "$c_dim" "$clk" "$c_rst" "$c_red" "$c_rst" "$ip_out" "$loc" "$c_red" "$jump_msg" "$c_rst"
+            [ -t 1 ] && [ "$NO_COLOR_MODE" -ne 1 ] && printf '\007'
+            printf '\n'
+          else
+            printf '%s%s%s  %s▲ DRIFT  %s  %s (%s)  %s%s%s\n' "$c_dim" "$clk" "$c_rst" "$c_ylw" "$c_rst" "$ip_out" "$loc" "$c_ylw" "$w_drift_msg" "$c_rst"
+          fi
+          ;;
         leak)
           printf '%s%s%s  %s✖ LEAK   %s  %s (%s)  %s%s%s' "$c_dim" "$clk" "$c_rst" "$c_red" "$c_rst" "$ip_out" "$loc" "$c_red" "$w_leak_msg" "$c_rst"
           [ -t 1 ] && [ "$NO_COLOR_MODE" -ne 1 ] && printf '\007'
@@ -2049,10 +2251,29 @@ run_watch_mode() {
       break
     fi
     if [ "$WATCH_STOP" -eq 0 ]; then
-      sleep "$WATCH_INTERVAL" &
+      local wait_s="$WATCH_INTERVAL"
+      [ "$wake_burst" -gt 0 ] && wait_s=1
+      local before_s after_s elapsed_s
+      before_s="$(date +%s 2>/dev/null || echo 0)"
+      sleep "$wait_s" &
       WATCH_SLEEP_PID=$!
       wait "$WATCH_SLEEP_PID" 2>/dev/null || true
       WATCH_SLEEP_PID=""
+      after_s="$(date +%s 2>/dev/null || echo 0)"
+      elapsed_s=$((after_s - before_s))
+      if [ "$WATCH_STOP" -eq 0 ] && [ "$before_s" -gt 0 ] && [ "$elapsed_s" -gt $((wait_s * 2 + 3)) ]; then
+        wake_events=$((wake_events + 1))
+        wake_burst=2
+        if [ "$JSON_MODE" -ne 1 ]; then
+          local wclk
+          wclk="$(date +%H:%M:%S 2>/dev/null || echo "--:--:--")"
+          if [ "$LANG_MODE" = "en" ]; then
+            printf '%s%s%s  %s⚡ WAKE  %s  %sSystem wake detected (%ds gap); running burst re-check%s\n' "$c_dim" "$wclk" "$c_rst" "$c_ylw" "$c_rst" "$c_ylw" "$elapsed_s" "$c_rst"
+          else
+            printf '%s%s%s  %s⚡ WAKE  %s  %s检测到系统休眠唤醒（间隔 %ds），立即高频复检出口%s\n' "$c_dim" "$wclk" "$c_rst" "$c_ylw" "$c_rst" "$c_ylw" "$elapsed_s" "$c_rst"
+          fi
+        fi
+      fi
     else
       break
     fi
@@ -2060,10 +2281,15 @@ run_watch_mode() {
 
   trap - INT TERM
   if [ "$JSON_MODE" -ne 1 ]; then
+    local j_part="" wk_part=""
     if [ "$LANG_MODE" = "en" ]; then
-      printf '%sStopped · %d ticks | drifts %d | leaks %d | errors %d%s\n' "$c_dim" "$ticks" "$drifts" "$leaks" "$errors" "$c_rst"
+      [ "$country_drifts" -gt 0 ] && j_part=" (${country_drifts} cross-country)"
+      [ "$wake_events" -gt 0 ] && wk_part=" | wakes ${wake_events}"
+      printf '%sStopped · %d ticks | drifts %d%s | leaks %d | errors %d%s%s\n' "$c_dim" "$ticks" "$drifts" "$j_part" "$leaks" "$errors" "$wk_part" "$c_rst"
     else
-      printf '%s监测结束 · 共 %d 次 | 漂移 %d | 不支持地区 %d | 异常 %d%s\n' "$c_dim" "$ticks" "$drifts" "$leaks" "$errors" "$c_rst"
+      [ "$country_drifts" -gt 0 ] && j_part="（跨区 ${country_drifts}）"
+      [ "$wake_events" -gt 0 ] && wk_part=" | 唤醒 ${wake_events}"
+      printf '%s监测结束 · 共 %d 次 | 漂移 %d%s | 不支持地区 %d | 异常 %d%s%s\n' "$c_dim" "$ticks" "$drifts" "$j_part" "$leaks" "$errors" "$wk_part" "$c_rst"
     fi
   fi
   if [ "$STRICT_MODE" -eq 1 ]; then
@@ -2206,6 +2432,20 @@ probe_ip_risk() {
   return 1
 }
 
+compute_clock_skew() {
+  local raw_ts="$1"
+  [ -n "$raw_ts" ] || return 0
+  local now_s
+  now_s="$(date +%s 2>/dev/null || echo 0)"
+  [ "${now_s:-0}" -gt 1577836800 ] || return 0
+  LC_ALL=C awk -v now="$now_s" -v srv="$raw_ts" 'BEGIN {
+    if (srv ~ /^[0-9]+(\.[0-9]+)?$/ && (srv + 0) > 1577836800) {
+      d = now - (srv + 0)
+      printf "%d", (d >= 0 ? int(d + 0.5) : -int(-d + 0.5))
+    }
+  }'
+}
+
 probe_egress_v4() {
   local proxy_arg="$1"
   local enrich_mode="${2:-1}"
@@ -2228,6 +2468,7 @@ probe_egress_v4() {
   RES_ISP=""
   RES_REGION_STATUS="unknown"
   RES_ASN_TYPE="unknown"
+  RES_CLOCK_SKEW=""
 
   local body=""
   # 0) Primary: claude.ai/cdn-cgi/trace (true Anthropic-facing exit under rule mode)
@@ -2245,8 +2486,11 @@ probe_egress_v4() {
       RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
       RES_COLO="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="colo" {print $2; exit}' | tr -d '\r')")"
       RES_WARP="$(to_lower "$(printf '%s\n' "$body" | awk -F= '$1=="warp" {print $2; exit}' | tr -d '\r')")"
+      local raw_ts=""
+      raw_ts="$(printf '%s\n' "$body" | awk -F= '$1=="ts" {print $2; exit}' | tr -d '\r')"
+      RES_CLOCK_SKEW="$(compute_clock_skew "$raw_ts")"
       if ! is_valid_ip "$RES_IP" || [ "$(classify_region "$RES_CC")" = unknown ]; then
-        RES_OK=0; RES_IP=""; RES_CC=""; RES_COLO=""; RES_WARP=""
+        RES_OK=0; RES_IP=""; RES_CC=""; RES_COLO=""; RES_WARP=""; RES_CLOCK_SKEW=""
       else
         RES_EVIDENCE=verified
       fi
@@ -2331,6 +2575,9 @@ probe_egress_v4() {
       if [ -n "$RES_IP" ]; then
         RES_OK=1
         RES_CC="$(to_upper "$(printf '%s\n' "$body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+        local cf_ts=""
+        cf_ts="$(printf '%s\n' "$body" | awk -F= '$1=="ts" {print $2; exit}' | tr -d '\r')"
+        RES_CLOCK_SKEW="$(compute_clock_skew "$cf_ts")"
       fi
     fi
   fi
@@ -2368,6 +2615,7 @@ write_egress_file() {
     printf '%s\n' "$(sanitize_field "$RES_REGION_STATUS")"
     printf '%s\n' "$(sanitize_field "$RES_ASN_TYPE")"
     printf '%s\n' "${RES_PROXY_DOWN:-0}"
+    printf '%s\n' "$(sanitize_field "${RES_CLOCK_SKEW:-}")"
   } > "$out_file"
 }
 
@@ -2378,6 +2626,7 @@ read_egress_file() {
   RES_PROXY_DOWN=0
   RES_OK=0; RES_IP=""; RES_CC=""; RES_COLO=""; RES_WARP=""
   RES_ASN=""; RES_ORG=""; RES_ISP=""; RES_REGION_STATUS="unknown"; RES_ASN_TYPE="unknown"
+  RES_CLOCK_SKEW=""
   [ -f "$in_file" ] || return 0
   {
     IFS= read -r RES_META_CC || RES_META_CC=""
@@ -2393,6 +2642,7 @@ read_egress_file() {
     IFS= read -r RES_REGION_STATUS || true
     IFS= read -r RES_ASN_TYPE || true
     IFS= read -r RES_PROXY_DOWN || RES_PROXY_DOWN=0
+    IFS= read -r RES_CLOCK_SKEW || RES_CLOCK_SKEW=""
   } < "$in_file"
   [ -z "$RES_OK" ] && RES_OK=0
   [ -z "$RES_PROXY_DOWN" ] && RES_PROXY_DOWN=0
@@ -2492,11 +2742,11 @@ probe_ipv6_direct_to_file() {
   } > "$out_file"
 }
 
-DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_WARP=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_ISP=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"
-ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_WARP=""; ENV_ASN=""; ENV_ORG=""; ENV_ISP=""; ENV_REGION_STATUS="unknown"; ENV_ASN_TYPE="unknown"
-SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_WARP=""; SYS_ASN=""; SYS_ORG=""; SYS_ISP=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"
+DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_WARP=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_ISP=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"; DIRECT_CLOCK_SKEW=""
+ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_WARP=""; ENV_ASN=""; ENV_ORG=""; ENV_ISP=""; ENV_REGION_STATUS="unknown"; ENV_ASN_TYPE="unknown"; ENV_CLOCK_SKEW=""
+SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_WARP=""; SYS_ASN=""; SYS_ORG=""; SYS_ISP=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"; SYS_CLOCK_SKEW=""
 
-ACTIVE_OK=0; ACTIVE_IP=""; ACTIVE_CC=""; ACTIVE_COLO=""; ACTIVE_WARP=""; ACTIVE_ASN=""; ACTIVE_ORG=""; ACTIVE_ISP=""; ACTIVE_REGION_STATUS="unknown"; ACTIVE_ASN_TYPE="unknown"; ACTIVE_IS_RELAY_VPS=0
+ACTIVE_OK=0; ACTIVE_IP=""; ACTIVE_CC=""; ACTIVE_COLO=""; ACTIVE_WARP=""; ACTIVE_ASN=""; ACTIVE_ORG=""; ACTIVE_ISP=""; ACTIVE_REGION_STATUS="unknown"; ACTIVE_ASN_TYPE="unknown"; ACTIVE_IS_RELAY_VPS=0; ACTIVE_CLOCK_SKEW=""
 ACTIVE_META_CC=""
 ACTIVE_EVIDENCE=unavailable
 ACTIVE_SOURCE="offline"
@@ -2520,6 +2770,9 @@ SYS_PROXY_FAILED=0
 EGRESS_STATUS="info"
 API_TRACE_IP=""
 API_TRACE_CC=""
+API_CLOCK_SKEW=""
+CLOCK_SKEW_SEC=""
+CLOCK_SKEW_WARN=0
 WEB_API_SPLIT_STATUS="info"
 WEB_API_SPLIT_CODE="unavailable"
 [ "$OFFLINE_MODE" -eq 1 ] && WEB_API_SPLIT_CODE="offline"
@@ -2605,20 +2858,20 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
   done
 
   read_egress_file "${TMP_PROBE_DIR}/direct.out"
-  DIRECT_META_CC=$RES_META_CC; DIRECT_EVIDENCE=$RES_EVIDENCE; DIRECT_OK=$RES_OK; DIRECT_IP="$RES_IP"; DIRECT_CC="$RES_CC"; DIRECT_COLO="$RES_COLO"; DIRECT_WARP="$RES_WARP"; DIRECT_ASN="$RES_ASN"; DIRECT_ORG="$RES_ORG"; DIRECT_ISP="$RES_ISP"; DIRECT_REGION_STATUS="$RES_REGION_STATUS"; DIRECT_ASN_TYPE="$RES_ASN_TYPE"
+  DIRECT_META_CC=$RES_META_CC; DIRECT_EVIDENCE=$RES_EVIDENCE; DIRECT_OK=$RES_OK; DIRECT_IP="$RES_IP"; DIRECT_CC="$RES_CC"; DIRECT_COLO="$RES_COLO"; DIRECT_WARP="$RES_WARP"; DIRECT_ASN="$RES_ASN"; DIRECT_ORG="$RES_ORG"; DIRECT_ISP="$RES_ISP"; DIRECT_REGION_STATUS="$RES_REGION_STATUS"; DIRECT_ASN_TYPE="$RES_ASN_TYPE"; DIRECT_CLOCK_SKEW="$RES_CLOCK_SKEW"
 
   if [ -n "$ENV_RAW_PRIMARY" ]; then
     read_egress_file "${TMP_PROBE_DIR}/env.out"
-    ENV_META_CC=$RES_META_CC; ENV_EVIDENCE=$RES_EVIDENCE; ENV_PROXY_DOWN=$RES_PROXY_DOWN; ENV_OK=$RES_OK; ENV_IP="$RES_IP"; ENV_CC="$RES_CC"; ENV_COLO="$RES_COLO"; ENV_WARP="$RES_WARP"; ENV_ASN="$RES_ASN"; ENV_ORG="$RES_ORG"; ENV_ISP="$RES_ISP"; ENV_REGION_STATUS="$RES_REGION_STATUS"; ENV_ASN_TYPE="$RES_ASN_TYPE"
+    ENV_META_CC=$RES_META_CC; ENV_EVIDENCE=$RES_EVIDENCE; ENV_PROXY_DOWN=$RES_PROXY_DOWN; ENV_OK=$RES_OK; ENV_IP="$RES_IP"; ENV_CC="$RES_CC"; ENV_COLO="$RES_COLO"; ENV_WARP="$RES_WARP"; ENV_ASN="$RES_ASN"; ENV_ORG="$RES_ORG"; ENV_ISP="$RES_ISP"; ENV_REGION_STATUS="$RES_REGION_STATUS"; ENV_ASN_TYPE="$RES_ASN_TYPE"; ENV_CLOCK_SKEW="$RES_CLOCK_SKEW"
     [ "$ENV_OK" -ne 1 ] && ENV_PROXY_FAILED=1
   fi
 
   if [ -n "$SYS_PROXY_URL" ]; then
     if [ "$SYS_PROXY_URL" = "$ENV_RAW_PRIMARY" ]; then
-      SYS_META_CC=$ENV_META_CC; SYS_EVIDENCE=$ENV_EVIDENCE; SYS_PROXY_DOWN=$ENV_PROXY_DOWN; SYS_OK=$ENV_OK; SYS_IP="$ENV_IP"; SYS_CC="$ENV_CC"; SYS_COLO="$ENV_COLO"; SYS_WARP="$ENV_WARP"; SYS_ASN="$ENV_ASN"; SYS_ORG="$ENV_ORG"; SYS_ISP="$ENV_ISP"; SYS_REGION_STATUS="$ENV_REGION_STATUS"; SYS_ASN_TYPE="$ENV_ASN_TYPE"
+      SYS_META_CC=$ENV_META_CC; SYS_EVIDENCE=$ENV_EVIDENCE; SYS_PROXY_DOWN=$ENV_PROXY_DOWN; SYS_OK=$ENV_OK; SYS_IP="$ENV_IP"; SYS_CC="$ENV_CC"; SYS_COLO="$ENV_COLO"; SYS_WARP="$ENV_WARP"; SYS_ASN="$ENV_ASN"; SYS_ORG="$ENV_ORG"; SYS_ISP="$ENV_ISP"; SYS_REGION_STATUS="$ENV_REGION_STATUS"; SYS_ASN_TYPE="$ENV_ASN_TYPE"; SYS_CLOCK_SKEW="$ENV_CLOCK_SKEW"
     else
       read_egress_file "${TMP_PROBE_DIR}/sys.out"
-      SYS_META_CC=$RES_META_CC; SYS_EVIDENCE=$RES_EVIDENCE; SYS_PROXY_DOWN=$RES_PROXY_DOWN; SYS_OK=$RES_OK; SYS_IP="$RES_IP"; SYS_CC="$RES_CC"; SYS_COLO="$RES_COLO"; SYS_WARP="$RES_WARP"; SYS_ASN="$RES_ASN"; SYS_ORG="$RES_ORG"; SYS_ISP="$RES_ISP"; SYS_REGION_STATUS="$RES_REGION_STATUS"; SYS_ASN_TYPE="$RES_ASN_TYPE"
+      SYS_META_CC=$RES_META_CC; SYS_EVIDENCE=$RES_EVIDENCE; SYS_PROXY_DOWN=$RES_PROXY_DOWN; SYS_OK=$RES_OK; SYS_IP="$RES_IP"; SYS_CC="$RES_CC"; SYS_COLO="$RES_COLO"; SYS_WARP="$RES_WARP"; SYS_ASN="$RES_ASN"; SYS_ORG="$RES_ORG"; SYS_ISP="$RES_ISP"; SYS_REGION_STATUS="$RES_REGION_STATUS"; SYS_ASN_TYPE="$RES_ASN_TYPE"; SYS_CLOCK_SKEW="$RES_CLOCK_SKEW"
     fi
     [ "$SYS_OK" -ne 1 ] && SYS_PROXY_FAILED=1
   fi
@@ -2635,10 +2888,10 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
   active_was_light=0
   if [ -n "$ENV_RAW_PRIMARY" ] && [ "$ENV_OK" -eq 1 ]; then
     ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"; ACTIVE_PROXY_DOWN=$ENV_PROXY_DOWN
-    ACTIVE_META_CC=$ENV_META_CC; ACTIVE_EVIDENCE=$ENV_EVIDENCE; ACTIVE_OK=$ENV_OK; ACTIVE_IP="$ENV_IP"; ACTIVE_CC="$ENV_CC"; ACTIVE_COLO="$ENV_COLO"; ACTIVE_WARP="$ENV_WARP"; ACTIVE_ASN="$ENV_ASN"; ACTIVE_ORG="$ENV_ORG"; ACTIVE_ISP="$ENV_ISP"; ACTIVE_REGION_STATUS="$ENV_REGION_STATUS"; ACTIVE_ASN_TYPE="$ENV_ASN_TYPE"
+    ACTIVE_META_CC=$ENV_META_CC; ACTIVE_EVIDENCE=$ENV_EVIDENCE; ACTIVE_OK=$ENV_OK; ACTIVE_IP="$ENV_IP"; ACTIVE_CC="$ENV_CC"; ACTIVE_COLO="$ENV_COLO"; ACTIVE_WARP="$ENV_WARP"; ACTIVE_ASN="$ENV_ASN"; ACTIVE_ORG="$ENV_ORG"; ACTIVE_ISP="$ENV_ISP"; ACTIVE_REGION_STATUS="$ENV_REGION_STATUS"; ACTIVE_ASN_TYPE="$ENV_ASN_TYPE"; ACTIVE_CLOCK_SKEW="$ENV_CLOCK_SKEW"
   elif [ -n "$SYS_PROXY_URL" ] && [ "$SYS_OK" -eq 1 ]; then
     ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"; ACTIVE_PROXY_DOWN=$SYS_PROXY_DOWN
-    ACTIVE_META_CC=$SYS_META_CC; ACTIVE_EVIDENCE=$SYS_EVIDENCE; ACTIVE_OK=$SYS_OK; ACTIVE_IP="$SYS_IP"; ACTIVE_CC="$SYS_CC"; ACTIVE_COLO="$SYS_COLO"; ACTIVE_WARP="$SYS_WARP"; ACTIVE_ASN="$SYS_ASN"; ACTIVE_ORG="$SYS_ORG"; ACTIVE_ISP="$SYS_ISP"; ACTIVE_REGION_STATUS="$SYS_REGION_STATUS"; ACTIVE_ASN_TYPE="$SYS_ASN_TYPE"
+    ACTIVE_META_CC=$SYS_META_CC; ACTIVE_EVIDENCE=$SYS_EVIDENCE; ACTIVE_OK=$SYS_OK; ACTIVE_IP="$SYS_IP"; ACTIVE_CC="$SYS_CC"; ACTIVE_COLO="$SYS_COLO"; ACTIVE_WARP="$SYS_WARP"; ACTIVE_ASN="$SYS_ASN"; ACTIVE_ORG="$SYS_ORG"; ACTIVE_ISP="$SYS_ISP"; ACTIVE_REGION_STATUS="$SYS_REGION_STATUS"; ACTIVE_ASN_TYPE="$SYS_ASN_TYPE"; ACTIVE_CLOCK_SKEW="$SYS_CLOCK_SKEW"
     [ "$sys_enrich" -eq 0 ] && active_was_light=1
   elif [ -n "$ENV_RAW_PRIMARY" ]; then
     ACTIVE_SOURCE="env_proxy"; ACTIVE_PROXY_URL="$ENV_RAW_PRIMARY"; ACTIVE_PROXY_DOWN=$ENV_PROXY_DOWN
@@ -2653,7 +2906,7 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
       ACTIVE_SOURCE="direct"
     fi
     ACTIVE_PROXY_URL=""
-    ACTIVE_META_CC=$DIRECT_META_CC; ACTIVE_EVIDENCE=$DIRECT_EVIDENCE; ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_WARP="$DIRECT_WARP"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_ISP="$DIRECT_ISP"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"
+    ACTIVE_META_CC=$DIRECT_META_CC; ACTIVE_EVIDENCE=$DIRECT_EVIDENCE; ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_WARP="$DIRECT_WARP"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_ISP="$DIRECT_ISP"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"; ACTIVE_CLOCK_SKEW="$DIRECT_CLOCK_SKEW"
     [ "$direct_enrich" -eq 0 ] && active_was_light=1
     if [ "$ALLOW_TUN_DIRECT" -eq 1 ]; then
       DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_WARP=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_ISP=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"
@@ -2674,6 +2927,10 @@ fi
 
 PROXY_STATUS="pass"
 PROXY_CODE="direct_or_tun"
+PAC_IGNORED_BY_CLI=0
+if [ "$SYS_PROXY_PAC" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -ne 1 ] && [ "$TUN_ROUTE_ACTIVE" -ne 1 ]; then
+  PAC_IGNORED_BY_CLI=1
+fi
 
 if [ "$NO_PROXY_BYPASSED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
   PROXY_STATUS="fail"
@@ -2683,6 +2940,9 @@ elif [ "$ENV_PROXY_FAILED" -eq 1 ] || [ "$SYS_PROXY_FAILED" -eq 1 ]; then
   PROXY_CODE=env_proxy_unreachable
   [ "$SYS_PROXY_FAILED" -eq 1 ] && PROXY_CODE=system_proxy_unreachable
   [ "$SYS_PROXY_FAILED" -eq 1 ] && [ "$ENV_PROXY_FAILED" -eq 1 ] && PROXY_CODE=both_proxies_unreachable
+elif [ "$PAC_IGNORED_BY_CLI" -eq 1 ]; then
+  PROXY_STATUS="warn"
+  PROXY_CODE="pac_ignored_by_cli"
 elif [ "$PROBE_ENABLED" -eq 0 ] || [ "$SYS_PROXY_PAC" -eq 1 ]; then
   PROXY_STATUS=info; PROXY_CODE=unverified
 elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -ne 1 ]; then
@@ -2815,6 +3075,8 @@ DNS_FAKE_ONLY_COUNT=0
 WEB_FAKE=false; API_FAKE=false
 DNS_HAS_TLS_ERR=0
 DNS_UNREACHABLE_HOSTS=""
+DNS_AUX_ISSUE_HOSTS=""
+STRIPE_ROUTE_SPLIT=0
 DNS_MAX_RTT=0
 CLAUDE_AI_SUMMARY=""
 API_ANTHROPIC_SUMMARY=""
@@ -3013,7 +3275,7 @@ probe_api_trace_to_file() {
   local out_file="$1"
   local c_proxy=""
   [ -n "$ACTIVE_PROXY_URL" ] && c_proxy="$(curl_proxy_arg "$ACTIVE_PROXY_URL")"
-  local api_body="" a_ip="" a_cc=""
+  local api_body="" a_ip="" a_cc="" a_skew=""
   if [ -n "$c_proxy" ]; then
     api_body="$(probe_curl -fsS --max-time "$META_TIMEOUT" -x "$c_proxy" "https://api.anthropic.com/cdn-cgi/trace" 2>/dev/null || true)"
   else
@@ -3022,10 +3284,14 @@ probe_api_trace_to_file() {
   if [ -n "$api_body" ]; then
     a_ip="$(printf '%s\n' "$api_body" | awk -F= '$1=="ip" {print $2; exit}' | tr -d '\r')"
     a_cc="$(to_upper "$(printf '%s\n' "$api_body" | awk -F= '$1=="loc" {print $2; exit}' | tr -d '\r')")"
+    local a_ts=""
+    a_ts="$(printf '%s\n' "$api_body" | awk -F= '$1=="ts" {print $2; exit}' | tr -d '\r')"
+    a_skew="$(compute_clock_skew "$a_ts")"
   fi
   {
     printf '%s\n' "$(sanitize_field "$a_ip")"
     printf '%s\n' "$(sanitize_field "$a_cc")"
+    printf '%s\n' "$(sanitize_field "$a_skew")"
   } > "$out_file"
 }
 
@@ -3035,7 +3301,7 @@ if [ "$PROBE_ENABLED" -eq 0 ]; then
     DNS_STATUS="warn"
   fi
 else
-  # Phase 2: run api.anthropic.com trace, claude.ai/api endpoint probes, and DNS egress check concurrently
+  # Phase 2: run api.anthropic.com trace, primary + auxiliary Anthropic endpoint probes, and DNS egress check concurrently
   p2_pids=""
   if [ "${ACTIVE_PROXY_DOWN:-0}" -ne 1 ]; then
     ( probe_api_trace_to_file "${TMP_PROBE_DIR}/apitrace.out" ) &
@@ -3045,8 +3311,16 @@ else
   p2_pids="$p2_pids $!"
   ( probe_endpoint_to_file "api.anthropic.com" "api" "${TMP_PROBE_DIR}/ep_api.out" ) &
   p2_pids="$p2_pids $!"
+  ( probe_endpoint_to_file "assets-proxy.anthropic.com" "assets" "${TMP_PROBE_DIR}/ep_aux_assets.out" ) &
+  p2_pids="$p2_pids $!"
+  ( probe_endpoint_to_file "console.anthropic.com" "console" "${TMP_PROBE_DIR}/ep_aux_console.out" ) &
+  p2_pids="$p2_pids $!"
+  ( probe_endpoint_to_file "claude.com" "claude.com" "${TMP_PROBE_DIR}/ep_aux_com.out" ) &
+  p2_pids="$p2_pids $!"
   if [ "$FULL_MODE" -eq 1 ]; then
     ( probe_dns_egress_to_file "${TMP_PROBE_DIR}/dns_egress.out" ) &
+    p2_pids="$p2_pids $!"
+    ( resolve_host_ips "checkout.stripe.com" > "${TMP_PROBE_DIR}/stripe_dns.out" 2>/dev/null || true ) &
     p2_pids="$p2_pids $!"
   fi
 
@@ -3058,9 +3332,10 @@ else
     {
       IFS= read -r API_TRACE_IP || true
       IFS= read -r API_TRACE_CC || true
+      IFS= read -r API_CLOCK_SKEW || true
     } < "${TMP_PROBE_DIR}/apitrace.out"
     if ! is_valid_ip "$API_TRACE_IP" || [ "$(classify_region "$API_TRACE_CC")" = unknown ]; then
-      API_TRACE_IP=""; API_TRACE_CC=""
+      API_TRACE_IP=""; API_TRACE_CC=""; API_CLOCK_SKEW=""
     elif [ "$ACTIVE_EVIDENCE" != verified ]; then
       WEB_API_SPLIT_CODE=unavailable
     elif [ -n "$ACTIVE_CC" ] && [ -n "$API_TRACE_CC" ] && [ "$ACTIVE_CC" != "$API_TRACE_CC" ]; then
@@ -3072,6 +3347,15 @@ else
     else
       WEB_API_SPLIT_STATUS=pass; WEB_API_SPLIT_CODE=aligned
     fi
+  fi
+
+  CLOCK_SKEW_SEC="${ACTIVE_CLOCK_SKEW:-$API_CLOCK_SKEW}"
+  if [ -n "$CLOCK_SKEW_SEC" ]; then
+    skew_abs="${CLOCK_SKEW_SEC#-}"
+    case "$skew_abs" in
+      ''|*[!0-9]*) CLOCK_SKEW_SEC="" ;;
+      *) [ "$skew_abs" -gt 120 ] && CLOCK_SKEW_WARN=1 ;;
+    esac
   fi
 
   if [ "$ACTIVE_REGION_STATUS" = unsupported ] || [ "$ENV_REGION_STATUS" = unsupported ] || [ "$SYS_REGION_STATUS" = unsupported ] || [ "$(classify_region "$API_TRACE_CC")" = unsupported ] || [ "$WEB_API_SPLIT_STATUS" = fail ]; then
@@ -3088,7 +3372,7 @@ else
 
   for ep_file in "${TMP_PROBE_DIR}/ep_web.out" "${TMP_PROBE_DIR}/ep_api.out"; do
     [ -f "$ep_file" ] || continue
-    ep_sum="" ep_h=0 ep_f=0 ep_t=0 ep_u="" ep_r=0
+    ep_sum="" ep_h=0 ep_f=0 ep_t=0 ep_u="" ep_r=0 ep_lookup=0 ep_fake_only=0
     {
       IFS= read -r ep_sum || true
       IFS= read -r ep_h || ep_h=0
@@ -3115,6 +3399,44 @@ else
     fi
   done
 
+  # Auxiliary Anthropic domains: only warn when primary domains succeed (avoids double-penalty on total outage)
+  if [ "$DNS_HAS_HIJACK" -eq 0 ] && [ "$DNS_HAS_TLS_ERR" -eq 0 ] && [ -z "$DNS_UNREACHABLE_HOSTS" ]; then
+    for aux_spec in \
+      "assets-proxy.anthropic.com|${TMP_PROBE_DIR}/ep_aux_assets.out" \
+      "console.anthropic.com|${TMP_PROBE_DIR}/ep_aux_console.out" \
+      "claude.com|${TMP_PROBE_DIR}/ep_aux_com.out"; do
+      aux_host="${aux_spec%%|*}"
+      aux_file="${aux_spec#*|}"
+      [ -f "$aux_file" ] || continue
+      ax_sum="" ax_h=0 ax_f=0 ax_t=0 ax_u="" ax_r=0 ax_lookup=0 ax_fake_only=0
+      {
+        IFS= read -r ax_sum || true
+        IFS= read -r ax_h || ax_h=0
+        IFS= read -r ax_f || ax_f=0
+        IFS= read -r ax_t || ax_t=0
+        IFS= read -r ax_u || true
+        IFS= read -r ax_r || ax_r=0
+        IFS= read -r ax_lookup || ax_lookup=0
+        IFS= read -r ax_fake_only || ax_fake_only=0
+      } < "$aux_file"
+      if [ "${ax_h:-0}" -eq 1 ] || [ "${ax_t:-0}" -eq 1 ] || [ -n "$ax_u" ] || { [ "$FULL_MODE" -eq 1 ] && [ "$DNS_FAKE_ONLY_COUNT" -eq 2 ] && [ "${ax_lookup:-0}" -eq 1 ] && [ "${ax_f:-0}" -eq 0 ]; }; then
+        DNS_AUX_ISSUE_HOSTS="${DNS_AUX_ISSUE_HOSTS:+$DNS_AUX_ISSUE_HOSTS, }${aux_host}"
+      fi
+    done
+  fi
+
+  # Stripe checkout Fake-IP route split check (--full + primary all Fake-IP only)
+  if [ "$FULL_MODE" -eq 1 ] && [ "$DNS_FAKE_ONLY_COUNT" -eq 2 ] && [ -s "${TMP_PROBE_DIR}/stripe_dns.out" ]; then
+    st_fake=0 st_pub=0
+    while IFS= read -r st_ip; do
+      [ -z "$st_ip" ] && continue
+      st_cls="$(classify_resolved_ip "$st_ip")"
+      [ "$st_cls" = "fake_ip" ] && st_fake=1
+      [ "$st_cls" = "public" ] && st_pub=1
+    done < "${TMP_PROBE_DIR}/stripe_dns.out"
+    [ "$st_fake" -eq 0 ] && [ "$st_pub" -eq 1 ] && STRIPE_ROUTE_SPLIT=1
+  fi
+
   if [ -f "${TMP_PROBE_DIR}/dns_egress.out" ]; then
     {
       IFS= read -r DNS_RESOLVER_IP || true
@@ -3139,7 +3461,7 @@ else
 
   if [ "$DNS_HAS_HIJACK" -eq 1 ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ] || [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
     DNS_STATUS="fail"
-  elif [ "$DNS_MAX_RTT" -gt 2000 ] || [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
+  elif [ "$DNS_MAX_RTT" -gt 2000 ] || [ -n "$DNS_AUX_ISSUE_HOSTS" ] || [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
     DNS_STATUS="warn"
   else
     DNS_STATUS="pass"
@@ -3460,7 +3782,7 @@ if [ "$OFFLINE_MODE" -ne 1 ] && [ "$BASE_URL_KIND" = "local_gateway" ]; then
 fi
 
 ENV_STATUS="pass"
-if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || [ "$TLS_VERIF_DISABLED" -eq 1 ] || [ "$AUTH_ENV_CONFLICT" -eq 1 ] || [ "$LOCAL_GW_REACHABLE" = "false" ]; then
+if [ "$SETTINGS_NO_PROXY_BYPASS" -eq 1 ] || [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || [ "$TLS_VERIF_DISABLED" -eq 1 ] || [ "$AUTH_ENV_CONFLICT" -eq 1 ] || [ "$LOCAL_GW_REACHABLE" = "false" ] || [ "$CLOCK_SKEW_WARN" -eq 1 ]; then
   ENV_STATUS="warn"
 elif [ "$TZ_MISMATCH" -eq 1 ] || { [ -n "$BASE_URL_KIND" ] && [ "$BASE_URL_KIND" != "official" ]; } || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then
   ENV_STATUS="info"
@@ -3505,14 +3827,18 @@ add_finding() {
     tun_not_active) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='No active TUN virtual interface detected' || title='未检测到系统级 TUN 虚拟网卡接管' ;;
     proxy_missing_localhost_bypass) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Proxy bypass list omits localhost / 127.0.0.1' || title='代理直连白名单缺少 localhost / 127.0.0.1' ;;
     proxy_env_var_conflict) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Conflicting proxy environment variables' || title='终端代理环境变量存在多值或大小写冲突' ;;
+    proxy_pac_ignored_by_cli) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='OS PAC proxy (ignored by CLI)' || title='系统为 PAC 代理（终端 CLI 忽略）' ;;
     dns_hijack) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='Anthropic DNS resolves to loopback or private IP' || title='Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）' ;;
     tls_verification_failed) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='TLS certificate verification failed' || title='HTTPS 证书校验失败' ;;
     endpoint_unreachable) sev=fail; pts=20; [ "$LANG_MODE" = en ] && title='Anthropic endpoint unreachable' || title='Anthropic 核心域名不可达' ;;
     endpoint_high_latency) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='High round-trip latency to Anthropic' || title='Anthropic 接口往返延迟偏高' ;;
+    anthropic_aux_domain_issue) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Anthropic auxiliary domains split or unreachable' || title='Anthropic 辅助域名分流异常或不可达' ;;
+    stripe_checkout_route_split) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='checkout.stripe.com bypassed Fake-IP proxy' || title='支付域名 checkout.stripe.com 未命中 Fake-IP' ;;
     dns_leak_unsupported) sev=fail; pts=20; CRITICAL=1; [ "$LANG_MODE" = en ] && title='DNS resolver egress leaks into unsupported region' || title='检测到 DNS 解析出口泄露至非支持地区' ;;
     dns_domestic_resolver) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='System uses domestic DNS without Fake-IP takeover' || title='系统仍在使用国内 DNS 且未检测到 Fake-IP 接管' ;;
     dns_leak_under_fakeip) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Fake-IP and domestic system DNS detected' || title='检测到Fake-IP和国内系统DNS' ;;
     tls_reject_unauthorized_disabled) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS checks' || title='检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（证书校验被关闭）' ;;
+    system_clock_skew) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='System UTC clock skew exceeds 2 minutes' || title='系统 UTC 时钟与服务端偏差过大' ;;
     claude_auth_env_conflict) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set' || title='同时配置了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN' ;;
     claude_settings_parse_error) sev=warn; pts=5; [ "$LANG_MODE" = en ] && title='Invalid JSON syntax in Claude Code settings' || title='Claude Code 配置文件存在 JSON 语法错误' ;;
     claude_settings_no_proxy_bypass) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='NO_PROXY in Claude Code settings bypasses Anthropic' || title='Claude Code 配置中的 NO_PROXY 绕过了 Anthropic' ;;
@@ -3797,6 +4123,17 @@ case "$PROXY_CODE" in
         "使用网页端或桌面端前，请确认系统代理或 TUN 模式已开启。"
     fi
     ;;
+  pac_ignored_by_cli)
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "proxy_pac_ignored_by_cli" \
+        "OS Proxy Auto-Config (PAC) applies to browsers only; without HTTPS_PROXY or TUN, Node.js and Claude Code bypass PAC and connect directly." \
+        "Enable TUN mode in your proxy client, or export HTTPS_PROXY=http://127.0.0.1:<PORT> in your shell."
+    else
+      add_finding "proxy_pac_ignored_by_cli" \
+        "系统开启了 PAC 自动代理，但终端未设 HTTPS_PROXY 且未启用 TUN。PAC 仅对浏览器生效，Node.js 与 Claude Code 会直接忽略 PAC 导致裸连。" \
+        "请开启代理客户端 TUN（增强模式），或在终端显式 export HTTPS_PROXY=http://127.0.0.1:<端口>。"
+    fi
+    ;;
 esac
 
 if [ "$MISSING_TUN_WARN" -eq 1 ]; then
@@ -3874,6 +4211,30 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
     fi
   fi
 
+  if [ -n "$DNS_AUX_ISSUE_HOSTS" ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "anthropic_aux_domain_issue" \
+        "Primary endpoints work, but auxiliary host(s) failed or bypassed Fake-IP: ${DNS_AUX_ISSUE_HOSTS}. Assets, Console, or direct leaks may occur." \
+        "Ensure proxy rules cover all suffixes: claude.ai, claude.com, anthropic.com, claudeusercontent.com."
+    else
+      add_finding "anthropic_aux_domain_issue" \
+        "主域名可达，但关联域名存在不可达或未命中 Fake-IP：${DNS_AUX_ISSUE_HOSTS}。可能触发附件加载失败、Console 异常或暗地直连泄露。" \
+        "请确保代理规则覆盖全部 DOMAIN-SUFFIX：claude.ai、claude.com、anthropic.com、claudeusercontent.com。"
+    fi
+  fi
+
+  if [ "$STRIPE_ROUTE_SPLIT" -eq 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      add_finding "stripe_checkout_route_split" \
+        "claude.ai uses Fake-IP while checkout.stripe.com resolved to a public IP. Normal chat is unaffected, but billing upgrades may trigger Stripe geo declines." \
+        "Before subscribing, route DOMAIN-SUFFIX,stripe.com and stripe.network through the same exit node."
+    else
+      add_finding "stripe_checkout_route_split" \
+        "claude.ai 走 Fake-IP 代理，但 checkout.stripe.com 解析为真实公网 IP。日常聊天不受影响，但绑卡升级 Pro/Max 时易因支付 IP 跨区触发 Stripe 拒付。" \
+        "如需绑卡订阅，建议将 DOMAIN-SUFFIX,stripe.com 与 stripe.network 纳入同一节点策略组。"
+    fi
+  fi
+
   DNS_RESOLVER_IP_OUT="$(mask_ip_addr "$DNS_RESOLVER_IP")"
   if [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
     if [ "$LANG_MODE" = "en" ]; then
@@ -3898,10 +4259,10 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
   elif [ "$DNS_LEAK_STATUS" = "fakeip_domestic_underlying" ]; then
     if [ "$LANG_MODE" = "en" ]; then
       add_finding "dns_leak_under_fakeip" \
-        "Both domains returned only Fake-IP addresses. These responses cannot identify the upstream resolver." ""
+        "Both primary domains returned Fake-IP addresses (upstream resolver unverified). Disable browser built-in Secure DNS (DoH) so Chrome/Edge does not bypass Fake-IP." ""
     else
       add_finding "dns_leak_under_fakeip" \
-        "两个域名均只返回Fake-IP，无法据此确认上游解析路径。" ""
+        "核心域名均命中 Fake-IP，无法据此确认上游解析路径；若浏览器开启了内置「安全 DNS (DoH)」，可能绕过 Fake-IP 接管，建议关闭浏览器 DoH。" ""
     fi
   fi
 elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ]; then
@@ -3952,6 +4313,23 @@ if [ "$TLS_VERIF_DISABLED" -eq 1 ]; then
     add_finding "tls_reject_unauthorized_disabled" \
       "全局关闭 Node.js TLS 证书验证会使 Claude Code 失去证书防篡改保护，容易遭遇劫持。" \
       "建议移除 NODE_TLS_REJECT_UNAUTHORIZED=0，并修复代理软件的正常网络通路。"
+  fi
+fi
+
+if [ "$CLOCK_SKEW_WARN" -eq 1 ]; then
+  skew_abs="${CLOCK_SKEW_SEC#-}"
+  if [ "$LANG_MODE" = "en" ]; then
+    skew_dir="ahead"
+    case "$CLOCK_SKEW_SEC" in -*) skew_dir="behind" ;; esac
+    add_finding "system_clock_skew" \
+      "Local UTC clock differs from Cloudflare by ~${skew_abs}s (${skew_dir}). Timezone differences are harmless, but UTC clock drift breaks Turnstile verification and OAuth tokens." \
+      "Enable automatic NTP time synchronization in your OS Date & Time settings."
+  else
+    skew_dir="偏快"
+    case "$CLOCK_SKEW_SEC" in -*) skew_dir="偏慢" ;; esac
+    add_finding "system_clock_skew" \
+      "本机 UTC 时间与 Cloudflare 服务端相差约 ${skew_abs} 秒（${skew_dir}）。时区不同无害，但系统绝对时间不准会导致 Cloudflare 验证码死循环或 OAuth 令牌失效。" \
+      "请开启系统自动 NTP 时间同步（macOS: 系统设置 -> 通用 -> 日期与时间 -> 自动设定时间）。"
   fi
 fi
 
@@ -4179,11 +4557,13 @@ EOF_DEDUCTIONS_JSON
   printf '      "env": { "enabled": %s, "primary": "%s" }\n' \
     "$([ "$ENV_PROXY_ENABLED" -eq 1 ] && echo true || echo false)" "$(json_escape "$ENV_PRIMARY_SAFE")"
   printf '    },\n'
-  printf '    "dns": { "status": "%s", "fakeIpByHost": {"claude.ai": %s, "api.anthropic.com": %s}, "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
-    "$DNS_STATUS" "$WEB_FAKE" "$API_FAKE" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
+  printf '    "dns": { "status": "%s", "fakeIpByHost": {"claude.ai": %s, "api.anthropic.com": %s}, "hasFakeIp": %s, "hasHijack": %s, "auxIssues": %s, "stripeRouteSplit": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
+    "$DNS_STATUS" "$WEB_FAKE" "$API_FAKE" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" \
+    "$(print_json_string_array "$DNS_AUX_ISSUE_HOSTS")" "$([ "$STRIPE_ROUTE_SPLIT" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
     "$DNS_LEAK_STATUS" "$(json_escape "$DNS_RESOLVER_IP_OUT")" "$(json_escape "$DNS_RESOLVER_CC")" "$([ "$OS_DNS_HAS_DOMESTIC" -eq 1 ] && echo true || echo false)"
-  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": %s, "localGatewayReachable": %s, "status": "%s" },\n' \
+  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "clockSkewSec": %s, "clockSkewWarning": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": %s, "localGatewayReachable": %s, "status": "%s" },\n' \
     "$(json_escape "$LOCAL_TZ")" "$(json_escape "$LOCAL_LOCALE")" "$([ "$TZ_MISMATCH" -eq 1 ] && echo true || echo false)" \
+    "${CLOCK_SKEW_SEC:-null}" "$([ "$CLOCK_SKEW_WARN" -eq 1 ] && echo true || echo false)" \
     "$([ "$SETTINGS_LOCAL_FOUND" -eq 1 ] && echo true || echo false)" "$([ "$TLS_VERIF_DISABLED" -eq 1 ] && echo true || echo false)" \
     "$([ "$AUTH_ENV_CONFLICT" -eq 1 ] && echo true || echo false)" "$(print_json_string_array "$CLOUD_OVERRIDE_KEYS")" "$LOCAL_GW_REACHABLE" "$ENV_STATUS"
   printf '    "residue": {\n'
@@ -4345,6 +4725,8 @@ else
   V_DNS="${CLAUDE_AI_SUMMARY} · ${API_ANTHROPIC_SUMMARY}"
   if [ "$DNS_LEAK_STATUS" = "leak_unsupported" ]; then
     [ "$LANG_MODE" = "en" ] && V_DNS="${V_DNS} (DNS Leak)" || V_DNS="${V_DNS} (DNS泄露)"
+  elif [ -n "$DNS_AUX_ISSUE_HOSTS" ]; then
+    [ "$LANG_MODE" = "en" ] && V_DNS="${V_DNS} (aux split)" || V_DNS="${V_DNS} (辅助域异常)"
   elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ] || [ "$DNS_LEAK_STATUS" = "leak_mismatch" ]; then
     [ "$LANG_MODE" = "en" ] && V_DNS="${V_DNS} (Domestic DNS)" || V_DNS="${V_DNS} (国内DNS)"
   elif [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
@@ -4414,6 +4796,7 @@ else
     unverified) [ "$LANG_MODE" = en ] && V_PROXY="Not tested" || V_PROXY="未检测" ;;
     system_env_region_mismatch) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy and terminal proxy exit in different countries" || V_PROXY="系统代理与终端代理出口地区不一致" ;;
     env_on_system_off_direct_unsupported) [ "$LANG_MODE" = "en" ] && V_PROXY="Terminal proxy ON, OS system proxy OFF" || V_PROXY="仅终端设置了代理，系统代理未开启" ;;
+    pac_ignored_by_cli) [ "$LANG_MODE" = "en" ] && V_PROXY="OS PAC proxy (ignored by CLI)" || V_PROXY="系统为 PAC 代理（终端 CLI 忽略）" ;;
     *) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy ON, terminal env vars unset" || V_PROXY="系统代理已开但终端环境变量为空" ;;
   esac
 fi
@@ -4493,6 +4876,16 @@ if [ "$MODE" = proxy ]; then
 fi
 [ "$ACTIVE_EVIDENCE" = reference ] && V_ACTIVE="$(coverage_label reference) · $V_ACTIVE"
 V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
+if [ "$CLOCK_SKEW_WARN" -eq 1 ] && [ -n "$CLOCK_SKEW_SEC" ]; then
+  v_skew_abs="${CLOCK_SKEW_SEC#-}"
+  v_skew_sign="+"
+  case "$CLOCK_SKEW_SEC" in -*) v_skew_sign="-" ;; esac
+  if [ "$LANG_MODE" = "en" ]; then
+    V_ENV="${LOCAL_TZ} (clock ${v_skew_sign}${v_skew_abs}s)"
+  else
+    V_ENV="${LOCAL_TZ} (时钟偏差 ${v_skew_sign}${v_skew_abs}秒)"
+  fi
+fi
 V_RESIDUE="$L_RESIDUE_CLEAN"
 if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
   v_rtags=""
@@ -4527,7 +4920,7 @@ if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
   if [ "$LANG_MODE" = "en" ]; then
     V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} trace(s)"
   else
-    V_RESIDUE="发现 ${RESIDUE_HIGH_RISK_COUNT} 项痕迹"
+    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项痕迹"
   fi
   [ -n "$v_rtags" ] && V_RESIDUE="${V_RESIDUE} (${v_rtags})"
 fi

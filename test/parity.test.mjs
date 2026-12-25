@@ -225,6 +225,11 @@ test(
         'utf8'
       );
       await fs.writeFile(
+        path.join(tmpDir, '.zshrc'),
+        'export ANTHROPIC_API_KEY="PARITY-RC-SECRET"\n',
+        'utf8'
+      );
+      await fs.writeFile(
         path.join(tmpDir, '.claude', 'settings.json'),
         JSON.stringify({
           env: {
@@ -324,19 +329,21 @@ test(
       ]);
       const nc = JSON.parse(nodeClean);
       const bc = JSON.parse(bashClean);
-      for (const k of ['version', 'timestamp', 'platform', 'clean', 'residueCount', 'highRiskCount', 'summaryTags', 'claudeJsonTrackingKeys', 'telemetryAndSessions', 'osCredentials', 'desktopStorage', 'processes', 'paths', 'backupRecommended', 'envVarNames']) {
+      for (const k of ['version', 'timestamp', 'platform', 'clean', 'residueCount', 'highRiskCount', 'summaryTags', 'claudeJsonTrackingKeys', 'telemetryAndSessions', 'osCredentials', 'desktopStorage', 'shellProfileVars', 'browserAdvisory', 'processes', 'paths', 'backupRecommended', 'envVarNames']) {
         assert.ok(k in nc, `Node cleanup JSON missing key: ${k}`);
         assert.ok(k in bc, `Bash cleanup JSON missing key: ${k}`);
       }
       assert.deepEqual(bc.claudeJsonTrackingKeys, nc.claudeJsonTrackingKeys);
       assert.deepEqual(bc.summaryTags, nc.summaryTags);
       assert.equal(bc.highRiskCount, nc.highRiskCount);
+      assert.deepEqual(bc.shellProfileVars, nc.shellProfileVars);
+      assert.deepEqual(bc.browserAdvisory, nc.browserAdvisory);
       assert.ok(Array.isArray(bc.processes));
       assert.ok(Array.isArray(bc.backupRecommended));
       assert.ok(Array.isArray(bc.envVarNames));
       assert.ok(bc.envVarNames.includes('ANTHROPIC_API_KEY'));
-      assert.ok(!nodeClean.includes('PARITY-SECRET'));
-      assert.ok(!bashClean.includes('PARITY-SECRET'));
+      assert.ok(!nodeClean.includes('PARITY-SECRET') && !nodeClean.includes('PARITY-RC-SECRET'));
+      assert.ok(!bashClean.includes('PARITY-SECRET') && !bashClean.includes('PARITY-RC-SECRET'));
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

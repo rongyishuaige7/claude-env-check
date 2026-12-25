@@ -1003,3 +1003,130 @@ esac
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('check.sh v0.6.0: PAC CLI warning, UTC clock skew, aux domain split, shell RC var name-only scan, browser advisory, and watch driftKind', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-v06-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  const rcSecret = 'sk-ant-BASH-RC-SECRET-ZERO-LEAK';
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 192.168.1.1 UGSc en0"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+
+    // 1) PAC enabled + env OFF + TUN OFF -> pac_ignored_by_cli (-10)
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--proxy" ]; then
+  printf '<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n  ProxyAutoConfigEnable : 1\\n  ProxyAutoConfigURLString : http://127.0.0.1:7890/pac\\n}\\n'
+elif [ "$1" = "--dns" ]; then
+  printf 'DNS configuration\\n  nameserver[0] : 1.1.1.1\\n'
+fi
+`,
+      { mode: 0o755 }
+    );
+    const pacEnv = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: tmpDir, TZ: 'UTC', HTTPS_PROXY: '', HTTP_PROXY: '', ALL_PROXY: '' };
+    const { stdout: pacJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--json'], { cwd: tmpDir, env: pacEnv });
+    const pac = JSON.parse(pacJson);
+    assert.equal(pac.checks.proxy.code, 'pac_ignored_by_cli');
+    assert.equal(pac.checks.proxy.status, 'warn');
+    assert.ok(pac.findings.some((f) => f.id === 'proxy_pac_ignored_by_cli' && f.deduction === 10));
+
+    // 2) Online: clock skew (>120s) + aux domain unreachable (assets-proxy.anthropic.com)
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--proxy" ]; then
+  printf '<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n'
+elif [ "$1" = "--dns" ]; then
+  printf 'DNS configuration\\n  nameserver[0] : 1.1.1.1\\n'
+fi
+`,
+      { mode: 0o755 }
+    );
+    const skewedTs = Math.floor(Date.now() / 1000) - 360;
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+case "$*" in
+  *assets-proxy.anthropic.com*) printf '503 0.100'; exit 0 ;;
+  *" -I "*) printf '403 0.100'; exit 0 ;;
+  *cdn-cgi/trace*) printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\nwarp=off\\nts=${skewedTs}.000\\n'; exit 0 ;;
+  *ipwho.is/73.15.20.10*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const onlineEnv = {
+      ...pacEnv,
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: 'localhost,127.0.0.1',
+    };
+    const { stdout: onlineJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: tmpDir, env: onlineEnv });
+    const onl = JSON.parse(onlineJson);
+    assert.equal(onl.checks.env.clockSkewWarning, true);
+    assert.ok(onl.findings.some((f) => f.id === 'system_clock_skew' && f.deduction === 10));
+    assert.ok(onl.findings.some((f) => f.id === 'anthropic_aux_domain_issue' && f.deduction === 10));
+    assert.ok(onl.checks.dns.auxIssues.some((x) => x.includes('assets-proxy.anthropic.com')));
+
+    // 3) Shell RC var name-only scan (zero value leak) + browser advisory + Chromium 96+ Network/Cookies
+    await fs.writeFile(path.join(tmpDir, '.zshrc'), `export ANTHROPIC_API_KEY="${rcSecret}"\n`, 'utf8');
+    await fs.mkdir(path.join(tmpDir, 'Library', 'Application Support', 'Google', 'Chrome', 'Default'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'Applications', 'AdsPower.app'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'Library', 'Application Support', 'Claude', 'Network'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, 'Library', 'Application Support', 'Claude', 'Network', 'Cookies'), 'x', 'utf8');
+
+    const { stdout: cleanJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--json'], { cwd: tmpDir, env: pacEnv });
+    assert.ok(!cleanJson.includes(rcSecret), 'Shell RC secret value leaked in check.sh --cleanup-check --json');
+    const cl = JSON.parse(cleanJson);
+    assert.ok(cl.shellProfileVars.some((v) => v.file === '~/.zshrc' && v.name === 'ANTHROPIC_API_KEY'));
+    assert.deepEqual(cl.browserAdvisory.singleProfileBrowsers, ['Chrome']);
+    assert.deepEqual(cl.browserAdvisory.antiDetectApps, ['AdsPower']);
+    assert.ok(cl.desktopStorage.some((d) => d.name === 'Network/Cookies' && d.exists === true));
+
+    const { stdout: cleanCard } = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--no-color'], { cwd: tmpDir, env: pacEnv });
+    assert.ok(!cleanCard.includes(rcSecret), 'Shell RC secret value leaked in check.sh --cleanup-check text');
+    assert.ok(cleanCard.includes('ANTHROPIC_API_KEY') && cleanCard.includes('AdsPower'));
+    for (const [idx, line] of cleanCard.trimEnd().split('\n').entries()) {
+      assert.equal(displayWidth(line), 74, `v0.6.0 cleanup line ${idx + 1} width mismatch: ${line}`);
+    }
+
+    // 4) --watch driftKind: ip vs country
+    const tickFile = path.join(tmpDir, 'v06-tick');
+    await fs.writeFile(tickFile, '0', 'utf8');
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+n="$(cat "${tickFile}" 2>/dev/null || echo 0)"
+n=$((n + 1))
+echo "$n" > "${tickFile}"
+if [ "$n" -eq 1 ]; then
+  printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n__TIME__=0.080\\n'
+elif [ "$n" -eq 2 ]; then
+  printf 'ip=73.15.20.99\\nloc=US\\ncolo=SJC\\n__TIME__=0.090\\n'
+else
+  printf 'ip=45.76.10.20\\nloc=JP\\ncolo=NRT\\n__TIME__=0.110\\n'
+fi
+exit 0
+`,
+      { mode: 0o755 }
+    );
+    const { stdout: wOut } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--watch', '--interval', '1', '--count', '3', '--json'],
+      { cwd: tmpDir, env: onlineEnv }
+    );
+    const wEvts = wOut.trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(wEvts[0].state, 'ok');
+    assert.equal(wEvts[1].state, 'drift');
+    assert.equal(wEvts[1].driftKind, 'ip');
+    assert.equal(wEvts[2].state, 'drift');
+    assert.equal(wEvts[2].driftKind, 'country');
+    assert.equal(wEvts[2].fromCountry, 'US');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
