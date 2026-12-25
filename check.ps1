@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  claude-env-check v0.4.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.5.0 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   Reads settings locally. Reports presence flags for nonempty auth fields.
 
 .EXAMPLE
@@ -20,7 +20,7 @@ function Invoke-ClaudeEnvCheck {
     return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
   }
 
-  $Version = '0.4.1'
+  $Version = '0.5.0'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -518,8 +518,124 @@ function Invoke-ClaudeEnvCheck {
     return @{ missingLoopback = ($missing.Count -gt 0); missingItems = $missing }
   }
 
+  function Get-ResidueQuickCheck {
+    $trackingKeys = @('userID', 'anonymousId', 'machineID', 'oauthAccount', 'firstStartTime', 'cachedStatsigGates', 'cachedGrowthBookFeatures')
+    $foundKeySet = @{}
+    foreach ($fn in @('.claude.json', '.claude.ai.json')) {
+      $fp = Join-Path $HOME $fn
+      if (-not (Test-Path -LiteralPath $fp -ErrorAction SilentlyContinue)) { continue }
+      $raw = ''
+      try { $raw = Get-Content -LiteralPath $fp -Raw -ErrorAction Stop } catch { continue }
+      if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+      $parsedObj = $null
+      try { $parsedObj = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $parsedObj = $null }
+      if ($null -ne $parsedObj -and $parsedObj.PSObject) {
+        foreach ($k in $trackingKeys) {
+          $prop = $parsedObj.PSObject.Properties | Where-Object { $_.Name -ceq $k } | Select-Object -First 1
+          if ($null -ne $prop) {
+            $v = $prop.Value
+            if ($null -ne $v) {
+              if ($v -is [string]) {
+                if (-not [string]::IsNullOrWhiteSpace($v)) { $foundKeySet[$k] = $true }
+              } elseif ($v -is [PSCustomObject]) {
+                if (@($v.PSObject.Properties).Count -gt 0) { $foundKeySet[$k] = $true }
+              } else {
+                $foundKeySet[$k] = $true
+              }
+            }
+          }
+        }
+      } else {
+        # Fallback when PS 5.1 encounters duplicate-case keys or truncated JSON; checks key names only
+        foreach ($k in $trackingKeys) {
+          $m = [regex]::Match($raw, ('"' + [regex]::Escape($k) + '"\s*:\s*([^\r\n]{0,64})'))
+          if ($m.Success) {
+            $rest = $m.Groups[1].Value.TrimStart()
+            if ($rest -and $rest -notmatch '^null([,}\s]|$)' -and $rest -notmatch '^""([,}\s]|$)' -and $rest -notmatch '^\{\s*\}') {
+              $foundKeySet[$k] = $true
+            }
+          }
+        }
+      }
+    }
+    $foundKeys = @($trackingKeys | Where-Object { $foundKeySet.ContainsKey($_) })
+
+    $telemDefs = @(
+      @{ kind = 'telemetry'; full = (Join-Path $HOME '.claude\telemetry'); disp = '~/.claude/telemetry' }
+      @{ kind = 'statsig'; full = (Join-Path $HOME '.claude\statsig'); disp = '~/.claude/statsig' }
+      @{ kind = 'stats_cache'; full = (Join-Path $HOME '.claude\stats-cache.json'); disp = '~/.claude/stats-cache.json' }
+      @{ kind = 'projects'; full = (Join-Path $HOME '.claude\projects'); disp = '~/.claude/projects' }
+      @{ kind = 'credentials_file'; full = (Join-Path $HOME '.claude\.credentials.json'); disp = '~/.claude/.credentials.json' }
+      @{ kind = 'alt_config'; full = (Join-Path $HOME '.claude.ai.json'); disp = '~/.claude.ai.json' }
+    )
+    $telemList = @()
+    $telemHits = 0
+    $hasTelemTag = $false; $hasSessTag = $false; $hasCredTag = $false
+    foreach ($td in $telemDefs) {
+      $ex = $false
+      try { $ex = Test-Path -LiteralPath $td.full -ErrorAction Stop } catch { $ex = $false }
+      $item = @{ kind = $td.kind; path = $td.disp; exists = $ex }
+      if ($ex) {
+        $telemHits++
+        if ($td.kind -in @('telemetry', 'statsig', 'stats_cache')) { $hasTelemTag = $true }
+        elseif ($td.kind -eq 'credentials_file') { $hasCredTag = $true }
+        elseif ($td.kind -eq 'projects') {
+          $hasSessTag = $true
+          try {
+            $item.projectCount = @(Get-ChildItem -LiteralPath $td.full -ErrorAction SilentlyContinue | Where-Object { -not $_.Name.StartsWith('.') }).Count
+          } catch {}
+        }
+      }
+      $telemList += $item
+    }
+
+    # Windows Credential Manager target names only (cmdkey /list never prints passwords)
+    $cmdkeyMatched = $false
+    try {
+      $ckOut = (& cmdkey /list 2>$null) -join "`n"
+      if ($ckOut -and $ckOut -match '(?i)(claude|anthropic)') { $cmdkeyMatched = $true }
+    } catch {}
+    $osCreds = @(@{ store = 'windows_credman'; item = 'claude / anthropic'; exists = $cmdkeyMatched })
+    $osCredHits = if ($cmdkeyMatched) { 1 } else { 0 }
+    if ($cmdkeyMatched) { $hasCredTag = $true }
+
+    # Claude Desktop Electron storage artifacts
+    $deskBase = if ($env:APPDATA) { Join-Path $env:APPDATA 'Claude' } else { Join-Path $HOME 'AppData\Roaming\Claude' }
+    $deskList = @()
+    $deskHits = 0
+    foreach ($dn in @('Cookies', 'Local Storage', 'IndexedDB', 'Session Storage', 'Network Persistent State', 'config.json')) {
+      $dfull = Join-Path $deskBase $dn
+      $dex = $false
+      try { $dex = Test-Path -LiteralPath $dfull -ErrorAction Stop } catch { $dex = $false }
+      if ($dex) { $deskHits++ }
+      $ddisp = $dfull.Replace($HOME, '~').Replace('\', '/')
+      $deskList += @{ name = $dn; path = $ddisp; exists = $dex }
+    }
+
+    $summaryTags = @()
+    if (($foundKeys -contains 'userID') -or ($foundKeys -contains 'machineID') -or ($foundKeys -contains 'anonymousId')) { $summaryTags += 'device_id' }
+    if ($foundKeys -contains 'oauthAccount') { $summaryTags += 'oauth_account' }
+    if ($hasTelemTag) { $summaryTags += 'telemetry' }
+    if ($hasSessTag) { $summaryTags += 'sessions' }
+    if ($hasCredTag) { $summaryTags += 'credentials' }
+    if ($deskHits -gt 0) { $summaryTags += 'desktop_storage' }
+
+    $highRiskCount = $foundKeys.Count + $telemHits + $osCredHits + $deskHits
+    return @{
+      status = $(if ($highRiskCount -gt 0) { 'warn' } else { 'pass' })
+      hasResidue = ($highRiskCount -gt 0)
+      highRiskCount = $highRiskCount
+      summaryTags = @($summaryTags)
+      claudeJsonTrackingKeys = @($foundKeys)
+      telemetryAndSessions = @($telemList)
+      osCredentials = @($osCreds)
+      desktopStorage = @($deskList)
+    }
+  }
+
   function Invoke-CleanupAudit {
     $isEn = ($Lang -eq 'en')
+    $deep = Get-ResidueQuickCheck
     $auditMissing = @()
     $procs = @()
     try {
@@ -555,8 +671,10 @@ function Invoke-ClaudeEnvCheck {
       $envKeys = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ANTHROPIC_|CLAUDE_)' -and $_.Name -ne 'CLAUDE_ENV_CHECK_ARGS' } | Select-Object -ExpandProperty Name | Sort-Object -Unique)
     } catch { $auditMissing += 'env' }
 
-    $foundCount = $procs.Count + $existingCount + $envKeys.Count
-    $isClean = ($foundCount -eq 0 -and $auditMissing.Count -eq 0)
+    $osCredHitCount = @($deep.osCredentials | Where-Object { $_.exists }).Count
+    $foundCount = $procs.Count + $existingCount + $osCredHitCount + $envKeys.Count
+    $displayCount = if ($foundCount -gt 0) { $foundCount } else { $deep.highRiskCount }
+    $isClean = ($foundCount -eq 0 -and $deep.highRiskCount -eq 0 -and $auditMissing.Count -eq 0)
     if ($JsonMode) {
       @{
         version = $Version
@@ -568,25 +686,31 @@ function Invoke-ClaudeEnvCheck {
         clean = $isClean
         residueCount = $foundCount
         foundCount = $foundCount
+        highRiskCount = $deep.highRiskCount
+        summaryTags = @($deep.summaryTags)
+        claudeJsonTrackingKeys = @($deep.claudeJsonTrackingKeys)
+        telemetryAndSessions = @($deep.telemetryAndSessions)
+        osCredentials = @($deep.osCredentials)
+        desktopStorage = @($deep.desktopStorage)
         processes = @($procs)
         paths = @($pathResults)
         backupRecommended = @($backups)
         backupReminders = @($backups)
         envVarNames = @($envKeys)
-      } | ConvertTo-Json -Depth 5
+      } | ConvertTo-Json -Depth 6
       if ($Strict -and -not $isClean) { exit 1 }
       return
     }
 
     Write-Host $top
-    $ttl = if($isEn){'Claude Account Switch Local Residue Audit'}else{(_U 'Claude \u6362\u53f7\u524d\u672c\u5730\u6b8b\u7559\u53ea\u8bfb\u5ba1\u8ba1')}
+    $ttl = if($isEn){'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)'}else{(_U 'Claude \u6362\u53f7\u524d\u672c\u5730\u6b8b\u7559\u53ea\u8bfb\u5ba1\u8ba1')}
     $ver = "v$Version"
     Box-Line ((C-Wrap '1' $ttl) + (' ' * [math]::Max(1, $INNER - (Get-DispW $ttl) - (Get-DispW $ver))) + (C-Wrap '2' $ver))
     Box-Line (C-Wrap '2' $(if($isEn){(_U '100% Read-only \u00b7 Checks presence only, no values printed or deletes')}else{(_U '100% \u53ea\u8bfb\u00b7\u4ec5\u68c0\u6d4b\u8def\u5f84\u4e0e\u53d8\u91cf\u540d\u662f\u5426\u5b58\u5728\uff0c\u4e0d\u8f93\u51fa\u53d8\u91cf\u503c\u6216\u5220\u9664\u6587\u4ef6')}))
     Write-Host $mid
     if ($auditMissing.Count) { Box-Line (C-Wrap '33' $(if ($isEn) { 'Incomplete checks' } else { (_U '\u68c0\u67e5\u4e0d\u5b8c\u6574') })) }
     elseif ($isClean) { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf Clean: No Claude processes or residue found')}else{(_U '\u25cf \u672c\u5730\u975e\u5e38\u5e72\u51c0\uff1a\u672a\u53d1\u73b0 Claude \u8fdb\u7a0b\u6216\u6b8b\u7559\u76ee\u5f55')})) }
-    else { Box-Line (C-Wrap '33' $(if($isEn){(_U "\u25b2 Found $foundCount local residue item(s) / running processes")}else{(_U "\u25b2 \u53d1\u73b0 $foundCount \u9879\u672c\u5730\u6b8b\u7559\u6216\u8fd0\u884c\u4e2d\u8fdb\u7a0b\uff08\u6362\u65b0\u53f7\u524d\u5efa\u8bae\u5148\u6e05\u573a\uff09")})) }
+    else { Box-Line (C-Wrap '33' $(if($isEn){(_U "\u25b2 Found $displayCount local residue item(s) / running processes")}else{(_U "\u25b2 \u53d1\u73b0 $displayCount \u9879\u672c\u5730\u6b8b\u7559\u6216\u8fd0\u884c\u4e2d\u8fdb\u7a0b\uff08\u6362\u65b0\u53f7\u524d\u5efa\u8bae\u5148\u6e05\u573a\uff09")})) }
     Write-Host $mid
     Box-Line (C-Wrap '1' $(if($isEn){'Running Claude Processes'}else{(_U '\u8fd0\u884c\u4e2d Claude \u8fdb\u7a0b')}))
     if ($auditMissing -contains 'processes') { Box-Line '?' }
@@ -594,6 +718,38 @@ function Invoke-ClaudeEnvCheck {
       $procMsg = if($isEn){(_U "\u25b2 Active ($($procs.Count)): $($procs -join ', ')")}else{(_U "\u25b2 \u53d1\u73b0 $($procs.Count) \u4e2a\u76f8\u5173\u8fdb\u7a0b\uff0c\u8bf7\u5148\u5b8c\u5168\u9000\u51fa: $($procs -join ', ')")}
       Wrap-Emit $procMsg $INNER '' '  ' '33'
     } else { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No running Claude Desktop / Claude Code processes detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u8fd0\u884c\u4e2d\u7684 Claude Desktop / Claude Code \u8fdb\u7a0b')})) }
+    Write-Host $mid
+    Box-Line (C-Wrap '1' $(if($isEn){'~/.claude.json Persistent Tracking Keys (names only, survive logout)'}else{(_U '~/.claude.json \u6301\u4e45\u8ffd\u8e2a\u4e3b\u952e\uff08\u767b\u51fa\u4e0d\u6e05\u7a7a\uff0c\u4ec5\u663e\u793a\u952e\u540d\uff09')}))
+    if ($deep.claudeJsonTrackingKeys.Count -gt 0) {
+      $kMsg = if($isEn){"Found $($deep.claudeJsonTrackingKeys.Count) tracking key(s): $($deep.claudeJsonTrackingKeys -join ', ')"}else{(_U '\u547d\u4e2d ') + $deep.claudeJsonTrackingKeys.Count + (_U ' \u4e2a\u6301\u4e45\u8ffd\u8e2a\u5b57\u6bb5: ') + ($deep.claudeJsonTrackingKeys -join ', ')}
+      Wrap-Emit $kMsg ($INNER - 2) ((C-Wrap '33' (_U '\u25b2')) + ' ') '  ' ''
+    } else {
+      Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + $(if($isEn){'No persistent tracking keys found in ~/.claude.json'}else{(_U '\u672a\u5728 ~/.claude.json \u68c0\u6d4b\u5230\u6301\u4e45\u8ffd\u8e2a\u4e3b\u952e\uff08userID/oauthAccount \u7b49\uff09')}))
+    }
+    Write-Host $mid
+    Box-Line (C-Wrap '1' $(if($isEn){'Telemetry, Statsig, Plaintext Creds & Session History'}else{(_U '\u9065\u6d4b\u7f13\u5b58\u3001\u5386\u53f2\u4f1a\u8bdd\u4e0e\u660e\u6587\u51ed\u636e')}))
+    foreach ($ti in $deep.telemetryAndSessions) {
+      $tTag = if ($ti.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '32' $(if($isEn){'[CLEAN]'}else{(_U '[\u5df2\u6e05]')}) }
+      $pSuf = ''
+      if ($ti.exists -and $ti.ContainsKey('projectCount')) {
+        $pSuf = if($isEn){" ($($ti.projectCount) projects)"}else{(_U '\uff08') + $ti.projectCount + (_U ' \u4e2a\u5386\u53f2\u9879\u76ee\uff09')}
+      }
+      Box-Line "$tTag $($ti.path)$pSuf"
+    }
+    Write-Host $mid
+    Box-Line (C-Wrap '1' $(if($isEn){'OS Credential Store & Desktop Electron Storage'}else{(_U '\u7cfb\u7edf\u51ed\u636e\u7ba1\u7406\u5668\u4e0e\u684c\u9762\u7aef\u5b58\u50a8\u5e93')}))
+    foreach ($oc in $deep.osCredentials) {
+      $oTag = if ($oc.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '32' $(if($isEn){'[CLEAN]'}else{(_U '[\u5df2\u6e05]')}) }
+      $storeLbl = if($isEn){'Windows Credential Manager'}else{(_U 'Windows \u51ed\u636e\u7ba1\u7406\u5668')}
+      Box-Line "$oTag ${storeLbl}: $($oc.item)"
+    }
+    $deskHitsArr = @($deep.desktopStorage | Where-Object { $_.exists } | ForEach-Object { $_.name })
+    if ($deskHitsArr.Count -gt 0) {
+      $dMsg = if($isEn){"Desktop storage present: $($deskHitsArr -join ', ')"}else{(_U '\u684c\u9762\u7aef\u5b58\u50a8\u5e93\u5b58\u5728: ') + ($deskHitsArr -join ', ')}
+      Wrap-Emit $dMsg ($INNER - 2) ((C-Wrap '33' (_U '\u25b2')) + ' ') '  ' ''
+    } else {
+      Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + $(if($isEn){'No Claude Desktop Electron storage files detected'}else{(_U '\u672a\u68c0\u6d4b\u5230 Claude Desktop \u672c\u5730\u5b58\u50a8\u5e93\uff08Cookies / Local Storage \u7b49\uff09')}))
+    }
     Write-Host $mid
     Box-Line (C-Wrap '1' $(if($isEn){'Local Config & Cache Paths'}else{(_U '\u672c\u5730\u914d\u7f6e\u6587\u4ef6\u4e0e\u7f13\u5b58\u8def\u5f84')}))
     foreach ($pr in $pathResults) {
@@ -609,6 +765,17 @@ function Invoke-ClaudeEnvCheck {
     Box-Line (C-Wrap '1' $(if($isEn){'Residual Env Var Names (Values Not Printed)'}else{(_U 'Shell \u6b8b\u7559\u73af\u5883\u53d8\u91cf\u540d\uff08\u4e0d\u8f93\u51fa\u503c\uff09')}))
     if ($envKeys.Count -gt 0) { Wrap-Emit (_U "\u25b2 $($envKeys -join ', ')") $INNER '' '  ' '33' }
     else { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No ANTHROPIC_* / CLAUDE_* shell variables detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u6b8b\u7559 ANTHROPIC_* / CLAUDE_* \u53d8\u91cf')})) }
+    if (-not $isClean -and $auditMissing.Count -eq 0) {
+      Write-Host $mid
+      Box-Line (C-Wrap '1' $(if($isEn){'Reference Cleanup Commands (printed only -- tool never deletes)'}else{(_U '\u5b89\u5168\u6e05\u573a\u53c2\u8003\u547d\u4ee4\uff08\u4ec5\u5c55\u793a\uff0c\u672c\u5de5\u5177\u7edd\u4e0d\u81ea\u52a8\u5220\u6587\u4ef6\uff09')}))
+      if ($isEn) {
+        Wrap-Emit 'Telemetry/sessions: Remove-Item "$env:USERPROFILE\.claude\telemetry","$env:USERPROFILE\.claude\statsig","$env:USERPROFILE\.claude\projects" -Recurse -Force' ($INNER - 2) (_U '\u203a ') '  ' '2'
+        Wrap-Emit 'Tracking IDs: back up & move $env:USERPROFILE\.claude.json and delete claude/anthropic items in Credential Manager' ($INNER - 2) (_U '\u203a ') '  ' '2'
+      } else {
+        Wrap-Emit (_U '\u6e05\u9065\u6d4b/\u65e7\u4f1a\u8bdd: Remove-Item "$env:USERPROFILE\.claude\telemetry","$env:USERPROFILE\.claude\statsig","$env:USERPROFILE\.claude\projects" -Recurse -Force') ($INNER - 2) (_U '\u203a ') '  ' '2'
+        Wrap-Emit (_U '\u91cd\u7f6e\u8ffd\u8e2a\u4e3b\u952e: \u5907\u4efd\u540e\u79fb\u8d70 $env:USERPROFILE\.claude.json \u5e76\u5728 Windows \u51ed\u636e\u7ba1\u7406\u5668\u5220\u9664 claude/anthropic \u6761\u76ee') ($INNER - 2) (_U '\u203a ') '  ' '2'
+      }
+    }
     Write-Host $mid
     Box-Line (C-Wrap '1' $(if($isEn){'Manual High-Risk Traces (Untouched by Tool)'}else{(_U '\u5fc5\u987b\u624b\u52a8\u6838\u5bf9\u7684\u9ad8\u98ce\u9669\u75d5\u8ff9\uff08\u672c\u5de5\u5177\u4e0d\u89e6\u78b0\uff09')}))
     if ($isEn) {
@@ -1496,6 +1663,7 @@ function Invoke-ClaudeEnvCheck {
   $localGwReachable = $null
   if (-not $Offline -and $baseUrlKind -eq 'local_gateway') { $localGwReachable = Test-LocalTcpPort $activeBase 400 }
   $envStatus = if ($sNoProxyBypass -or $sProxyConflict -or $tlsVerifDisabled -or $authEnvConflict -or $settingsParseError -or ($localGwReachable -eq $false)) { 'warn' } elseif ($tzMismatch -or ($baseUrlKind -and $baseUrlKind -ne 'official') -or $cloudOverrides.Count -gt 0) { 'info' } else { 'pass' }
+  $residue = Get-ResidueQuickCheck
 
   # 7. Scoring
   $script:score = 100; $script:hasFail = $false; $script:findings = @(); $script:deductions = @()
@@ -1507,9 +1675,9 @@ function Invoke-ClaudeEnvCheck {
     proxy_env_unreachable = @('fail', 15, $false, 'Terminal proxy probe failed', '\u7ec8\u7aef\u4ee3\u7406\u63a2\u6d4b\u5931\u8d25')
     egress_probe_failed = @('warn', 25, $false, 'Could not determine public egress IP', '\u65e0\u6cd5\u63a2\u6d4b\u5f53\u524d\u51fa\u53e3 IP')
     egress_unknown_region = @('warn', 10, $false, 'Egress country could not be verified', '\u51fa\u53e3\u5730\u533a\u672a\u80fd\u660e\u786e\u8bc6\u522b')
-    egress_datacenter_asn = @('warn', 20, $false, 'Exit IP belongs to a Datacenter / VPS ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5e38\u89c1\u673a\u623f / VPS ASN')
+    egress_datacenter_asn = @('warn', 25, $false, 'Exit IP belongs to a Datacenter / VPS ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5e38\u89c1\u673a\u623f / VPS ASN')
     egress_transit_asn = @('warn', 10, $false, 'Exit IP belongs to a Transit / Backbone ASN', '\u5f53\u524d\u51fa\u53e3\u5c5e\u4e8e\u9aa8\u5e72/\u8f6c\u63a5\u7f51\u7edc\uff08\u7591\u4f3c\u5546\u4e1a\u6258\u7ba1\u6216\u4f2a\u5bb6\u5bbd\uff09')
-    egress_vpn_asn = @('warn', 20, $false, 'Exit IP belongs to a commercial VPN ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')
+    egress_vpn_asn = @('warn', 25, $false, 'Exit IP belongs to a commercial VPN ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')
     egress_unknown_asn = @('info', 5, $false, 'Egress ASN not yet verified as residential', '\u51fa\u53e3 ASN \u6682\u672a\u6536\u5f55\u4e8e\u5185\u7f6e\u89c4\u5219\u5e93')
     anthropic_web_api_region_split = @('fail', 25, $false, 'claude.ai and api.anthropic.com exit in different countries', 'claude.ai \u4e0e api.anthropic.com \u51fa\u53e3\u5730\u533a\u5206\u88c2')
     anthropic_web_api_ip_split = @('warn', 10, $false, 'claude.ai and api.anthropic.com use different exit IPs', 'claude.ai \u4e0e api.anthropic.com \u51fa\u53e3 IP \u4e0d\u4e00\u81f4')
@@ -1542,6 +1710,7 @@ function Invoke-ClaudeEnvCheck {
     claude_custom_base_url = @('info', 0, $false, 'Remote custom gateway configured (ANTHROPIC_BASE_URL)', '\u68c0\u6d4b\u5230\u8fdc\u7a0b\u81ea\u5b9a\u4e49 API \u7f51\u5173 (ANTHROPIC_BASE_URL)')
     claude_cloud_provider_override = @('info', 0, $false, 'Cloud provider routing override active', '\u68c0\u6d4b\u5230\u7b2c\u4e09\u65b9\u4e91\u6258\u7ba1\u6a21\u5f0f\u53d8\u91cf')
     timezone_mismatch_harmless = @('info', 0, $false, 'Local timezone differs from egress region (Harmless)', '\u672c\u5730\u65f6\u533a\u4e0e\u51fa\u53e3\u5730\u533a\u4e0d\u540c\uff08\u65e0\u9700\u5904\u7406\uff09')
+    local_account_residue = @('warn', 0, $false, 'Legacy Claude account & device fingerprint traces found', '\u68c0\u6d4b\u5230\u672c\u673a\u5386\u53f2\u8d26\u53f7\u4e0e\u8bbe\u5907\u6307\u7eb9\u75d5\u8ff9')
   }
   # END GENERATED findings
   function Add-Finding($id, $detail, $fix) {
@@ -1674,6 +1843,28 @@ function Invoke-ClaudeEnvCheck {
   }
   elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' $(if($isEn){"Points to $activeBase (from $baseUrlSource). Claude Code routes via that remote endpoint rather than your local egress."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea ${baseUrlSource}\uff09\uff0cClaude Code \u8bf7\u6c42\u5c06\u7ecf\u7531\u8be5\u8fdc\u7aef\u4e2d\u8f6c\uff0c\u672c\u673a\u51fa\u53e3\u68c0\u6d4b\u5bf9\u8fdc\u7aef\u4e0a\u6e38\u4e0d\u76f4\u63a5\u751f\u6548\u3002")}) $null }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' $(if($isEn){'No need to change OS time or warm up account.'}else{(_U '\u65e0\u9700\u4fee\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u6240\u8c13\u201c\u517b\u53f7\u201d\u3002')}) $null }
+  if ($residue.hasResidue) {
+    $ftMapEn = @{ device_id = 'device ID (userID)'; oauth_account = 'oauthAccount'; telemetry = 'telemetry/Statsig cache'; sessions = 'session history'; credentials = 'OS credentials'; desktop_storage = 'Desktop storage' }
+    $ftMapZh = @{
+      device_id = (_U '\u8bbe\u5907ID(userID)')
+      oauth_account = (_U '\u65e7\u8d26\u53f7\u7ed1\u5b9a')
+      telemetry = (_U '\u9065\u6d4b/Statsig\u7f13\u5b58')
+      sessions = (_U '\u5386\u53f2\u4f1a\u8bdd')
+      credentials = (_U '\u7cfb\u7edf\u51ed\u636e')
+      desktop_storage = (_U '\u684c\u9762\u7aef\u5b58\u50a8')
+    }
+    $rDetail = if ($isEn) {
+      $rTags = (@($residue.summaryTags | ForEach-Object { if ($ftMapEn.ContainsKey($_)) { $ftMapEn[$_] } else { $_ } }) -join ', ')
+      $rExt = if ($rTags) { " ($rTags)" } else { '' }
+      "Found $($residue.highRiskCount) cross-account trace item(s)$rExt. Harmless for your active account, but if switching accounts or recovering from a ban, signing out leaves these behind -- run --cleanup-check first."
+    } else {
+      $rTags = (@($residue.summaryTags | ForEach-Object { if ($ftMapZh.ContainsKey($_)) { $ftMapZh[$_] } else { $_ } }) -join (_U '\u3001'))
+      $rExt = if ($rTags) { (_U '\uff08\u542b ') + $rTags + (_U '\uff09') } else { '' }
+      (_U '\u547d\u4e2d ') + $residue.highRiskCount + (_U ' \u9879\u8de8\u53f7\u5173\u8054\u75d5\u8ff9') + $rExt + (_U '\u3002\u5f53\u524d\u8d26\u53f7\u6b63\u5e38\u4f7f\u7528\u65e0\u9700\u5904\u7406\uff1b\u4f46\u82e5\u6b64\u8bbe\u5907\u66fe\u88ab\u5c01\u53f7\u6216\u51c6\u5907\u6362\u65b0\u53f7\uff0c\u4ec5\u70b9\u9000\u51fa\u767b\u5f55\u6e05\u4e0d\u6389\u8fd9\u4e9b\u6307\u7eb9\uff0c\u8bf7\u5148\u8fd0\u884c --cleanup-check \u67e5\u770b\u5b8c\u6574\u6e05\u573a\u6e05\u5355\u3002')
+    }
+    $rFix = if ($isEn) { 'claude-env-check --en --cleanup-check' } else { 'claude-env-check --cleanup-check' }
+    Add-Finding 'local_account_residue' $rDetail $rFix
+  }
 
   if ($envProxyFailed) {
     Add-Finding 'proxy_env_unreachable' $(if($isEn){'Check your terminal proxy address and reachability.'}else{(_U '\u8bf7\u68c0\u67e5\u7ec8\u7aef\u4ee3\u7406\u5730\u5740\u548c\u8fde\u63a5\u72b6\u6001\u3002')}) ''
@@ -1749,6 +1940,7 @@ function Invoke-ClaudeEnvCheck {
         proxy = @{ status = $proxyStatus; code = $proxyCode; tunActive = $tunActive; tunIface = $tunIface; missingTunWarning = $missingTunWarn; loopbackMissing = $loopbackMissing; envConflicts = @($envConflicts); system = @{ enabled = $sysEnabled; url = $sysUrlSafe; pacEnabled = $sysPac }; env = @{ enabled = $envEnabled; primary = $envPrimarySafe } }
         dns = @{ status = $dnsStatus; fakeIpByHost = $fakeByHost; hasFakeIp = $dnsFakeIp; hasHijack = $dnsHijack; maxRttMs = $dnsMaxRtt; leakStatus = $dnsLeakStatus; resolverIp = (Mask-Ip $dnsResolverIp); resolverCountry = $dnsResolverCc; systemDnsHasDomestic = $osDnsHasDomestic }
         env = @{ localTimezone = $localTz; localLocale = $localLocale; timezoneMismatch = $tzMismatch; localSettingsFound = $localSettingsFound; tlsVerificationDisabled = $tlsVerifDisabled; authEnvConflict = $authEnvConflict; cloudProviderOverrides = @($cloudOverrides); localGatewayReachable = $localGwReachable; status = $envStatus }
+        residue = $residue
       }
       findings = @($script:findings)
     }
@@ -1940,6 +2132,26 @@ function Invoke-ClaudeEnvCheck {
   }
   Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{(_U 'DNS \u4e0e\u94fe\u8def\u53ef\u8fbe')}) $dnsValText)
   Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{(_U '\u672c\u5730\u73af\u5883\u4e00\u81f4\u6027')}) "$localTz ($localLocale)")
+  $resRowVal = if ($isEn) { 'No legacy account or device ID traces' } else { (_U '\u672a\u53d1\u73b0\u65e7\u8d26\u53f7\u6216\u8bbe\u5907\u6307\u7eb9\u6b8b\u7559') }
+  if ($residue.hasResidue) {
+    $rtMapEn = @{ device_id = 'Device ID'; oauth_account = 'OAuth'; telemetry = 'Telemetry'; sessions = 'Sessions'; credentials = 'Creds'; desktop_storage = 'Desktop' }
+    $rtMapZh = @{
+      device_id = (_U '\u8bbe\u5907ID')
+      oauth_account = (_U '\u5386\u53f2\u8d26\u53f7')
+      telemetry = (_U '\u9065\u6d4b\u7f13\u5b58')
+      sessions = (_U '\u5386\u53f2\u4f1a\u8bdd')
+      credentials = (_U '\u7cfb\u7edf\u51ed\u636e')
+      desktop_storage = (_U '\u684c\u9762\u7aef\u5b58\u50a8')
+    }
+    $topTags = @($residue.summaryTags | Select-Object -First 3 | ForEach-Object {
+      if ($isEn) { if ($rtMapEn.ContainsKey($_)) { $rtMapEn[$_] } else { $_ } }
+      else { if ($rtMapZh.ContainsKey($_)) { $rtMapZh[$_] } else { $_ } }
+    })
+    $cntStr = if ($isEn) { "$($residue.highRiskCount) trace(s)" } else { (_U '\u53d1\u73b0 ') + $residue.highRiskCount + (_U ' \u9879\u75d5\u8ff9') }
+    $sepStr = '/'
+    $resRowVal = if ($topTags.Count -gt 0) { "$cntStr ($($topTags -join $sepStr))" } else { $cntStr }
+  }
+  Box-Line (Row-Fmt $residue.status $(if($isEn){'Account / Device ID'}else{(_U '\u8d26\u53f7\u4e0e\u8bbe\u5907\u6b8b\u7559')}) $resRowVal)
   if ($script:findings.Count -gt 0) {
     Write-Host $mid
     Box-Line (C-Wrap '1' $(if($isEn){'Findings & Fixes'}else{(_U '\u98ce\u9669\u4e0e\u5efa\u8bae')}))

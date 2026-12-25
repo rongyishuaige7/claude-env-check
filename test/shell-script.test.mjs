@@ -780,7 +780,7 @@ esac
     assert.equal(parsed.checks.proxy.status, 'pass');
     assert.equal(parsed.checks.dns.leakStatus, 'unverified');
     assert.equal(parsed.checks.dns.status, 'pass');
-    assert.equal(parsed.score, 80);
+    assert.equal(parsed.score, 75);
     assert.ok(!parsed.findings.some((f) => f.id === 'dns_domestic_resolver'));
 
     const { stdout: tunCard, stderr: tunErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
@@ -788,7 +788,7 @@ esac
       env: cleanEnv,
     });
     assert.equal(tunErr, '');
-    assert.ok(tunCard.includes(' 80 / 100'), `Expected real 80/100 score on TUN VPS:\n${tunCard}`);
+    assert.ok(tunCard.includes(' 75 / 100'), `Expected real 75/100 score on TUN VPS:\n${tunCard}`);
     assert.ok(tunCard.includes('OS=关 | ENV=关 | TUN=开'), `Expected compact TUN proxy line:\n${tunCard}`);
     assert.ok(tunCard.includes('▸ 已通过 TUN 检测出口与连通性'), `Expected TUN probed hint:\n${tunCard}`);
     assert.ok(tunCard.includes('● 正常  代理分流一致性'), `Expected PASS badge on active TUN:\n${tunCard}`);
@@ -908,6 +908,97 @@ esac
     assert.ok(watchZh.includes('无可用代理'), `Expected localized 无可用代理 in watch output:\n${watchZh}`);
     assert.ok(watchZh.includes('PROXY_DOWN'), `Expected uppercase PROXY_DOWN in watch output:\n${watchZh}`);
     assert.ok(!watchZh.includes('Proxy unavailable'), `Watch zh output should not leak English label:\n${watchZh}`);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('check.sh v0.5.0: 6th residue row & deep --cleanup-check detect tracking keys (zero value leak), telemetry/projects, Keychain without -w, and Desktop storage', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-residue-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  const secLog = path.join(tmpDir, 'security.log');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude', 'telemetry'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude', 'projects', 'p1'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude', 'projects', 'p2'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude', 'projects', '.dot'), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, '.claude.json'),
+      JSON.stringify({
+        userID: 'secret-uuid-DO-NOT-LEAK',
+        anonymousId: '',
+        oauthAccount: { emailAddress: 'banned@secret.invalid' },
+        cachedStatsigGates: {},
+        firstStartTime: '2026-01-01T00:00:00Z',
+      }, null, 2),
+      'utf8'
+    );
+    const deskDir = path.join(tmpDir, 'Library', 'Application Support', 'Claude');
+    await fs.mkdir(deskDir, { recursive: true });
+    await fs.writeFile(path.join(deskDir, 'Cookies'), 'secret-cookie', 'utf8');
+
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'scutil'), '#!/bin/sh\nprintf "<dictionary> {\\n  HTTPEnable : 0\\n}\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 192.168.1.1 UGSc en0"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'security'),
+      `#!/bin/sh
+echo "$*" >> "${secLog}"
+case "$*" in
+  *"Claude Code-credentials"*) printf 'keychain: "login"\\n    "svce"<blob>="Claude Code-credentials"\\n'; exit 0 ;;
+  *) exit 44 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+
+    const env = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: tmpDir, TZ: 'UTC' };
+
+    // 1) Main check offline JSON + 6th row card
+    const { stdout: mainJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--json'], { cwd: tmpDir, env });
+    assert.ok(!mainJson.includes('DO-NOT-LEAK') && !mainJson.includes('banned@secret.invalid'));
+    const m = JSON.parse(mainJson);
+    assert.equal(m.checks.residue.hasResidue, true);
+    assert.equal(m.checks.residue.status, 'warn');
+    assert.deepEqual(m.checks.residue.claudeJsonTrackingKeys, ['userID', 'oauthAccount', 'firstStartTime']);
+    assert.ok(m.checks.residue.telemetryAndSessions.some((i) => i.kind === 'projects' && i.projectCount === 2));
+    assert.ok(m.checks.residue.osCredentials.some((c) => c.item === 'Claude Code-credentials' && c.exists === true));
+    assert.ok(m.checks.residue.desktopStorage.some((d) => d.name === 'Cookies' && d.exists === true));
+    assert.ok(m.findings.some((f) => f.id === 'local_account_residue' && f.severity === 'warn' && f.deduction === 0));
+
+    const secCalls = await fs.readFile(secLog, 'utf8');
+    assert.ok(!secCalls.includes(' -w'), `security must NEVER be invoked with -w: ${secCalls}`);
+
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout: card } = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--no-color', langFlag], { cwd: tmpDir, env });
+      assert.ok(!card.includes('DO-NOT-LEAK'));
+      if (langFlag === '--zh') assert.ok(card.includes('▲ 注意  账号与设备残留'));
+      else assert.ok(card.includes('▲ WARN  Account / Device ID'));
+      for (const [idx, line] of card.trimEnd().split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `Main card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+
+    // 2) Upgraded --cleanup-check JSON + 74-col box
+    const { stdout: cleanJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--json'], { cwd: tmpDir, env });
+    assert.ok(!cleanJson.includes('DO-NOT-LEAK') && !cleanJson.includes('banned@secret.invalid'));
+    const c = JSON.parse(cleanJson);
+    assert.equal(c.clean, false);
+    assert.deepEqual(c.claudeJsonTrackingKeys, ['userID', 'oauthAccount', 'firstStartTime']);
+    assert.ok(c.osCredentials.some((x) => x.item === 'Claude Code-credentials' && x.exists === true));
+
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout: cleanCard } = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--no-color', langFlag], { cwd: tmpDir, env });
+      assert.ok(cleanCard.includes('userID') && cleanCard.includes('oauthAccount'));
+      assert.ok(cleanCard.includes('Claude Code-credentials'));
+      assert.ok(cleanCard.includes('security delete-generic-password'));
+      assert.ok(!cleanCard.includes('DO-NOT-LEAK'));
+      for (const [idx, line] of cleanCard.trimEnd().split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `Deep cleanup card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

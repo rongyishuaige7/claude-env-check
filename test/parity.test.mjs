@@ -218,7 +218,12 @@ test(
     const fakeBin = path.join(tmpDir, 'bin');
     try {
       await fs.mkdir(fakeBin, { recursive: true });
-      await fs.mkdir(path.join(tmpDir, '.claude'), { recursive: true });
+      await fs.mkdir(path.join(tmpDir, '.claude', 'telemetry'), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, '.claude.json'),
+        JSON.stringify({ userID: 'PARITY-SECRET-UUID', oauthAccount: { emailAddress: 'PARITY-SECRET@example.com' } }),
+        'utf8'
+      );
       await fs.writeFile(
         path.join(tmpDir, '.claude', 'settings.json'),
         JSON.stringify({
@@ -241,6 +246,7 @@ test(
       await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 192.168.1.1 UGSc en0"\n', { mode: 0o755 });
       await fs.writeFile(path.join(fakeBin, 'ip'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+      await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
 
       const sharedEnv = {
         ...process.env,
@@ -293,6 +299,9 @@ test(
       assert.deepEqual(b.checks.env.cloudProviderOverrides, n.checks.env.claudeCode.cloudProviderOverride);
       assert.ok(b.checks.egress.webApiSplit && typeof b.checks.egress.webApiSplit.code === 'string');
       assert.ok(b.checks.egress.active && b.checks.egress.active.asnProfile);
+      assert.deepEqual(b.checks.residue.claudeJsonTrackingKeys, n.checks.residue.claudeJsonTrackingKeys);
+      assert.deepEqual(b.checks.residue.summaryTags, n.checks.residue.summaryTags);
+      assert.equal(b.checks.residue.highRiskCount, n.checks.residue.highRiskCount);
       assert.ok(!nodeOut.includes('PARITY-SECRET'));
       assert.ok(!bashOut.includes('PARITY-SECRET'));
 
@@ -315,10 +324,13 @@ test(
       ]);
       const nc = JSON.parse(nodeClean);
       const bc = JSON.parse(bashClean);
-      for (const k of ['version', 'timestamp', 'platform', 'clean', 'residueCount', 'processes', 'paths', 'backupRecommended', 'envVarNames']) {
+      for (const k of ['version', 'timestamp', 'platform', 'clean', 'residueCount', 'highRiskCount', 'summaryTags', 'claudeJsonTrackingKeys', 'telemetryAndSessions', 'osCredentials', 'desktopStorage', 'processes', 'paths', 'backupRecommended', 'envVarNames']) {
         assert.ok(k in nc, `Node cleanup JSON missing key: ${k}`);
         assert.ok(k in bc, `Bash cleanup JSON missing key: ${k}`);
       }
+      assert.deepEqual(bc.claudeJsonTrackingKeys, nc.claudeJsonTrackingKeys);
+      assert.deepEqual(bc.summaryTags, nc.summaryTags);
+      assert.equal(bc.highRiskCount, nc.highRiskCount);
       assert.ok(Array.isArray(bc.processes));
       assert.ok(Array.isArray(bc.backupRecommended));
       assert.ok(Array.isArray(bc.envVarNames));

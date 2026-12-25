@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { runCleanupAudit } from '../src/checks/cleanup-audit.mjs';
+import { runCleanupAudit, runResidueQuickCheck } from '../src/checks/cleanup-audit.mjs';
 import { renderCleanupReport } from '../src/render/cleanup.mjs';
 import { displayWidth, stripAnsi } from '../src/render/display-width.mjs';
 
@@ -131,4 +131,108 @@ test('inaccessible paths and process listing are not a clean audit', async () =>
   assert.ok(report.paths.every(p => p.exists === null));
   assert.doesNotMatch(JSON.stringify(report), /sensitive text/);
   assert.match(renderCleanupReport(report, { noColor: true }), /检查不完整/);
+});
+
+test('v0.5.0 deep residue check detects tracking key names (never values), telemetry/projects, OS creds without -w, and Desktop storage', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-node-deep-residue-'));
+  const secretUserId = 'uuid-NEVER-LEAK-9999';
+  const secretEmail = 'banned-user@secret.invalid';
+  const seenSecurityArgs = [];
+  try {
+    await fs.mkdir(path.join(tmpHome, '.claude', 'telemetry'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, '.claude', 'statsig'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, '.claude', 'projects', 'proj-a'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, '.claude', 'projects', 'proj-b'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, '.claude', 'projects', '.hidden'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', '.credentials.json'), '{"token":"NEVER-LEAK-CRED"}', 'utf8');
+    await fs.writeFile(
+      path.join(tmpHome, '.claude.json'),
+      JSON.stringify({
+        userID: secretUserId,
+        anonymousId: '',
+        machineID: null,
+        oauthAccount: { accountUuid: 'acct-NEVER-LEAK', emailAddress: secretEmail },
+        cachedStatsigGates: {},
+        cachedGrowthBookFeatures: { flagA: true },
+      }),
+      'utf8'
+    );
+    const deskDir = path.join(tmpHome, 'Library', 'Application Support', 'Claude');
+    await fs.mkdir(path.join(deskDir, 'Local Storage'), { recursive: true });
+    await fs.writeFile(path.join(deskDir, 'Cookies'), 'cookie-NEVER-LEAK', 'utf8');
+
+    const mockExecFile = async (cmd, args) => {
+      if (cmd === 'security') {
+        seenSecurityArgs.push(args);
+        assert.ok(!args.includes('-w'), 'macOS security lookup must NEVER pass -w');
+        if (args.includes('Claude Code-credentials')) {
+          return { stdout: 'keychain: "/Users/u/Library/Keychains/login.keychain-db"\n    "svce"<blob>="Claude Code-credentials"\n' };
+        }
+        const err = new Error('could not be found');
+        err.code = 44;
+        throw err;
+      }
+      return { stdout: '' };
+    };
+
+    const quick = await runResidueQuickCheck({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: mockExecFile,
+    });
+    assert.equal(quick.hasResidue, true);
+    assert.equal(quick.status, 'warn');
+    assert.deepEqual(quick.claudeJsonTrackingKeys, ['userID', 'oauthAccount', 'cachedGrowthBookFeatures']);
+    const projItem = quick.telemetryAndSessions.find((i) => i.kind === 'projects');
+    assert.equal(projItem.exists, true);
+    assert.equal(projItem.projectCount, 2);
+    assert.ok(quick.osCredentials.some((c) => c.item === 'Claude Code-credentials' && c.exists === true));
+    assert.ok(quick.osCredentials.some((c) => c.item === 'Claude Safe Storage' && c.exists === false));
+    assert.ok(quick.desktopStorage.some((d) => d.name === 'Cookies' && d.exists === true));
+    assert.ok(quick.desktopStorage.some((d) => d.name === 'Local Storage' && d.exists === true));
+    assert.deepEqual(quick.summaryTags, ['device_id', 'oauth_account', 'telemetry', 'sessions', 'credentials', 'desktop_storage']);
+    assert.ok(seenSecurityArgs.length >= 2);
+
+    const quickJson = JSON.stringify(quick);
+    assert.ok(!quickJson.includes(secretUserId));
+    assert.ok(!quickJson.includes(secretEmail));
+    assert.ok(!quickJson.includes('NEVER-LEAK'));
+
+    const audit = await runCleanupAudit({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: mockExecFile,
+    });
+    assert.equal(audit.clean, false);
+    assert.deepEqual(audit.claudeJsonTrackingKeys, ['userID', 'oauthAccount', 'cachedGrowthBookFeatures']);
+    for (const lang of ['zh', 'en']) {
+      const card = renderCleanupReport(audit, { lang, noColor: true });
+      assert.ok(card.includes('userID') && card.includes('oauthAccount'));
+      assert.ok(card.includes('Claude Code-credentials'));
+      assert.ok(card.includes('Cookies'));
+      assert.ok(card.includes('security delete-generic-password'));
+      assert.ok(!card.includes('NEVER-LEAK'));
+      for (const [idx, line] of card.split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `Deep cleanup card (${lang}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+
+    // Windows cmdkey /list path
+    const winQuick = await runResidueQuickCheck({
+      platform: 'win32',
+      homeDir: tmpHome,
+      env: { APPDATA: path.join(tmpHome, 'AppData', 'Roaming') },
+      execFile: async (cmd, args) => {
+        if (cmd === 'cmdkey' && args[0] === '/list') {
+          return { stdout: 'Target: LegacyGeneric:target=Claude Code-credentials\nType: Generic\n' };
+        }
+        return { stdout: '' };
+      },
+    });
+    assert.ok(winQuick.osCredentials.some((c) => c.store === 'windows_credman' && c.exists === true));
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
 });

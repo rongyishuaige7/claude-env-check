@@ -128,3 +128,59 @@ if ($tunReport.checks.egress.activeSource -ne 'tun_proxy' -or $tunReport.checks.
     $tunReport.checks.proxy.status -ne 'pass' -or $tunReport.checks.ipv6.code -ne 'unverified' -or $tunReport.score -ne 100) {
   throw 'Windows TUN default probe check failed'
 }
+
+# v0.5.0: 6th main residue row + deep --cleanup-check (tracking keys without secret leaks, telemetry/projects, cmdkey, Desktop storage)
+$resHome = Join-Path ([IO.Path]::GetTempPath()) ('cec-win-res-' + [guid]::NewGuid().ToString())
+$oldHome = $HOME
+$oldAppData = $env:APPDATA
+try {
+  $null = New-Item -ItemType Directory -Path (Join-Path $resHome '.claude\telemetry') -Force
+  $null = New-Item -ItemType Directory -Path (Join-Path $resHome '.claude\projects\proj1') -Force
+  $null = New-Item -ItemType Directory -Path (Join-Path $resHome '.claude\projects\proj2') -Force
+  $null = New-Item -ItemType Directory -Path (Join-Path $resHome 'AppData\Roaming\Claude\Local Storage') -Force
+  Set-Content -Path (Join-Path $resHome 'AppData\Roaming\Claude\Cookies') -Value 'secret-cookie' -Encoding UTF8
+  Set-Content -Path (Join-Path $resHome '.claude.json') -Value '{"userID":"WIN-SECRET-UUID","oauthAccount":{"emailAddress":"win@secret.invalid"},"cachedStatsigGates":{}}' -Encoding UTF8
+
+  $env:APPDATA = Join-Path $resHome 'AppData\Roaming'
+  function cmdkey {
+    'Currently stored credentials:'
+    '    Target: LegacyGeneric:target=Claude Code-credentials'
+  }
+  $origHomeVar = Get-Variable HOME -Scope Global -ErrorAction SilentlyContinue
+  # Point script's $HOME resolution via temporary wrapper scope where $HOME is overridden
+  $psSrc = Get-Content -LiteralPath $target -Raw
+  $psSrcPatched = $psSrc.Replace('$HOME', '($env:CEC_TEST_HOME)')
+  $env:CEC_TEST_HOME = $resHome
+  $patchedScript = Join-Path $resHome 'check-patched.ps1'
+  Set-Content -LiteralPath $patchedScript -Value $psSrcPatched -Encoding Ascii
+
+  $resMainRaw = (& $patchedScript --offline --json) -join [Environment]::NewLine
+  if ($resMainRaw.Contains('WIN-SECRET-UUID') -or $resMainRaw.Contains('win@secret.invalid')) {
+    throw 'Windows residue check leaked secret value in main JSON'
+  }
+  $resMain = $resMainRaw | ConvertFrom-Json
+  if (-not $resMain.checks.residue.hasResidue -or $resMain.checks.residue.status -ne 'warn' -or
+      ($resMain.checks.residue.claudeJsonTrackingKeys -join ',') -ne 'userID,oauthAccount' -or
+      -not ($resMain.findings | Where-Object { $_.id -eq 'local_account_residue' -and $_.deduction -eq 0 })) {
+    throw "Windows main residue check failed: $resMainRaw"
+  }
+
+  $resMainCard = (& $patchedScript --offline --en --no-color 6>&1) -join [Environment]::NewLine
+  if (-not $resMainCard.Contains('Account / Device ID') -or $resMainCard.Contains('WIN-SECRET-UUID')) {
+    throw "Windows 6th main row rendering failed:`n$resMainCard"
+  }
+
+  $resCleanRaw = (& $patchedScript --cleanup-check --json) -join [Environment]::NewLine
+  if ($resCleanRaw.Contains('WIN-SECRET-UUID')) { throw 'Windows cleanup JSON leaked secret value' }
+  $resClean = $resCleanRaw | ConvertFrom-Json
+  $projItem = $resClean.telemetryAndSessions | Where-Object { $_.kind -eq 'projects' } | Select-Object -First 1
+  $credHit = $resClean.osCredentials | Where-Object { $_.store -eq 'windows_credman' -and $_.exists } | Select-Object -First 1
+  $deskHit = $resClean.desktopStorage | Where-Object { $_.name -eq 'Cookies' -and $_.exists } | Select-Object -First 1
+  if ($resClean.clean -or -not $projItem -or $projItem.projectCount -ne 2 -or -not $credHit -or -not $deskHit) {
+    throw "Windows deep cleanup audit failed: $resCleanRaw"
+  }
+} finally {
+  Remove-Item Env:CEC_TEST_HOME -ErrorAction SilentlyContinue
+  $env:APPDATA = $oldAppData
+  if (Test-Path -LiteralPath $resHome) { Remove-Item -LiteralPath $resHome -Recurse -Force }
+}

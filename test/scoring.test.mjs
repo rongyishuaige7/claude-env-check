@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeScoreAndFindings } from '../src/scoring.mjs';
+import { computeScoreAndFindings, failsStrict } from '../src/scoring.mjs';
 
 test('returns 100 and low_risk for clean residential US setup', () => {
   const res = computeScoreAndFindings({
@@ -243,4 +243,52 @@ test('deducts 5 points when configured local_gateway port is unreachable', () =>
 
   assert.equal(res.score, 95);
   assert.ok(res.findings.some((f) => f.id === 'claude_local_gateway_unreachable' && f.severity === 'warn' && f.deduction === 5));
+});
+
+test('v0.5.0 tightens datacenter/VPN deduction to 25 and emits local_account_residue as 0-deduction warn without failing strict', () => {
+  const dcRes = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'datacenter' } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    residue: {
+      status: 'warn',
+      hasResidue: true,
+      highRiskCount: 5,
+      summaryTags: ['device_id', 'oauth_account', 'telemetry'],
+      claudeJsonTrackingKeys: ['userID', 'oauthAccount'],
+    },
+  });
+  assert.equal(dcRes.score, 75);
+  assert.equal(dcRes.grade, 'medium_risk');
+  assert.ok(dcRes.findings.some((f) => f.id === 'egress_datacenter_asn' && f.deduction === 25));
+  assert.ok(dcRes.findings.some((f) => f.id === 'local_account_residue' && f.severity === 'warn' && f.deduction === 0));
+
+  const cleanIpWithResidue = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'residential' } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    residue: {
+      status: 'warn',
+      hasResidue: true,
+      highRiskCount: 3,
+      summaryTags: ['device_id', 'credentials'],
+      claudeJsonTrackingKeys: ['userID'],
+    },
+  });
+  assert.equal(cleanIpWithResidue.score, 100);
+  assert.equal(cleanIpWithResidue.grade, 'low_risk');
+  assert.equal(
+    failsStrict({ ...cleanIpWithResidue, coverage: { complete: true, missing: [], skipped: [] } }),
+    false
+  );
 });

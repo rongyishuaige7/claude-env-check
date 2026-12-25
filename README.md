@@ -81,7 +81,7 @@ bash check.sh --cleanup-check
 - **出口和连通性检查**会分别请求`claude.ai`和`api.anthropic.com`的`/cdn-cgi/trace`。只有两边都返回有效IP和规则表能识别的地区，才比较出口。站点首页返回403能说明链路可达，无法证明登录或API调用成功。429、451和5xx会标记异常。
 - **代理和DNS检查**会比对系统代理、终端变量、`NO_PROXY`和回环地址例外。分别记录两个域名的Fake-IP结果。收到`198.18.0.0/15`地址无法证明TUN接管全部流量，也不能排除递归DNS异常。
 - **Claude Code配置检查**按用户配置、用户本地配置、当前目录配置、当前目录本地配置的顺序检查`.claude/settings.json`和`.claude/settings.local.json`。检查代理冲突、TLS校验、认证变量和云平台开关。配置文件里的代理只参与比对。在线模式对回环网关只做TCP握手，端口可达无法验证网关上游。
-- **本地残留审计**使用`--cleanup-check`检查进程、常见路径、建议备份项和相关环境变量名，不删除文件。权限不足或检查失败时会标记不完整。
+- **账号与设备指纹残留检测（主检第6项 + `--cleanup-check` 深度清场审计）**全程100%只读，绝不输出任何密钥/UUID/邮箱值，也不触发macOS钥匙串密码弹窗。自动排查退出登录后仍会残留的跨号关联痕迹：`~/.claude.json`持久追踪主键名（`userID`/`anonymousId`/`machineID`/`oauthAccount`/`firstStartTime`/`cachedStatsigGates`/`cachedGrowthBookFeatures`）、遥测与Statsig缓存、历史会话项目目录、明文凭据文件、macOS钥匙串/Windows凭据管理器元数据以及Claude Desktop Electron本地存储库（`Cookies`/`Local Storage`/`IndexedDB`等）。主检中以0扣分提醒正常在用账号，运行`--cleanup-check`可查看完整清单、建议备份项与对应平台的安全清场参考命令（仅展示，不自动删文件）。
 
 ## 如何读报告
 

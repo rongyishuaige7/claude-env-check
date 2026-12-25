@@ -347,4 +347,42 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   assert.ok(zhMed.includes('中风险（建议排查）'), 'Incomplete medium_risk must keep Medium Risk on score bar');
   assert.ok(zhMed.includes('▲ 检测不完整 · 未核验项: 站点连通性'), 'Incomplete medium_risk must show incomplete warning line');
   for (const line of zhMed.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // 4. 6th main check row (Account / Device residue) renders cleanly at 74 columns in zh and en
+  const withResidue = {
+    ...tunProbed,
+    score: 75,
+    checks: {
+      ...tunProbed.checks,
+      residue: {
+        status: 'warn',
+        hasResidue: true,
+        highRiskCount: 6,
+        summaryTags: ['device_id', 'oauth_account', 'telemetry', 'credentials'],
+      },
+    },
+    findings: [
+      { id: 'egress_datacenter_asn', severity: 'warn', category: 'egress', deduction: 25, meta: { asn: 'AS54600', org: 'PEG TECH' } },
+      { id: 'local_account_residue', severity: 'warn', category: 'residue', deduction: 0, meta: { highRiskCount: 6, summaryTags: ['device_id', 'oauth_account', 'telemetry', 'credentials'] } },
+    ],
+  };
+  const zhRes = renderTerminalReport(withResidue, { lang: 'zh', noColor: true });
+  assert.ok(zhRes.includes('▲ 注意  账号与设备残留'), `Missing zh 6th residue row:\n${zhRes}`);
+  assert.ok(zhRes.includes('发现 6 项痕迹 (设备ID/历史账号/遥测缓存)'), `Missing zh residue summary:\n${zhRes}`);
+  assert.ok(zhRes.includes('检测到本机历史账号与设备指纹痕迹'));
+  assert.ok(zhRes.includes('claude-env-check --cleanup-check'));
+  for (const line of zhRes.split('\n')) assert.equal(displayWidth(line), 74);
+
+  const enRes = renderTerminalReport(withResidue, { lang: 'en', noColor: true });
+  assert.ok(enRes.includes('▲ WARN  Account / Device ID'), `Missing en 6th residue row:\n${enRes}`);
+  assert.ok(enRes.includes('6 trace(s) (Device ID/OAuth/Telemetry)'), `Missing en residue summary:\n${enRes}`);
+  for (const line of enRes.split('\n')) assert.equal(displayWidth(line), 74);
+
+  const cleanRes = renderTerminalReport(
+    { ...tunProbed, checks: { ...tunProbed.checks, residue: { status: 'pass', hasResidue: false, highRiskCount: 0, summaryTags: [] } } },
+    { lang: 'zh', noColor: true }
+  );
+  assert.ok(cleanRes.includes('● 正常  账号与设备残留'));
+  assert.ok(cleanRes.includes('未发现旧账号或设备指纹残留'));
+  for (const line of cleanRes.split('\n')) assert.equal(displayWidth(line), 74);
 });

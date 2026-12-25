@@ -359,7 +359,7 @@ test('full mocked pipeline: upgrades unknown ASN via real-time IP risk fallback 
   );
   assert.equal(dcReport.checks.egress.active.asnProfile.type, 'datacenter');
   assert.equal(dcReport.checks.egress.status, 'warn');
-  assert.equal(dcReport.score, 80);
+  assert.equal(dcReport.score, 75);
 
   const fallbackReport = await runEnvCheck(
     { full: true, maskIp: true },
@@ -379,7 +379,7 @@ test('full mocked pipeline: upgrades unknown ASN via real-time IP risk fallback 
     })
   );
   assert.equal(fallbackReport.checks.egress.active.asnProfile.type, 'datacenter');
-  assert.equal(fallbackReport.score, 80);
+  assert.equal(fallbackReport.score, 75);
 
   const unknownReport = await runEnvCheck(
     { full: true, maskIp: true },

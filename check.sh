@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.4.1 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.5.0 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.4.1"
+VERSION="0.5.0"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -1236,6 +1236,8 @@ function sev_badge(st) {
     wrap_emit(f[2], INNER_W, "", C_DIM, C_RST)
   } else if (kind == "BULLET_DIM") {
     wrap_emit(f[2], INNER_W - 2, "• ", C_DIM, C_RST, "  ")
+  } else if (kind == "CMD_DIM") {
+    wrap_emit(f[2], INNER_W - 2, "› ", C_DIM, C_RST, "  ")
   }
 }
 
@@ -1245,7 +1247,276 @@ END {
 '
 }
 
+RESIDUE_KEYS_CSV=""
+RESIDUE_KEY_COUNT=0
+RESIDUE_TELEM_ROWS=""
+RESIDUE_TELEM_HITS=0
+RESIDUE_OSCRED_ROWS=""
+RESIDUE_OSCRED_HITS=0
+RESIDUE_DESKTOP_ROWS=""
+RESIDUE_DESKTOP_HITS=0
+RESIDUE_DESKTOP_HIT_NAMES=""
+RESIDUE_HIGH_RISK_COUNT=0
+RESIDUE_HAS_RESIDUE=0
+RESIDUE_STATUS="pass"
+RESIDUE_TAGS_CSV=""
+
+# Fast (<30ms), 100% read-only local account & device fingerprint residue check.
+# NEVER outputs secret values, UUIDs, emails, or tokens; macOS Keychain omits -w (no password prompt).
+run_residue_quick_check() {
+  RESIDUE_KEYS_CSV=""
+  RESIDUE_KEY_COUNT=0
+  RESIDUE_TELEM_ROWS=""
+  RESIDUE_TELEM_HITS=0
+  RESIDUE_OSCRED_ROWS=""
+  RESIDUE_OSCRED_HITS=0
+  RESIDUE_DESKTOP_ROWS=""
+  RESIDUE_DESKTOP_HITS=0
+  RESIDUE_DESKTOP_HIT_NAMES=""
+  RESIDUE_HIGH_RISK_COUNT=0
+  RESIDUE_HAS_RESIDUE=0
+  RESIDUE_STATUS="pass"
+  RESIDUE_TAGS_CSV=""
+
+  # 1. Persistent tracking key NAMES in ~/.claude.json & ~/.claude.ai.json (O(N) streaming, values never emitted)
+  local cj_files=""
+  [ -r "${HOME}/.claude.json" ] && cj_files="${HOME}/.claude.json"
+  if [ -r "${HOME}/.claude.ai.json" ]; then
+    cj_files="${cj_files:+$cj_files
+}${HOME}/.claude.ai.json"
+  fi
+  if [ -n "$cj_files" ]; then
+    local found_keys=""
+    found_keys="$(
+      local f=""
+      while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        LC_ALL=C awk '
+          BEGIN {
+            keys[1] = "userID"
+            keys[2] = "anonymousId"
+            keys[3] = "machineID"
+            keys[4] = "oauthAccount"
+            keys[5] = "firstStartTime"
+            keys[6] = "cachedStatsigGates"
+            keys[7] = "cachedGrowthBookFeatures"
+            pending_brace = ""
+            pending_val = ""
+          }
+          {
+            line = $0
+            trimmed = line
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
+            if (pending_brace != "" && trimmed != "") {
+              if (trimmed !~ /^\}/) found[pending_brace] = 1
+              pending_brace = ""
+            }
+            if (pending_val != "" && trimmed != "") {
+              if (trimmed ~ /^\{[[:space:]]*$/) {
+                pending_brace = pending_val
+              } else if (trimmed !~ /^null([,}\r\n[:space:]]|$)/ && trimmed !~ /^""([,}\r\n[:space:]]|$)/ && trimmed !~ /^\{[[:space:]]*\}/) {
+                found[pending_val] = 1
+              }
+              pending_val = ""
+            }
+            for (i = 1; i <= 7; i++) {
+              k = keys[i]
+              if (found[k]) continue
+              if (index(line, "\"" k "\"") == 0) continue
+              pat = "\"" k "\"[[:space:]]*:[[:space:]]*"
+              if (match(line, pat)) {
+                rest = substr(line, RSTART + RLENGTH)
+                if (rest ~ /^null([,}\r\n[:space:]]|$)/) continue
+                if (rest ~ /^""([,}\r\n[:space:]]|$)/) continue
+                if (rest ~ /^\{[[:space:]]*\}/) continue
+                if (rest ~ /^\{[[:space:]]*$/) { pending_brace = k; continue }
+                if (rest ~ /^[[:space:]]*$/) { pending_val = k; continue }
+                found[k] = 1
+              }
+            }
+          }
+          END {
+            for (i = 1; i <= 7; i++) {
+              if (found[keys[i]]) print keys[i]
+            }
+          }
+        ' "$f" 2>/dev/null || true
+      done <<EOF_CJ_FILES
+$cj_files
+EOF_CJ_FILES
+    )"
+    if [ -n "$found_keys" ]; then
+      local ordered_keys=""
+      local k=""
+      for k in userID anonymousId machineID oauthAccount firstStartTime cachedStatsigGates cachedGrowthBookFeatures; do
+        if printf '%s\n' "$found_keys" | grep -qx "$k"; then
+          ordered_keys="${ordered_keys:+$ordered_keys, }${k}"
+          RESIDUE_KEY_COUNT=$((RESIDUE_KEY_COUNT + 1))
+        fi
+      done
+      RESIDUE_KEYS_CSV="$ordered_keys"
+    fi
+  fi
+
+  # 2. Telemetry, Statsig, plaintext credentials & historical session projects
+  local has_telem_tag=0 has_sess_tag=0 has_cred_tag=0
+  local t_entry="" t_kind="" t_full="" t_disp="" t_ex=0 t_pc="-1"
+  for t_entry in \
+    "telemetry|${HOME}/.claude/telemetry|~/.claude/telemetry" \
+    "statsig|${HOME}/.claude/statsig|~/.claude/statsig" \
+    "stats_cache|${HOME}/.claude/stats-cache.json|~/.claude/stats-cache.json" \
+    "projects|${HOME}/.claude/projects|~/.claude/projects" \
+    "credentials_file|${HOME}/.claude/.credentials.json|~/.claude/.credentials.json" \
+    "alt_config|${HOME}/.claude.ai.json|~/.claude.ai.json"; do
+    t_kind="${t_entry%%|*}"
+    t_full="${t_entry#*|}"
+    t_disp="${t_full#*|}"
+    t_full="${t_full%%|*}"
+    t_ex=0
+    t_pc="-1"
+    if [ -e "$t_full" ]; then
+      t_ex=1
+      RESIDUE_TELEM_HITS=$((RESIDUE_TELEM_HITS + 1))
+      case "$t_kind" in
+        telemetry|statsig|stats_cache) has_telem_tag=1 ;;
+        projects)
+          has_sess_tag=1
+          if [ -d "$t_full" ] && [ -r "$t_full" ]; then
+            t_pc="$(ls -1 "$t_full" 2>/dev/null | awk 'NF { c++ } END { print c + 0 }')"
+          fi
+          ;;
+        credentials_file) has_cred_tag=1 ;;
+      esac
+    fi
+    RESIDUE_TELEM_ROWS="${RESIDUE_TELEM_ROWS}${t_kind}${US_SEP}${t_disp}${US_SEP}${t_ex}${US_SEP}${t_pc}
+"
+  done
+
+  # 3. OS credential store metadata (macOS Keychain without -w: zero password popups, zero secret output)
+  if [ "$PLATFORM" = "darwin" ]; then
+    local svc="" sec_out="" sec_ex=0
+    for svc in "Claude Code-credentials" "Claude Safe Storage"; do
+      sec_ex=0
+      if command -v security >/dev/null 2>&1; then
+        sec_out="$(security find-generic-password -s "$svc" </dev/null 2>/dev/null || true)"
+        if [ -n "$sec_out" ] && printf '%s' "$sec_out" | grep -Eq "${svc}|\"svce\"<blob>="; then
+          sec_ex=1
+          RESIDUE_OSCRED_HITS=$((RESIDUE_OSCRED_HITS + 1))
+          has_cred_tag=1
+        fi
+      fi
+      RESIDUE_OSCRED_ROWS="${RESIDUE_OSCRED_ROWS}macos_keychain${US_SEP}${svc}${US_SEP}${sec_ex}
+"
+    done
+  fi
+
+  # 4. Claude Desktop Electron storage artifacts
+  local desk_base="" desk_disp_base=""
+  if [ "$PLATFORM" = "darwin" ]; then
+    desk_base="${HOME}/Library/Application Support/Claude"
+    desk_disp_base="~/Library/Application Support/Claude"
+  else
+    desk_base="${HOME}/.config/Claude"
+    desk_disp_base="~/.config/Claude"
+  fi
+  local d_name="" d_ex=0
+  for d_name in "Cookies" "Local Storage" "IndexedDB" "Session Storage" "Network Persistent State" "config.json"; do
+    d_ex=0
+    if [ -e "${desk_base}/${d_name}" ]; then
+      d_ex=1
+      RESIDUE_DESKTOP_HITS=$((RESIDUE_DESKTOP_HITS + 1))
+      RESIDUE_DESKTOP_HIT_NAMES="${RESIDUE_DESKTOP_HIT_NAMES:+$RESIDUE_DESKTOP_HIT_NAMES, }${d_name}"
+    fi
+    RESIDUE_DESKTOP_ROWS="${RESIDUE_DESKTOP_ROWS}${d_name}${US_SEP}${desk_disp_base}/${d_name}${US_SEP}${d_ex}
+"
+  done
+
+  # 5. Summary tags & totals
+  case ", ${RESIDUE_KEYS_CSV}," in
+    *", userID,"*|*", machineID,"*|*", anonymousId,"*) RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }device_id" ;;
+  esac
+  case ", ${RESIDUE_KEYS_CSV}," in
+    *", oauthAccount,"*) RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }oauth_account" ;;
+  esac
+  [ "$has_telem_tag" -eq 1 ] && RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }telemetry"
+  [ "$has_sess_tag" -eq 1 ] && RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }sessions"
+  [ "$has_cred_tag" -eq 1 ] && RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }credentials"
+  [ "$RESIDUE_DESKTOP_HITS" -gt 0 ] && RESIDUE_TAGS_CSV="${RESIDUE_TAGS_CSV:+$RESIDUE_TAGS_CSV, }desktop_storage"
+
+  RESIDUE_HIGH_RISK_COUNT=$((RESIDUE_KEY_COUNT + RESIDUE_TELEM_HITS + RESIDUE_OSCRED_HITS + RESIDUE_DESKTOP_HITS))
+  if [ "$RESIDUE_HIGH_RISK_COUNT" -gt 0 ]; then
+    RESIDUE_HAS_RESIDUE=1
+    RESIDUE_STATUS="warn"
+  else
+    RESIDUE_HAS_RESIDUE=0
+    RESIDUE_STATUS="pass"
+  fi
+}
+
+print_residue_json_fields() {
+  local indent="$1"
+  printf '%s"claudeJsonTrackingKeys": ' "$indent"
+  print_json_string_array "$RESIDUE_KEYS_CSV"
+  printf ',\n'
+  printf '%s"telemetryAndSessions": [\n' "$indent"
+  local first_t=1 t_row=""
+  while IFS= read -r t_row; do
+    [ -z "$t_row" ] && continue
+    local tk tp te tpc
+    tk="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $1}')"
+    tp="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $2}')"
+    te="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $3}')"
+    tpc="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $4}')"
+    [ "$first_t" -eq 1 ] && first_t=0 || printf ',\n'
+    if [ "$tpc" != "-1" ] && [ "$te" = "1" ]; then
+      printf '%s  { "kind": "%s", "path": "%s", "exists": true, "projectCount": %s }' "$indent" "$(json_escape "$tk")" "$(json_escape "$tp")" "$tpc"
+    else
+      printf '%s  { "kind": "%s", "path": "%s", "exists": %s }' "$indent" "$(json_escape "$tk")" "$(json_escape "$tp")" "$([ "$te" = "1" ] && echo true || echo false)"
+    fi
+  done <<EOF_RES_TELEM_JSON
+$RESIDUE_TELEM_ROWS
+EOF_RES_TELEM_JSON
+  printf '\n%s],\n' "$indent"
+
+  printf '%s"osCredentials": [' "$indent"
+  local first_o=1 o_row=""
+  while IFS= read -r o_row; do
+    [ -z "$o_row" ] && continue
+    local os_st os_it os_ex
+    os_st="$(printf '%s' "$o_row" | awk -F"$US_SEP" '{print $1}')"
+    os_it="$(printf '%s' "$o_row" | awk -F"$US_SEP" '{print $2}')"
+    os_ex="$(printf '%s' "$o_row" | awk -F"$US_SEP" '{print $3}')"
+    if [ "$first_o" -eq 1 ]; then
+      printf '\n'
+      first_o=0
+    else
+      printf ',\n'
+    fi
+    printf '%s  { "store": "%s", "item": "%s", "exists": %s }' "$indent" "$(json_escape "$os_st")" "$(json_escape "$os_it")" "$([ "$os_ex" = "1" ] && echo true || echo false)"
+  done <<EOF_RES_OSCRED_JSON
+$RESIDUE_OSCRED_ROWS
+EOF_RES_OSCRED_JSON
+  [ "$first_o" -eq 0 ] && printf '\n%s' "$indent"
+  printf '],\n'
+
+  printf '%s"desktopStorage": [\n' "$indent"
+  local first_d=1 d_row=""
+  while IFS= read -r d_row; do
+    [ -z "$d_row" ] && continue
+    local dn dp de
+    dn="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $1}')"
+    dp="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $2}')"
+    de="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $3}')"
+    [ "$first_d" -eq 1 ] && first_d=0 || printf ',\n'
+    printf '%s  { "name": "%s", "path": "%s", "exists": %s }' "$indent" "$(json_escape "$dn")" "$(json_escape "$dp")" "$([ "$de" = "1" ] && echo true || echo false)"
+  done <<EOF_RES_DESK_JSON
+$RESIDUE_DESKTOP_ROWS
+EOF_RES_DESK_JSON
+  printf '\n%s]' "$indent"
+}
+
 run_cleanup_check() {
+  run_residue_quick_check
   local procs_list="" proc_count=0 incomplete=0 proc_failed=0
   if command -v ps >/dev/null 2>&1; then
     procs_list="$(set -o pipefail; ps -eo pid=,comm= 2>/dev/null | LC_ALL=C awk -v self="$$" '
@@ -1358,10 +1629,12 @@ EOF_CAND_PATHS
     env_count="$(printf '%s\n' "$env_names" | awk 'END {print NR}')"
   fi
 
-  local residue_count=$((proc_count + existing_path_count + env_count))
+  local residue_count=$((proc_count + existing_path_count + RESIDUE_OSCRED_HITS + env_count))
+  local display_residue_count="$residue_count"
+  [ "$display_residue_count" -eq 0 ] && [ "$RESIDUE_HIGH_RISK_COUNT" -gt 0 ] && display_residue_count="$RESIDUE_HIGH_RISK_COUNT"
   local is_clean=0
   if [ -d "$HOME/.claude" ] && [ ! -x "$HOME/.claude" ]; then incomplete=1; fi
-  [ "$residue_count" -eq 0 ] && [ "$incomplete" -eq 0 ] && is_clean=1
+  [ "$residue_count" -eq 0 ] && [ "$RESIDUE_HIGH_RISK_COUNT" -eq 0 ] && [ "$incomplete" -eq 0 ] && is_clean=1
 
   if [ "$JSON_MODE" -eq 1 ]; then
     local ts
@@ -1375,6 +1648,12 @@ EOF_CAND_PATHS
     printf '  "coverage": {"complete": %s},\n' "$([ "$incomplete" -eq 0 ] && echo true || echo false)"
     printf '  "clean": %s,\n' "$([ "$is_clean" -eq 1 ] && echo true || echo false)"
     printf '  "residueCount": %d,\n' "$residue_count"
+    printf '  "highRiskCount": %d,\n' "$RESIDUE_HIGH_RISK_COUNT"
+    printf '  "summaryTags": '
+    print_json_string_array "$RESIDUE_TAGS_CSV"
+    printf ',\n'
+    print_residue_json_fields "  "
+    printf ',\n'
     printf '  "processes": '
     print_json_string_array "$procs_list"
     printf ',\n'
@@ -1409,23 +1688,32 @@ EOF_JSON_ENVS
     exit 0
   fi
 
-  local c_title c_sub c_stat c_sec_proc c_sec_paths c_sec_bak c_sec_env c_sec_man
-  local c_no_proc c_found_proc c_exists c_clean c_no_env c_footer
+  local c_title c_sub c_stat c_sec_proc c_sec_keys c_sec_telem c_sec_creds c_sec_paths c_sec_bak c_sec_env c_sec_cmd c_sec_man
+  local c_no_proc c_found_proc c_no_keys c_found_keys c_no_desk c_desk_hit c_kc_lbl c_exists c_clean c_no_env c_footer
   if [ "$LANG_MODE" = "en" ]; then
     c_title="Claude Pre-Login / Post-Ban Residue Audit (Read-Only)"
     c_sub="100% read-only · checks existence & var names only, no values printed"
     if [ "$is_clean" -eq 1 ]; then
       c_stat="Local Claude Code / Desktop paths and processes are clean"
     else
-      c_stat="Found ${residue_count} local residue item(s) or running Claude process(es)"
+      c_stat="Found ${display_residue_count} local residue item(s) or running Claude process(es)"
     fi
     c_sec_proc="Running Claude Processes"
+    c_sec_keys="~/.claude.json Persistent Tracking Keys (names only, survive logout)"
+    c_sec_telem="Telemetry, Statsig, Plaintext Creds & Session History"
+    c_sec_creds="OS Credential Store & Desktop Electron Storage"
     c_sec_paths="Local Config & Cache Paths"
     c_sec_bak="Back up these personal files before wiping"
     c_sec_env="Shell Env Var Names Found (values not printed)"
+    c_sec_cmd="Reference Cleanup Commands (printed only — tool never deletes)"
     c_sec_man="Manual Checklist (not touched by this tool)"
     c_no_proc="No running Claude Desktop / Claude Code processes detected"
     c_found_proc="Found ${proc_count} active process(es) — quit completely first: ${procs_list}"
+    c_no_keys="No persistent tracking keys found in ~/.claude.json"
+    c_found_keys="Found ${RESIDUE_KEY_COUNT} tracking key(s): ${RESIDUE_KEYS_CSV}"
+    c_no_desk="No Claude Desktop Electron storage files detected"
+    c_desk_hit="Desktop storage present: ${RESIDUE_DESKTOP_HIT_NAMES}"
+    c_kc_lbl="macOS Keychain"
     c_exists="EXISTS"; c_clean="CLEAN"
     c_no_env="No leftover ANTHROPIC_* / CLAUDE_* env vars found"
     c_footer="100% read-only · Use --zh for Chinese · Use --json for structured JSON"
@@ -1435,15 +1723,24 @@ EOF_JSON_ENVS
     if [ "$is_clean" -eq 1 ]; then
       c_stat="本地 Claude Code / Desktop 相关路径与进程均已清空"
     else
-      c_stat="发现 ${residue_count} 项本地残留或运行中进程（换新号前建议先清场）"
+      c_stat="发现 ${display_residue_count} 项本地残留或运行中进程（换新号前建议先清场）"
     fi
     c_sec_proc="运行中 Claude 进程"
+    c_sec_keys="~/.claude.json 持久追踪主键（登出不清空，仅显示键名）"
+    c_sec_telem="遥测缓存、历史会话与明文凭据"
+    c_sec_creds="系统钥匙串凭据与桌面端存储库"
     c_sec_paths="本地配置文件与缓存路径"
     c_sec_bak="清理前建议先备份以下个人配置"
     c_sec_env="Shell 残留环境变量名（不输出值）"
+    c_sec_cmd="安全清场参考命令（仅展示，本工具绝不自动删文件）"
     c_sec_man="必须手动核对的高风险痕迹（本工具不触碰）"
     c_no_proc="未检测到运行中的 Claude Desktop / Claude Code 进程"
     c_found_proc="发现 ${proc_count} 个相关进程，请先完全退出: ${procs_list}"
+    c_no_keys="未在 ~/.claude.json 检测到持久追踪主键（userID/oauthAccount 等）"
+    c_found_keys="命中 ${RESIDUE_KEY_COUNT} 个持久追踪字段: ${RESIDUE_KEYS_CSV}"
+    c_no_desk="未检测到 Claude Desktop 本地存储库（Cookies / Local Storage 等）"
+    c_desk_hit="桌面端存储库存在: ${RESIDUE_DESKTOP_HIT_NAMES}"
+    c_kc_lbl="macOS 钥匙串"
     c_exists="存在"; c_clean="已清"
     c_no_env="未检测到残留 ANTHROPIC_* / CLAUDE_* 变量"
     c_footer="100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json"
@@ -1469,6 +1766,61 @@ EOF_JSON_ENVS
       printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_proc"
     else
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_proc"
+    fi
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_keys"
+    if [ "$RESIDUE_KEY_COUNT" -eq 0 ]; then
+      printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_keys"
+    else
+      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_keys"
+    fi
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_telem"
+    local trow=""
+    while IFS= read -r trow; do
+      [ -z "$trow" ] && continue
+      local tp te tpc tlbl
+      tp="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $2}')"
+      te="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $3}')"
+      tpc="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $4}')"
+      tlbl="$tp"
+      if [ "$te" = "1" ] && [ "$tpc" != "-1" ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          tlbl="${tp} (${tpc} projects)"
+        else
+          tlbl="${tp}（${tpc} 个历史项目）"
+        fi
+      fi
+      if [ "$te" = "1" ]; then
+        printf 'TAG_ROW%swarn%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$tlbl"
+      else
+        printf 'TAG_ROW%spass%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$tlbl"
+      fi
+    done <<EOF_TXT_TELEM
+$RESIDUE_TELEM_ROWS
+EOF_TXT_TELEM
+    printf 'SEP\n'
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_creds"
+    if [ -n "$RESIDUE_OSCRED_ROWS" ]; then
+      local orow=""
+      while IFS= read -r orow; do
+        [ -z "$orow" ] && continue
+        local oi oe
+        oi="$(printf '%s' "$orow" | awk -F"$US_SEP" '{print $2}')"
+        oe="$(printf '%s' "$orow" | awk -F"$US_SEP" '{print $3}')"
+        if [ "$oe" = "1" ]; then
+          printf 'TAG_ROW%swarn%s%s%s%s: %s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$c_kc_lbl" "$oi"
+        else
+          printf 'TAG_ROW%spass%s%s%s%s: %s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$c_kc_lbl" "$oi"
+        fi
+      done <<EOF_TXT_OSCREDS
+$RESIDUE_OSCRED_ROWS
+EOF_TXT_OSCREDS
+    fi
+    if [ "$RESIDUE_DESKTOP_HITS" -gt 0 ]; then
+      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_desk_hit"
+    else
+      printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_desk"
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_paths"
@@ -1506,6 +1858,23 @@ EOF_TXT_BAK
       local env_csv
       env_csv="$(printf '%s\n' "$env_names" | awk 'NF { if (n++) printf ", "; printf "%s", $0 }')"
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$env_csv"
+    fi
+    if [ "$is_clean" -ne 1 ] && [ "$incomplete" -ne 1 ]; then
+      printf 'SEP\n'
+      printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_cmd"
+      if [ "$LANG_MODE" = "en" ]; then
+        printf 'CMD_DIM%sTelemetry/sessions: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json\n' "$US_SEP"
+        if [ "$PLATFORM" = "darwin" ]; then
+          printf 'CMD_DIM%smacOS Keychain: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"\n' "$US_SEP"
+        fi
+        printf 'CMD_DIM%sTracking IDs: back up & move ~/.claude.json (or strip userID/anonymousId/machineID/oauthAccount keys)\n' "$US_SEP"
+      else
+        printf 'CMD_DIM%s清遥测/旧会话: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json\n' "$US_SEP"
+        if [ "$PLATFORM" = "darwin" ]; then
+          printf 'CMD_DIM%s清钥匙串凭据: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"\n' "$US_SEP"
+        fi
+        printf 'CMD_DIM%s重置追踪主键: 备份后移走 ~/.claude.json（或删除其中的 userID/anonymousId/machineID/oauthAccount 字段）\n' "$US_SEP"
+      fi
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_man"
@@ -3097,6 +3466,9 @@ elif [ "$TZ_MISMATCH" -eq 1 ] || { [ -n "$BASE_URL_KIND" ] && [ "$BASE_URL_KIND"
   ENV_STATUS="info"
 fi
 
+# --- 6b. Fast Local Account & Device Fingerprint Residue Check (100% read-only) ---
+run_residue_quick_check
+
 # --- 7. Scoring & Findings Accumulation ---
 
 SCORE=100
@@ -3115,9 +3487,9 @@ add_finding() {
     proxy_env_unreachable) sev=fail; pts=15; [ "$LANG_MODE" = en ] && title='Terminal proxy probe failed' || title='终端代理探测失败' ;;
     egress_probe_failed) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Could not determine public egress IP' || title='无法探测当前出口 IP' ;;
     egress_unknown_region) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Egress country could not be verified' || title='出口地区未能明确识别' ;;
-    egress_datacenter_asn) sev=warn; pts=20; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Datacenter / VPS ASN' || title='当前出口为常见机房 / VPS ASN' ;;
+    egress_datacenter_asn) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Datacenter / VPS ASN' || title='当前出口为常见机房 / VPS ASN' ;;
     egress_transit_asn) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Transit / Backbone ASN' || title='当前出口属于骨干/转接网络（疑似商业托管或伪家宽）' ;;
-    egress_vpn_asn) sev=warn; pts=20; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a commercial VPN ASN' || title='当前出口为商业 VPN 公共出口' ;;
+    egress_vpn_asn) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a commercial VPN ASN' || title='当前出口为商业 VPN 公共出口' ;;
     egress_unknown_asn) sev=info; pts=5; [ "$LANG_MODE" = en ] && title='Egress ASN not yet verified as residential' || title='出口 ASN 暂未收录于内置规则库' ;;
     anthropic_web_api_region_split) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='claude.ai and api.anthropic.com exit in different countries' || title='claude.ai 与 api.anthropic.com 出口地区分裂' ;;
     anthropic_web_api_ip_split) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='claude.ai and api.anthropic.com use different exit IPs' || title='claude.ai 与 api.anthropic.com 出口 IP 不一致' ;;
@@ -3150,6 +3522,7 @@ add_finding() {
     claude_custom_base_url) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Remote custom gateway configured (ANTHROPIC_BASE_URL)' || title='检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)' ;;
     claude_cloud_provider_override) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Cloud provider routing override active' || title='检测到第三方云托管模式变量' ;;
     timezone_mismatch_harmless) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Local timezone differs from egress region (Harmless)' || title='本地时区与出口地区不同（无需处理）' ;;
+    local_account_residue) sev=warn; pts=0; [ "$LANG_MODE" = en ] && title='Legacy Claude account & device fingerprint traces found' || title='检测到本机历史账号与设备指纹痕迹' ;;
   esac
   # END GENERATED findings
   detail="$(sanitize_field "$2")"
@@ -3648,6 +4021,51 @@ if [ "$TZ_MISMATCH" -eq 1 ]; then
   fi
 fi
 
+if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
+  res_tags_display=""
+  if [ "$LANG_MODE" = "en" ]; then
+    for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
+      case "$rtag" in
+        device_id) t_txt="device ID (userID)" ;;
+        oauth_account) t_txt="oauthAccount" ;;
+        telemetry) t_txt="telemetry/Statsig cache" ;;
+        sessions) t_txt="session history" ;;
+        credentials) t_txt="OS credentials" ;;
+        desktop_storage) t_txt="Desktop storage" ;;
+        *) t_txt="$rtag" ;;
+      esac
+      res_tags_display="${res_tags_display:+$res_tags_display, }${t_txt}"
+    done
+    res_extra=""
+    [ -n "$res_tags_display" ] && res_extra=" (${res_tags_display})"
+    add_finding "local_account_residue" \
+      "Found ${RESIDUE_HIGH_RISK_COUNT} cross-account trace item(s)${res_extra}. Harmless for your active account, but if switching accounts or recovering from a ban, signing out leaves these behind — run --cleanup-check first." \
+      "claude-env-check --en --cleanup-check"
+  else
+    for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
+      case "$rtag" in
+        device_id) t_txt="设备ID(userID)" ;;
+        oauth_account) t_txt="旧账号绑定" ;;
+        telemetry) t_txt="遥测/Statsig缓存" ;;
+        sessions) t_txt="历史会话" ;;
+        credentials) t_txt="系统凭据" ;;
+        desktop_storage) t_txt="桌面端存储" ;;
+        *) t_txt="$rtag" ;;
+      esac
+      if [ -n "$res_tags_display" ]; then
+        res_tags_display="${res_tags_display}、${t_txt}"
+      else
+        res_tags_display="$t_txt"
+      fi
+    done
+    res_extra=""
+    [ -n "$res_tags_display" ] && res_extra="（含 ${res_tags_display}）"
+    add_finding "local_account_residue" \
+      "命中 ${RESIDUE_HIGH_RISK_COUNT} 项跨号关联痕迹${res_extra}。当前账号正常使用无需处理；但若此设备曾被封号或准备换新号，仅点退出登录清不掉这些指纹，请先运行 --cleanup-check 查看完整清场清单。" \
+      "claude-env-check --cleanup-check"
+  fi
+fi
+
 [ "$SCORE" -lt 0 ] && SCORE=0
 [ "$SCORE" -gt 100 ] && SCORE=100
 
@@ -3764,10 +4182,19 @@ EOF_DEDUCTIONS_JSON
   printf '    "dns": { "status": "%s", "fakeIpByHost": {"claude.ai": %s, "api.anthropic.com": %s}, "hasFakeIp": %s, "hasHijack": %s, "maxRttMs": %d, "leakStatus": "%s", "resolverIp": "%s", "resolverCountry": "%s", "systemDnsHasDomestic": %s },\n' \
     "$DNS_STATUS" "$WEB_FAKE" "$API_FAKE" "$([ "$DNS_HAS_FAKE_IP" -eq 1 ] && echo true || echo false)" "$([ "$DNS_HAS_HIJACK" -eq 1 ] && echo true || echo false)" "$DNS_MAX_RTT" \
     "$DNS_LEAK_STATUS" "$(json_escape "$DNS_RESOLVER_IP_OUT")" "$(json_escape "$DNS_RESOLVER_CC")" "$([ "$OS_DNS_HAS_DOMESTIC" -eq 1 ] && echo true || echo false)"
-  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": %s, "localGatewayReachable": %s, "status": "%s" }\n' \
+  printf '    "env": { "localTimezone": "%s", "localLocale": "%s", "timezoneMismatch": %s, "localSettingsFound": %s, "tlsVerificationDisabled": %s, "authEnvConflict": %s, "cloudProviderOverrides": %s, "localGatewayReachable": %s, "status": "%s" },\n' \
     "$(json_escape "$LOCAL_TZ")" "$(json_escape "$LOCAL_LOCALE")" "$([ "$TZ_MISMATCH" -eq 1 ] && echo true || echo false)" \
     "$([ "$SETTINGS_LOCAL_FOUND" -eq 1 ] && echo true || echo false)" "$([ "$TLS_VERIF_DISABLED" -eq 1 ] && echo true || echo false)" \
     "$([ "$AUTH_ENV_CONFLICT" -eq 1 ] && echo true || echo false)" "$(print_json_string_array "$CLOUD_OVERRIDE_KEYS")" "$LOCAL_GW_REACHABLE" "$ENV_STATUS"
+  printf '    "residue": {\n'
+  printf '      "status": "%s",\n' "$RESIDUE_STATUS"
+  printf '      "hasResidue": %s,\n' "$([ "$RESIDUE_HAS_RESIDUE" -eq 1 ] && echo true || echo false)"
+  printf '      "highRiskCount": %d,\n' "$RESIDUE_HIGH_RISK_COUNT"
+  printf '      "summaryTags": '
+  print_json_string_array "$RESIDUE_TAGS_CSV"
+  printf ',\n'
+  print_residue_json_fields "      "
+  printf '\n    }\n'
   printf '  },\n'
   printf '  "findings": ['
   first_f=1
@@ -3836,6 +4263,8 @@ if [ "$LANG_MODE" = "en" ]; then
   L_PROXY="Proxy Split Check"
   L_DNS="DNS & Connectivity"
   L_ENV="Env Consistency"
+  L_RESIDUE="Account / Device ID"
+  L_RESIDUE_CLEAN="No legacy account or device ID traces"
   L_ACTIVE="Active Exit"
   L_PROXY_MODE="Proxy State"
   L_TUN_ACTIVE="TUN transparent proxy"
@@ -3874,6 +4303,8 @@ else
   L_PROXY="代理分流一致性"
   L_DNS="DNS 与链路可达"
   L_ENV="本地环境一致性"
+  L_RESIDUE="账号与设备残留"
+  L_RESIDUE_CLEAN="未发现旧账号或设备指纹残留"
   L_ACTIVE="当前主出口"
   L_PROXY_MODE="代理状态"
   L_TUN_ACTIVE="TUN 透明代理接管"
@@ -4062,6 +4493,44 @@ if [ "$MODE" = proxy ]; then
 fi
 [ "$ACTIVE_EVIDENCE" = reference ] && V_ACTIVE="$(coverage_label reference) · $V_ACTIVE"
 V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
+V_RESIDUE="$L_RESIDUE_CLEAN"
+if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
+  v_rtags=""
+  v_rcnt=0
+  for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
+    [ "$v_rcnt" -ge 3 ] && break
+    if [ "$LANG_MODE" = "en" ]; then
+      case "$rtag" in
+        device_id) rt_s="Device ID" ;;
+        oauth_account) rt_s="OAuth" ;;
+        telemetry) rt_s="Telemetry" ;;
+        sessions) rt_s="Sessions" ;;
+        credentials) rt_s="Creds" ;;
+        desktop_storage) rt_s="Desktop" ;;
+        *) rt_s="$rtag" ;;
+      esac
+      v_rtags="${v_rtags:+$v_rtags/}${rt_s}"
+    else
+      case "$rtag" in
+        device_id) rt_s="设备ID" ;;
+        oauth_account) rt_s="历史账号" ;;
+        telemetry) rt_s="遥测缓存" ;;
+        sessions) rt_s="历史会话" ;;
+        credentials) rt_s="系统凭据" ;;
+        desktop_storage) rt_s="桌面端存储" ;;
+        *) rt_s="$rtag" ;;
+      esac
+      v_rtags="${v_rtags:+$v_rtags/}${rt_s}"
+    fi
+    v_rcnt=$((v_rcnt + 1))
+  done
+  if [ "$LANG_MODE" = "en" ]; then
+    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} trace(s)"
+  else
+    V_RESIDUE="发现 ${RESIDUE_HIGH_RISK_COUNT} 项痕迹"
+  fi
+  [ -n "$v_rtags" ] && V_RESIDUE="${V_RESIDUE} (${v_rtags})"
+fi
 
 VERDICT_ST=""
 VERDICT_TXT=""
@@ -4139,6 +4608,7 @@ clear_progress
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EFF_PROXY_STATUS" "$US_SEP" "$L_PROXY" "$US_SEP" "$V_PROXY"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$DNS_STATUS" "$US_SEP" "$L_DNS" "$US_SEP" "$V_DNS"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$ENV_STATUS" "$US_SEP" "$L_ENV" "$US_SEP" "$V_ENV"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$RESIDUE_STATUS" "$US_SEP" "$L_RESIDUE" "$US_SEP" "$V_RESIDUE"
   if [ -n "$SORTED_FINDINGS" ]; then
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_FINDINGS"
