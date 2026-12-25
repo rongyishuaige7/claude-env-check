@@ -7,114 +7,121 @@ English | [简体中文](./README.md)
 [![License: SCNC-1.0](https://img.shields.io/badge/License-SCNC--1.0-red.svg)](./LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](#features)
 
-A lightweight, zero-dependency, 100% read-only CLI to audit **Claude Web, Claude Desktop, and Claude Code** network, proxy, IPv6, and DNS configurations for common account-risk pitfalls.
+**claude-env-check** inspects local configuration and network paths that Claude Web, Desktop and Claude Code may use. It requires no Claude login and leaves proxy, firewall and Claude settings unchanged.
 
-![claude-env-check terminal report](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-report.png)
+> This page describes the `main` branch. The npm release may use an earlier network policy. If direct connections are prohibited, use the source below and start with `--offline`.
 
-![claude-env-check live demo](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-flow.gif)
+## Choose the network scope
 
----
+| Mode | What it checks |
+| --- | --- |
+| Default `proxy` | Contacts external sites only through explicit shell or system proxies. Without one, external probes are skipped. Proxy failures, a PAC file or a TUN route alone never authorize direct requests. |
+| `--offline` | Reads local settings, routes and interface state. Sends no probe requests, including to local gateways. Incompatible with `--watch` and `--full`. |
+| `--full` | Also allows IPv4 and IPv6 requests outside explicit proxies, local target lookups and a DNS resolver check. **This may expose your public IP and DNS resolver.** |
 
-## Features
+Default mode skips direct probes, external IPv6 checks and local lookups of target domains. Connecting to a proxy by hostname may require local DNS. System routes, proxy rules and upstream services still determine where traffic goes.
 
-- **Zero Runtime Dependencies**: Built purely on Node.js 20+ built-ins (`node:net`, `node:tls`, `node:http`, `node:https`) with native support for direct IPv4/IPv6, HTTP `CONNECT` tunnels, and `SOCKS5` proxies, alongside standalone `check.sh` and `check.ps1` native scripts that run without Node.js.
-- **Five Read-Only Diagnostic Checks (v0.3.2)**:
-  1. **True Anthropic-Facing Egress & Refined ASN**: Probes `claude.ai/cdn-cgi/trace` and `api.anthropic.com/cdn-cgi/trace` first so rule-based proxies report the exact IP Anthropic sees, and classifies residential ISPs, cellular carriers, backbone transit networks (e.g., GTT/Cogent), commercial VPNs, and relay VPS ranges separately.
-  2. **Direct IPv6 Leak & Local Interface Guard**: Probes direct IPv6 (`family: 6`) bypassing proxies AND inspects local NICs (boolean-only, zero local IP storage) to catch unproxied global IPv6 fallback risks even when TUN masks live probes.
-  3. **TUN Route Verification, Proxy Split & OAuth Loopback**: Compares OS system proxy, shell env vars (including uppercase/lowercase and `HTTPS_PROXY` vs `ALL_PROXY` conflicts), and `claude.ai` vs `api.anthropic.com` exits; verifies active TUN routes in OS routing tables and ensures `localhost` / `127.0.0.1` bypass rules won't break Claude Code OAuth callbacks.
-  4. **Real DNS Egress Leak Check**: Inspects OS DNS resolvers and `whoami.ds.akahelp.net` TXT responses to distinguish real DNS region leaks from harmless `198.18.0.0/15` Fake-IP TUN routing, while verifying TLS trust and RTT.
-  5. **Claude Code Config, Loopback Gateway Probe & Anti-Myth Guidance**: Inspects allowlisted network keys across both user-level (`~/.claude/`) and project-level (`.claude/`) `settings.json` / `settings.local.json`, performs a zero-byte TCP handshake liveness check when `ANTHROPIC_BASE_URL` points to a local gateway (e.g., `cc-switch`), flags `NODE_TLS_REJECT_UNAUTHORIZED=0` or dual auth variable conflicts (key names only), notes cloud provider overrides, and warns against anti-detect browsers or sharing Cookies / Org IDs with third-party sites.
-- **Live Kill Switch & Drift Monitor (`--watch`)**: Continuously polls live egress reachability, exit drift, and unsupported-region leaks.
-- **Pre-Login / Post-Ban Residue Audit (`--cleanup-check`)**: 100% read-only audit of running Claude processes, Claude Code / Desktop cache paths, personal backup targets (`CLAUDE.md`, `skills`, `settings.json`, `mcp.json`), residual `ANTHROPIC_*` / `CLAUDE_*` var names (values never read), and manual Keychain / Credential Manager / Browser Profile steps.
-- **Zero-Telemetry & Strict Privacy**: Never modifies system settings and never reads cookies, OAuth tokens, API keys, emails, browser history, or hardware serials. Credentials inside proxy URLs are redacted to `***@`, and public IPs are masked by default.
+## Quick start
 
----
+Downloading scripts, cloning the repository and using npx can make their own network requests. For fully offline use, run a copy already on disk.
 
-## Quick Start
-
-### Option 1: Zero-Install One-Liner (Recommended, No Node.js Required)
-
-Run the standalone, auditable native script directly with zero installation or leftover cache:
-
-**macOS / Linux:**
+**macOS and Linux** can use the [standalone Bash script](./check.sh). Online checks require curl.
 
 ```bash
-# Default Simplified Chinese report card (public IPs masked by default)
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
-
-# English output / show full unmasked IPs / residue audit / live watch
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --show-ip
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --cleanup-check
-curl -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en --watch --interval 5 --count 6
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --offline --en
 ```
 
-**Windows PowerShell:**
+**Windows** supports the [PowerShell script](./check.ps1) on Windows PowerShell 5.1 and PowerShell 7. Keep `curl.exe` available for online checks. The script also reads extra arguments from `CLAUDE_ENV_CHECK_ARGS`.
 
 ```powershell
-# Default run (IPs masked by default)
-irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
-
-# English / residue audit / live watch
-$env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
-$env:CLAUDE_ENV_CHECK_ARGS="--en --cleanup-check"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
-$env:CLAUDE_ENV_CHECK_ARGS="--en --watch --interval 5 --count 6"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+$script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1
+& ([scriptblock]::Create($script)) --offline --en
 ```
 
-### Option 2: Node.js 20+ CLI
-
-```bash
-# Run directly via npm (IPs masked by default)
-npx -y claude-env-check --en
-
-# Live Kill Switch watch / pre-login residue audit / JSON output
-npx -y claude-env-check --en --watch
-npx -y claude-env-check --en --cleanup-check
-npx -y claude-env-check --en --json
-npx -y claude-env-check --en --offline --no-color
-```
-
-Or run from a local clone:
+**Node.js 20 or newer** runs the source without installing npm dependencies.
 
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git
 cd claude-env-check
-bash check.sh --en   # or: node bin/claude-env-check.mjs --en
+node bin/claude-env-check.mjs --offline --en
 ```
 
----
+Run the checker from the project directory whose `.claude` settings you want to include. These examples assume the script is in that directory. The three entry points share the main flags.
 
-## CLI Options
+```bash
+bash check.sh --en
+bash check.sh --json --strict
+bash check.sh --en --watch --interval 5 --count 6
+bash check.sh --en --cleanup-check
+```
 
-| Flag | Description |
-| :--- | :--- |
-| `--en` / `--zh` / `--lang <zh\|en>` | Select output language (Simplified Chinese default) |
-| `--watch` | Continuously monitor Kill Switch state and egress IP/region drift |
-| `--interval <sec>` | Polling interval in seconds for `--watch` (default `3`, range `1–60` across all runtimes) |
-| `--count <n>` | Stop `--watch` after N probes (default `0` = continuous until Ctrl+C) |
-| `--cleanup-check` / `--residue` | Read-only residue audit (running processes, cache paths, personal backup targets, env var names) |
-| `--json` | Emit structured JSON report |
-| `--no-color` | Disable ANSI colors (also respects `NO_COLOR`) |
-| `--show-ip` | Show full unmasked IP addresses (masked by default; `--mask-ip` kept for compatibility) |
-| `--offline` | Run local proxy & env checks without external requests |
-| `--strict` | Exit with code `1` on `high_risk` or any `fail` finding |
-| `--timeout <ms>` | Network probe timeout in ms (default `5000`, range `500–60000`) |
+## Features
 
----
+- **Egress and reachability.** The checker compares `/cdn-cgi/trace` results from `claude.ai` and `api.anthropic.com` only when both supply valid IPs and recognized regions. HTTP 403 from a site's home page establishes reachability but says nothing about successful login or API access. Responses of 429, 451 and 5xx are flagged.
+- **Proxies and DNS.** Checks system and shell proxy settings, `NO_PROXY` and loopback exclusions. Fake-IP results are recorded per host. Addresses in `198.18.0.0/15` cannot establish that TUN handles all traffic or that the upstream DNS path is safe.
+- **Claude Code configuration.** Checks `.claude/settings.json` and `.claude/settings.local.json` under the home directory, then the current directory. Reviews proxy conflicts, TLS verification, authentication variable conflicts and cloud provider flags. Proxies in settings are for comparison only. A TCP handshake with a loopback gateway in online mode cannot verify its upstream route.
+- **Local residue audit.** `--cleanup-check` inspects processes, common paths, backup candidates and related environment variable names. It deletes nothing and flags incomplete checks when access fails.
 
-## Common Pitfalls vs Myths
+## Reading the report
 
-| Condition | Risk Level | Action |
-| :--- | :--- | :--- |
-| System proxy ON, shell `HTTPS_PROXY` unset | **High** (Claude Code leaks direct) | Export matching proxy env vars in your shell or enable TUN mode |
-| `NO_PROXY` contains `*` or `anthropic.com` | **High** (forces direct connection) | Remove those patterns from `NO_PROXY` and `~/.claude/settings.json` |
-| Proxy bypass omits `localhost` / `127.0.0.1` | **Medium** (breaks OAuth callbacks / local routers) | Add `localhost,127.0.0.1,::1` to system exceptions and `NO_PROXY` |
-| IPv4 proxied while global IPv6 leaks direct | **High** (exposes real region) | Disable interface IPv6 or route IPv6 through your proxy/TUN |
-| Recursive DNS exits in unsupported region without Fake-IP | **High** (DNS resolver leaks region) | Enable TUN + Fake-IP (`198.18.0.0/15`) or remote DoH via proxy |
-| Shared Datacenter VPS / transit / public VPN exit | **Medium** (higher challenge rate) | Prefer residential ISP or clean dedicated egress; avoid rapid country hopping |
-| Anti-detect browsers / sharing Cookies or Org IDs | **High** (breaks TLS/Cookie consistency or leaks access) | Use a clean native browser Profile and never submit Cookies to 3rd-party sites |
-| `198.18.x.x` DNS result | **None** (Clash/Mihomo Fake-IP) | Normal TUN virtual IP mapping, not DNS poisoning |
-| OS timezone/locale differs from exit country | **None** (Myth) | Do NOT change system time or waste days "warming up" accounts |
+Read `coverage` alongside `score` and `grade`. The 0–100 score summarizes observed issues. It cannot predict account enforcement. Region tables and network classifications may become outdated. Check official announcements for current availability.
+
+In this [simulated case](./test/scenarios.json), the checker has only a third-party reference for the Web exit. The excerpt shows a score of 95, yet `--strict` exits with 1 because the Web route is unverified.
+
+```json
+{
+  "mode": "proxy",
+  "score": 95,
+  "grade": "low_risk",
+  "coverage": {
+    "complete": false,
+    "missing": ["web_trace"],
+    "skipped": ["direct", "ipv6", "local_dns"]
+  },
+  "checks": {
+    "egress": {
+      "active": { "evidence": "reference" },
+      "webApiSplit": { "code": "unavailable" }
+    }
+  }
+}
+```
+
+- `coverage.complete` indicates whether key evidence for the selected mode is present. `missing` lists evidence gaps and `skipped` lists intentionally omitted checks. A complete default report leaves direct paths untested.
+- `checks.egress.active.evidence` is `verified` for a valid Web trace or `reference` for third-party data. An unavailable or absent result means there is no usable evidence. A `webApiSplit.code` of `unavailable` leaves alignment unknown.
+- `--watch` polls the Web trace. `ok` indicates a normal sample, `drift` a change from the baseline, and `leak` an observed region marked unsupported by the rules. `proxy_down`, `timeout`, `http_error` and `unknown` identify proxy failure, timeout, HTTP error and inconclusive results. Failed requests cannot prove that a kill switch works. `--watch --full` permits a direct request when there is no explicit proxy.
+
+## CLI options
+
+| Flag | Effect |
+| --- | --- |
+| `--offline`, `--full` | Select local-only checks or permit direct probes. Mutually exclusive. |
+| `--watch`, `--interval <sec>`, `--count <n>` | Poll every 1–60 seconds, default 3. Count ranges from 0 to 10000. The default of 0 runs until stopped. |
+| `--cleanup-check`, `--residue` | Run the local audit only. Incompatible with `--watch`. |
+| `--strict` | A normal check exits 1 on high risk, a failed finding or missing key evidence. Offline checks lack network evidence. Watch exits 1 on a leak or probe error. Drift alone does not trigger it. An audit exits 1 for residue or incomplete checks. |
+| `--json` | Emit a JSON object for a report or audit, or one JSON object per line in watch mode. |
+| `--timeout <ms>` | Probe timeout of 500–60000 ms. Defaults to 5000, or 4000 in watch mode. System commands and the number of probes also affect total runtime. |
+| `--show-ip`, `--mask-ip` | Show full probe IPs or restore default masking. |
+| `--en`, `--zh`, `--lang <zh\|en>` | Select a language. Simplified Chinese is the default. |
+| `--no-color`, `--help`, `--version` | Disable colors, show help or print the version. |
+
+## Data and privacy
+
+The checker reads complete settings files and tests whether authentication fields are nonempty. It omits Claude secrets from reports and never uses them to authenticate probes. An authenticated proxy uses its own credentials. Reports redact URL credentials and paths but may include proxy hosts, ports, network details and time zones. Review them before sharing.
+
+Online checks may contact `ipwho.is`, `ipinfo.io`, `ipapi.co`, `api.ipquery.io`, `api.ipapi.is` or `cloudflare.com` for IP metadata, risk signals or reference addresses. Providers may receive the exit IP being checked. Full mode can also contact `api6.ip.sb` and `api6.ipify.org`, query TXT records for `whoami.ds.akahelp.net` and send the resolver IP to a geolocation service. Masking affects report output only.
+
+## Development and verification
+
+The [probe policy](./docs/probe-policy.md) describes network boundaries. [Shared rules](./src/data/rules.json) define regions, ASN classifications, DNS lists and scoring. Regenerate the standalone scripts after changing those rules or shared text in [src/i18n](./src/i18n).
+
+```bash
+npm run generate
+npm run check:rules
+npm test
+```
+
+The [report screenshot](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-report.png) and [demo](https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/assets/demo-flow.gif) show an earlier version.
 
 ---
 
