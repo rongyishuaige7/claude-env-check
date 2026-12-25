@@ -50,6 +50,16 @@ export const zh = {
     proxy: '代理分流一致性',
     dns: 'DNS 与链路可达',
     env: '本地环境一致性',
+    residue: '账号与设备残留',
+    residueClean: '未发现旧账号或设备指纹残留',
+    residueTags: {
+      device_id: '设备ID',
+      oauth_account: '历史账号',
+      telemetry: '遥测缓存',
+      sessions: '历史会话',
+      credentials: '系统凭据',
+      desktop_storage: '桌面端存储',
+    },
     activePath: '当前主出口',
     directPath: '裸连对比',
     proxyMode: '代理状态',
@@ -315,6 +325,23 @@ export const zh = {
       detail: (m) => `本机时区 ${m.localTimezone}，出口 ${m.egressCountry}。这不会导致封号，不需要修改系统时间或“养号”。`,
       fix: null,
     },
+    local_account_residue: {
+      title: '检测到本机历史账号与设备指纹痕迹',
+      detail: (m) => {
+        const tagMap = {
+          device_id: '设备ID(userID)',
+          oauth_account: '旧账号绑定',
+          telemetry: '遥测/Statsig缓存',
+          sessions: '历史会话',
+          credentials: '系统凭据',
+          desktop_storage: '桌面端存储',
+        };
+        const tags = (m.summaryTags || []).map((k) => tagMap[k] || k).join('、');
+        const extra = tags ? `（含 ${tags}）` : '';
+        return `命中 ${m.highRiskCount || 1} 项跨号关联痕迹${extra}。当前账号正常使用无需处理；但若此设备曾被封号或准备换新号，仅点退出登录清不掉这些指纹，请先运行 --cleanup-check 查看完整清场清单。`;
+      },
+      fix: 'claude-env-check --cleanup-check',
+    },
   },
   watch: {
     banner: '实时连接与出口监测 · 按 Ctrl+C 结束',
@@ -335,11 +362,33 @@ export const zh = {
     statusResidue: (n) => `发现 ${n} 项本地残留或运行中进程（换新号前建议先清场）`,
     sections: {
       processes: '运行中 Claude 进程',
+      trackingKeys: '~/.claude.json 持久追踪主键（登出不清空，仅显示键名）',
+      telemetry: '遥测缓存、历史会话与明文凭据',
+      credentials: '系统钥匙串凭据与桌面端存储库',
       paths: '本地配置文件与缓存路径',
       backup: '清理前建议先备份以下个人配置',
       envVars: 'Shell 残留环境变量名（不输出值）',
+      commands: '安全清场参考命令（仅展示，本工具绝不自动删文件）',
       manual: '必须手动核对的高风险痕迹（本工具不触碰）',
     },
+    noTrackingKeys: '未在 ~/.claude.json 检测到持久追踪主键（userID/oauthAccount 等）',
+    foundTrackingKeys: (keys) => `命中 ${keys.length} 个持久追踪字段: ${keys.join(', ')}`,
+    noOsCreds: '未检测到系统级 Claude 钥匙串/凭据条目',
+    noDesktopStorage: '未检测到 Claude Desktop 本地存储库（Cookies / Local Storage 等）',
+    desktopStorageHit: (names) => `桌面端存储库存在: ${names.join(', ')}`,
+    refCommandsDarwin: [
+      '清遥测/旧会话: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      '清钥匙串凭据: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"',
+      '重置追踪主键: 备份后移走 ~/.claude.json（或删除其中的 userID/anonymousId/machineID/oauthAccount 字段）',
+    ],
+    refCommandsLinux: [
+      '清遥测/旧会话: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      '重置追踪主键: 备份后移走 ~/.claude.json（或删除其中的 userID/anonymousId/machineID/oauthAccount 字段）',
+    ],
+    refCommandsWin: [
+      '清遥测/旧会话: Remove-Item "$env:USERPROFILE\\.claude\\telemetry","$env:USERPROFILE\\.claude\\statsig","$env:USERPROFILE\\.claude\\projects" -Recurse -Force',
+      '重置追踪主键: 备份后移走 $env:USERPROFILE\\.claude.json 并在 Windows 凭据管理器删除 claude/anthropic 条目',
+    ],
     noProcess: '未检测到运行中的 Claude Desktop / Claude Code 进程',
     foundProcess: (n) => `发现 ${n} 个相关进程，请先完全退出`,
     existsTag: '存在',

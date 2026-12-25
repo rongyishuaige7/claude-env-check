@@ -4,7 +4,7 @@ import { runEgressChecks } from './checks/egress-ip.mjs';
 import { runIpv6LeakCheck } from './checks/ipv6-leak.mjs';
 import { runDnsConnectivityCheck } from './checks/dns-connectivity.mjs';
 import { runEnvConsistencyCheck, correlateTimezone } from './checks/env-consistency.mjs';
-import { runCleanupAudit } from './checks/cleanup-audit.mjs';
+import { runCleanupAudit, runResidueQuickCheck } from './checks/cleanup-audit.mjs';
 import { computeScoreAndFindings } from './scoring.mjs';
 import { createProbeSession } from './net/probe-session.mjs';
 import { maskIp } from './net/redact.mjs';
@@ -78,7 +78,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
 
   const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline, full, allowTunDirect }, deps);
 
-  const [ipv6, dns, localResult] = await Promise.all([
+  const [ipv6, dns, localResult, residue] = await Promise.all([
     runIpv6LeakCheck(
       { activeIpv4Egress: egress.active, timeoutMs, offline: !full },
       deps
@@ -95,6 +95,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
       deps
     ),
     localCheck,
+    runResidueQuickCheck(deps),
   ]);
   const envConsistency = correlateTimezone(localResult, egress.active);
 
@@ -126,6 +127,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     proxySplit,
     dns,
     envConsistency,
+    residue,
     offline,
   });
 
@@ -243,6 +245,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
         ...envConsistency,
         claudeCode: { ...publicCode, settingsNoProxyConfigured: Boolean(settingsNoProxy) },
       },
+      residue,
     },
     findings: maskedFindings,
   };

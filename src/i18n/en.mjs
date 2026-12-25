@@ -50,6 +50,16 @@ export const en = {
     proxy: 'Proxy Split Check',
     dns: 'DNS & Connectivity',
     env: 'Env Consistency',
+    residue: 'Account / Device ID',
+    residueClean: 'No legacy account or device traces',
+    residueTags: {
+      device_id: 'Device ID',
+      oauth_account: 'OAuth',
+      telemetry: 'Telemetry',
+      sessions: 'Sessions',
+      credentials: 'Creds',
+      desktop_storage: 'Desktop',
+    },
     activePath: 'Active Exit',
     directPath: 'Direct IPv4',
     proxyMode: 'Proxy State',
@@ -313,6 +323,23 @@ export const en = {
       detail: (m) => `Local TZ is ${m.localTimezone}, exit is ${m.egressCountry}. No need to change OS time or "warm up" accounts.`,
       fix: null,
     },
+    local_account_residue: {
+      title: 'Legacy Claude account & device fingerprint traces found',
+      detail: (m) => {
+        const tagMap = {
+          device_id: 'device ID (userID)',
+          oauth_account: 'oauthAccount',
+          telemetry: 'telemetry/Statsig cache',
+          sessions: 'session history',
+          credentials: 'OS credentials',
+          desktop_storage: 'Desktop storage',
+        };
+        const tags = (m.summaryTags || []).map((k) => tagMap[k] || k).join(', ');
+        const extra = tags ? ` (${tags})` : '';
+        return `Found ${m.highRiskCount || 1} cross-account trace item(s)${extra}. Harmless for your active account, but if switching accounts or recovering from a ban, signing out leaves these behind — run --cleanup-check first.`;
+      },
+      fix: 'claude-env-check --en --cleanup-check',
+    },
   },
   watch: {
     banner: 'Live Connectivity & Egress Monitor · Ctrl+C to stop',
@@ -333,11 +360,33 @@ export const en = {
     statusResidue: (n) => `Found ${n} local residue item(s) or running Claude process(es)`,
     sections: {
       processes: 'Running Claude Processes',
+      trackingKeys: '~/.claude.json Persistent Tracking Keys (names only, survive logout)',
+      telemetry: 'Telemetry, Statsig, Plaintext Creds & Session History',
+      credentials: 'OS Credential Store & Desktop Electron Storage',
       paths: 'Local Config & Cache Paths',
       backup: 'Back up these personal files before wiping',
       envVars: 'Shell Env Var Names Found (values not printed)',
+      commands: 'Reference Cleanup Commands (printed only — tool never deletes)',
       manual: 'Manual Checklist (not touched by this tool)',
     },
+    noTrackingKeys: 'No persistent tracking keys found in ~/.claude.json',
+    foundTrackingKeys: (keys) => `Found ${keys.length} tracking key(s): ${keys.join(', ')}`,
+    noOsCreds: 'No Claude entries detected in OS credential store',
+    noDesktopStorage: 'No Claude Desktop Electron storage files detected',
+    desktopStorageHit: (names) => `Desktop storage present: ${names.join(', ')}`,
+    refCommandsDarwin: [
+      'Telemetry/sessions: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      'macOS Keychain: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"',
+      'Tracking IDs: back up & move ~/.claude.json (or strip userID/anonymousId/machineID/oauthAccount keys)',
+    ],
+    refCommandsLinux: [
+      'Telemetry/sessions: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      'Tracking IDs: back up & move ~/.claude.json (or strip userID/anonymousId/machineID/oauthAccount keys)',
+    ],
+    refCommandsWin: [
+      'Telemetry/sessions: Remove-Item "$env:USERPROFILE\\.claude\\telemetry","$env:USERPROFILE\\.claude\\statsig","$env:USERPROFILE\\.claude\\projects" -Recurse -Force',
+      'Tracking IDs: back up & move $env:USERPROFILE\\.claude.json and delete claude/anthropic items in Credential Manager',
+    ],
     noProcess: 'No running Claude Desktop / Claude Code processes detected',
     foundProcess: (n) => `Found ${n} active process(es) — quit completely first`,
     existsTag: 'EXISTS',

@@ -305,6 +305,34 @@ export function renderTerminalReport(report, options = {}) {
   const envVal = `${envCheck.localTimezone} (${envCheck.localLocale})`;
   pushLine(formatRow({ status: envCheck.status, label: t.labels.env, value: envVal, s, t }));
 
+  // 6. Account & device fingerprint residue (fast local read-only scan)
+  const residueCheck = report.checks.residue;
+  if (residueCheck) {
+    let residueVal = t.labels.residueClean;
+    if (residueCheck.hasResidue) {
+      const tagMap = t.labels.residueTags || {};
+      const renderedTags = (residueCheck.summaryTags || []).map((k) => tagMap[k] || k);
+      const countPart =
+        lang === 'en'
+          ? `${residueCheck.highRiskCount} trace(s)`
+          : `发现 ${residueCheck.highRiskCount} 项痕迹`;
+      const sep = '/';
+      residueVal =
+        renderedTags.length > 0
+          ? `${countPart} (${renderedTags.slice(0, 3).join(sep)})`
+          : countPart;
+    }
+    pushLine(
+      formatRow({
+        status: residueCheck.status || (residueCheck.hasResidue ? 'warn' : 'pass'),
+        label: t.labels.residue,
+        value: residueVal,
+        s,
+        t,
+      })
+    );
+  }
+
   // Findings & Fixes (sorted by severity: fail -> warn -> info, then descending deduction)
   if (report.findings.length > 0) {
     lines.push(midBorder);

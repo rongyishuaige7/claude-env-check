@@ -12,6 +12,7 @@ export function computeScoreAndFindings({
   proxySplit,
   dns,
   envConsistency,
+  residue = null,
   offline = false,
 }) {
   let score = 100;
@@ -258,6 +259,15 @@ export function computeScoreAndFindings({
         egressCountry: envConsistency.egressCountry,
       });
     }
+  }
+
+  // 6. Local account & device fingerprint residue (advisory warning, 0 deduction)
+  if (residue?.hasResidue) {
+    deduct('local_account_residue', {
+      highRiskCount: residue.highRiskCount || 0,
+      summaryTags: residue.summaryTags || [],
+      claudeJsonTrackingKeys: residue.claudeJsonTrackingKeys || [],
+    });
   }
 
   score = Math.max(0, Math.min(100, score));

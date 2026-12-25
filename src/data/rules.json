@@ -93,9 +93,9 @@
     "proxy_env_unreachable": {"severity": "fail", "category": "proxy", "points": 15},
     "egress_probe_failed": {"severity": "warn", "category": "egress", "points": 25},
     "egress_unknown_region": {"severity": "warn", "category": "egress", "points": 10},
-    "egress_datacenter_asn": {"severity": "warn", "category": "egress", "points": 20},
+    "egress_datacenter_asn": {"severity": "warn", "category": "egress", "points": 25},
     "egress_transit_asn": {"severity": "warn", "category": "egress", "points": 10},
-    "egress_vpn_asn": {"severity": "warn", "category": "egress", "points": 20},
+    "egress_vpn_asn": {"severity": "warn", "category": "egress", "points": 25},
     "egress_unknown_asn": {"severity": "info", "category": "egress", "points": 5},
     "anthropic_web_api_region_split": {"severity": "fail", "category": "proxy", "points": 25},
     "anthropic_web_api_ip_split": {"severity": "warn", "category": "proxy", "points": 10},
@@ -127,6 +127,7 @@
     "claude_local_gateway": {"severity": "info", "category": "env", "points": 0},
     "claude_custom_base_url": {"severity": "info", "category": "env", "points": 0},
     "claude_cloud_provider_override": {"severity": "info", "category": "env", "points": 0},
-    "timezone_mismatch_harmless": {"severity": "info", "category": "env", "points": 0}
+    "timezone_mismatch_harmless": {"severity": "info", "category": "env", "points": 0},
+    "local_account_residue": {"severity": "warn", "category": "residue", "points": 0}
   }
 }
