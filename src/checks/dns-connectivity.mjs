@@ -420,7 +420,7 @@ export async function runDnsConnectivityCheck(
     leakStatus = 'leak_mismatch';
   } else if (full && !allFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
     leakStatus = 'domestic_resolver';
-  } else if (allFakeIp && hasDomesticOsDns) {
+  } else if (allFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
     leakStatus = 'fakeip_domestic_underlying';
   }
 

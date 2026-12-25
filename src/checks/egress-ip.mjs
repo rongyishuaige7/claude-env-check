@@ -543,13 +543,12 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
   const systemProxyFailed = Boolean(sysRawUrl && !systemProxy?.ok);
 
   let status = 'pass';
-  if ([envProxy, systemProxy].some(p => p?.regionStatus === 'unsupported') ||
+  if ([active, envProxy, systemProxy].some(p => p?.regionStatus === 'unsupported') ||
+      webApiSplit.status === 'fail' ||
       classifyRegion(apiTrace?.countryCode) === 'unsupported') {
     status = 'fail';
   } else if (!active?.ok || active.evidence !== 'verified') {
     status = 'warn';
-  } else if (active.regionStatus === 'unsupported' || webApiSplit.status === 'fail') {
-    status = 'fail';
   } else if (
     active.regionStatus === 'unknown' ||
     active.asnProfile?.type === 'datacenter' ||
