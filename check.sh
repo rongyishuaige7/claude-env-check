@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.6.0 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.6.1 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.6.0"
+VERSION="0.6.1"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -832,13 +832,13 @@ US_SEP="$(printf '\037')"
 
 # Reusable 74-column CJK-accurate Unicode box renderer (reads US_SEP-delimited instructions from stdin)
 render_box_stream() {
-  local b_pass="正常" b_warn="注意" b_fail="高危" b_info="提示"
+  local b_pass="正常" b_warn="注意" b_fail="高危" b_info="提示" b_skip="跳过"
   if [ "$LANG_MODE" = "en" ]; then
-    b_pass="PASS"; b_warn="WARN"; b_fail="FAIL"; b_info="INFO"
+    b_pass="PASS"; b_warn="WARN"; b_fail="FAIL"; b_info="INFO"; b_skip="SKIP"
   fi
   LC_ALL=C awk \
     -v use_color="$([ "$NO_COLOR_MODE" -eq 1 ] && echo 0 || echo 1)" \
-    -v b_pass="$b_pass" -v b_warn="$b_warn" -v b_fail="$b_fail" -v b_info="$b_info" '
+    -v b_pass="$b_pass" -v b_warn="$b_warn" -v b_fail="$b_fail" -v b_info="$b_info" -v b_skip="$b_skip" '
 BEGIN {
   BOX_W = 74
   INNER_W = 70
@@ -984,7 +984,7 @@ function is_no_line_start(ch) {
 }
 
 function is_ascii_word(ch) {
-  return (ch ~ /^[A-Za-z0-9.]$/)
+  return (ch ~ /^[A-Za-z0-9._-]$/)
 }
 
 function wrap_emit(text, max_w, prefix, color_open, color_close, cont_prefix,   n, i, b, cp, ch, cw, c_len, c_ch, c_cw, cur_w, ls_idx, ws_idx, word_w, k, pop_cnt, mv_len, mv_ch, mv_cw, rem_len, rem_ch, rem_cw, rem_w, hd_str, active_p, emitted) {
@@ -1070,6 +1070,12 @@ function wrap_emit(text, max_w, prefix, color_open, color_close, cont_prefix,   
         if (c_len >= 1 && c_ch[c_len] != " ") {
           mv_len++; mv_ch[mv_len] = c_ch[c_len]; mv_cw[mv_len] = c_cw[c_len]
           c_len--
+          if (is_ascii_word(mv_ch[mv_len])) {
+            while (c_len > 1 && mv_len < int(max_w * 0.45) && is_ascii_word(c_ch[c_len])) {
+              mv_len++; mv_ch[mv_len] = c_ch[c_len]; mv_cw[mv_len] = c_cw[c_len]
+              c_len--
+            }
+          }
         }
         if (c_len > 0) {
           while (c_len > 0 && c_ch[c_len] == " ") c_len--
@@ -1127,6 +1133,7 @@ function sev_color(st) {
   if (st == "pass") return C_GRN
   if (st == "warn") return C_YLW
   if (st == "fail") return C_RED
+  if (st == "skip") return C_DIM
   return C_CYN
 }
 
@@ -1141,6 +1148,7 @@ function sev_badge(st) {
   if (st == "pass") return b_pass
   if (st == "warn") return b_warn
   if (st == "fail") return b_fail
+  if (st == "skip") return b_skip
   return b_info
 }
 
@@ -1149,6 +1157,8 @@ function sev_badge(st) {
   kind = f[1]
   if (kind == "SEP") {
     print MID_BORDER
+  } else if (kind == "BLANK") {
+    push_line("")
   } else if (kind == "HEADER") {
     left = C_BOLD C_WHT f[2] C_RST
     right = C_DIM f[3] C_RST
@@ -1170,6 +1180,12 @@ function sev_badge(st) {
     st = f[2]; msg = f[3]
     sc = sev_color(st); gl = sev_glyph(st)
     wrap_emit(msg, INNER_W - 2, sc gl C_RST " ", "", "", "  ")
+  } else if (kind == "DIM_GLYPH") {
+    st = f[2]; msg = f[3]
+    sc = sev_color(st); gl = sev_glyph(st)
+    wrap_emit(msg, INNER_W - 2, sc gl C_RST " ", C_DIM, C_RST, "  ")
+  } else if (kind == "CYAN_GLYPH") {
+    wrap_emit(f[2], INNER_W - 2, C_CYN "○ " C_RST, C_CYN, C_RST, "  ")
   } else if (kind == "WARN_WRAP") {
     wrap_emit(f[2], INNER_W - 2, C_YLW "▲ " C_RST, C_YLW, C_RST, "  ")
   } else if (kind == "WRAP_CYAN") {
@@ -1824,53 +1840,48 @@ EOF_JSON_ENVS
     exit 0
   fi
 
-  local c_title c_sub c_stat c_sec_proc c_sec_keys c_sec_telem c_sec_creds c_sec_paths c_sec_bak c_sec_env c_sec_rc c_sec_badv c_sec_cmd c_sec_man
-  local c_no_proc c_found_proc c_no_keys c_found_keys c_no_desk c_desk_hit c_kc_lbl c_exists c_clean c_no_env c_footer
+  local c_title c_sub c_stat c_sec_live c_sec_telem c_sec_creds c_sec_paths c_sec_env c_sec_badv c_sec_cmd c_sec_man
+  local c_no_proc c_found_proc c_no_keys c_found_keys c_no_creds c_no_desk c_desk_hit c_kc_lbl c_exists c_no_env c_footer
   if [ "$LANG_MODE" = "en" ]; then
     c_title="Claude Pre-Login / Post-Ban Residue Audit (Read-Only)"
-    c_sub="100% read-only · checks existence & var names only, no values printed"
+    c_sub="100% read-only · checks paths & var names only, never reads secrets"
     if [ "$is_clean" -eq 1 ]; then
       c_stat="Local Claude Code / Desktop paths and processes are clean"
     else
       c_stat="Found ${display_residue_count} local residue item(s) or running Claude process(es)"
     fi
-    c_sec_proc="Running Claude Processes"
-    c_sec_keys="~/.claude.json Persistent Tracking Keys (names only, survive logout)"
-    c_sec_telem="Telemetry, Statsig, Backups, Plaintext Creds & Sessions"
-    c_sec_creds="OS Credential Store & Desktop Electron Storage"
+    c_sec_live="Running Processes & Persistent Tracking Keys"
+    c_sec_telem="Telemetry, Sessions, Backups & Plaintext Creds"
+    c_sec_creds="OS Credential Store & Desktop Storage"
     c_sec_paths="Local Config & Cache Paths"
-    c_sec_bak="Back up these personal files before wiping"
-    c_sec_env="Active Shell Env Var Names Found (values not printed)"
-    c_sec_rc="Persistent Shell RC Var Names (file & name only, never values)"
-    c_sec_badv="Browser Environment Advisory (dir names only — never reads Cookies)"
+    c_sec_env="Env Vars & Persistent Shell Config (names only)"
+    c_sec_badv="Browser Environment Advisory (dir names only)"
     c_sec_cmd="Reference Cleanup Commands (printed only — tool never deletes)"
     c_sec_man="Manual Checklist (not touched by this tool)"
     c_no_proc="No running Claude Desktop / Claude Code processes detected"
     c_found_proc="Found ${proc_count} active process(es) — quit completely first: ${procs_list}"
     c_no_keys="No persistent tracking keys found in ~/.claude.json"
     c_found_keys="Found ${RESIDUE_KEY_COUNT} tracking key(s): ${RESIDUE_KEYS_CSV}"
+    c_no_creds="No Claude entries detected in OS credential store"
     c_no_desk="No Claude Desktop Electron storage files detected"
     c_desk_hit="Desktop storage present: ${RESIDUE_DESKTOP_HIT_NAMES}"
     c_kc_lbl="macOS Keychain"
-    c_exists="EXISTS"; c_clean="CLEAN"
+    c_exists="EXISTS"
     c_no_env="No leftover ANTHROPIC_* / CLAUDE_* env vars found"
     c_footer="100% read-only · Use --zh for Chinese · Use --json for structured JSON"
   else
     c_title="Claude 换号前本地残留只读审计"
-    c_sub="100% 只读·仅检测路径与变量名是否存在，不输出变量值或删除文件"
+    c_sub="100% 只读 · 仅查路径与变量名，绝不读密钥值或删文件"
     if [ "$is_clean" -eq 1 ]; then
       c_stat="本地 Claude Code / Desktop 相关路径与进程均已清空"
     else
       c_stat="发现 ${display_residue_count} 项本地残留或运行中进程（换新号前建议先清场）"
     fi
-    c_sec_proc="运行中 Claude 进程"
-    c_sec_keys="~/.claude.json 持久追踪主键（登出不清空，仅显示键名）"
-    c_sec_telem="遥测缓存、历史会话、备份与明文凭据"
-    c_sec_creds="系统钥匙串凭据与桌面端存储库"
-    c_sec_paths="本地配置文件与缓存路径"
-    c_sec_bak="清理前建议先备份以下个人配置"
-    c_sec_env="当前 Shell 残留环境变量名（不输出值）"
-    c_sec_rc="Shell 启动脚本持久化变量名（仅文件名与键名，不读值）"
+    c_sec_live="运行中进程与持久追踪主键"
+    c_sec_telem="遥测、会话、备份与明文凭据"
+    c_sec_creds="系统钥匙串凭据与桌面端存储"
+    c_sec_paths="本地配置与缓存路径"
+    c_sec_env="环境变量与持久化配置（仅键名，不读值）"
     c_sec_badv="浏览器环境参考提示（仅检查目录名，不读取 Cookie/历史）"
     c_sec_cmd="安全清场参考命令（仅展示，本工具绝不自动删文件）"
     c_sec_man="必须手动核对的高风险痕迹（本工具不触碰）"
@@ -1878,10 +1889,11 @@ EOF_JSON_ENVS
     c_found_proc="发现 ${proc_count} 个相关进程，请先完全退出: ${procs_list}"
     c_no_keys="未在 ~/.claude.json 检测到持久追踪主键（userID/oauthAccount 等）"
     c_found_keys="命中 ${RESIDUE_KEY_COUNT} 个持久追踪字段: ${RESIDUE_KEYS_CSV}"
+    c_no_creds="未检测到系统级 Claude 钥匙串/凭据条目"
     c_no_desk="未检测到 Claude Desktop 本地存储库（Cookies / Local Storage 等）"
     c_desk_hit="桌面端存储库存在: ${RESIDUE_DESKTOP_HIT_NAMES}"
     c_kc_lbl="macOS 钥匙串"
-    c_exists="存在"; c_clean="已清"
+    c_exists="存在"
     c_no_env="未检测到残留 ANTHROPIC_* / CLAUDE_* 变量"
     c_footer="100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json"
   fi
@@ -1899,7 +1911,7 @@ EOF_JSON_ENVS
       printf 'STATUS_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_stat"
     fi
     printf 'SEP\n'
-    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_proc"
+    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_live"
     if [ "$proc_failed" -eq 1 ]; then
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_stat"
     elif [ "$proc_count" -eq 0 ]; then
@@ -1907,8 +1919,6 @@ EOF_JSON_ENVS
     else
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_proc"
     fi
-    printf 'SEP\n'
-    printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_keys"
     if [ "$RESIDUE_KEY_COUNT" -eq 0 ]; then
       printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_keys"
     else
@@ -1916,46 +1926,72 @@ EOF_JSON_ENVS
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_telem"
-    local trow=""
+    local trow="" t_hit_cnt=0 t_clean_cnt=0
     while IFS= read -r trow; do
       [ -z "$trow" ] && continue
       local tp te tpc tlbl
       tp="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $2}')"
       te="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $3}')"
       tpc="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $4}')"
-      tlbl="$tp"
-      if [ "$te" = "1" ] && [ "$tpc" != "-1" ]; then
-        if [ "$LANG_MODE" = "en" ]; then
-          tlbl="${tp} (${tpc} projects)"
-        else
-          tlbl="${tp}（${tpc} 个历史项目）"
-        fi
-      fi
       if [ "$te" = "1" ]; then
+        t_hit_cnt=$((t_hit_cnt + 1))
+        tlbl="$tp"
+        if [ "$tpc" != "-1" ]; then
+          if [ "$LANG_MODE" = "en" ]; then
+            tlbl="${tp} (${tpc} projects)"
+          else
+            tlbl="${tp}（${tpc} 个历史项目）"
+          fi
+        fi
         printf 'TAG_ROW%swarn%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$tlbl"
       else
-        printf 'TAG_ROW%spass%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$tlbl"
+        t_clean_cnt=$((t_clean_cnt + 1))
       fi
     done <<EOF_TXT_TELEM
 $RESIDUE_TELEM_ROWS
 EOF_TXT_TELEM
+    if [ "$t_clean_cnt" -gt 0 ]; then
+      if [ "$t_hit_cnt" -eq 0 ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'DIM_GLYPH%spass%sAll %d telemetry/session/backup paths clean\n' "$US_SEP" "$US_SEP" "$t_clean_cnt"
+        else
+          printf 'DIM_GLYPH%spass%s全部 %d 项遥测/会话/备份路径均已清空\n' "$US_SEP" "$US_SEP" "$t_clean_cnt"
+        fi
+      else
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'DIM_GLYPH%spass%s%d other telemetry/session/backup path(s) clean\n' "$US_SEP" "$US_SEP" "$t_clean_cnt"
+        else
+          printf 'DIM_GLYPH%spass%s其余 %d 项遥测/会话/备份路径均已清空\n' "$US_SEP" "$US_SEP" "$t_clean_cnt"
+        fi
+      fi
+    fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_creds"
     if [ -n "$RESIDUE_OSCRED_ROWS" ]; then
-      local orow=""
+      local orow="" o_hit_cnt=0 o_clean_cnt=0
       while IFS= read -r orow; do
         [ -z "$orow" ] && continue
         local oi oe
         oi="$(printf '%s' "$orow" | awk -F"$US_SEP" '{print $2}')"
         oe="$(printf '%s' "$orow" | awk -F"$US_SEP" '{print $3}')"
         if [ "$oe" = "1" ]; then
+          o_hit_cnt=$((o_hit_cnt + 1))
           printf 'TAG_ROW%swarn%s%s%s%s: %s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$c_kc_lbl" "$oi"
         else
-          printf 'TAG_ROW%spass%s%s%s%s: %s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$c_kc_lbl" "$oi"
+          o_clean_cnt=$((o_clean_cnt + 1))
         fi
       done <<EOF_TXT_OSCREDS
 $RESIDUE_OSCRED_ROWS
 EOF_TXT_OSCREDS
+      if [ "$o_hit_cnt" -eq 0 ]; then
+        printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_creds"
+      elif [ "$o_clean_cnt" -gt 0 ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'DIM_GLYPH%spass%s%d other OS credential entry(s) clean\n' "$US_SEP" "$US_SEP" "$o_clean_cnt"
+        else
+          printf 'DIM_GLYPH%spass%s其余 %d 项系统凭据均已清空\n' "$US_SEP" "$US_SEP" "$o_clean_cnt"
+        fi
+      fi
     fi
     if [ "$RESIDUE_DESKTOP_HITS" -gt 0 ]; then
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_desk_hit"
@@ -1964,31 +2000,46 @@ EOF_TXT_OSCREDS
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_paths"
-    local row=""
+    local row="" p_hit_cnt=0 p_clean_cnt=0
     while IFS= read -r row; do
       [ -z "$row" ] && continue
       local ex="${row%%${US_SEP}*}"
       local dp="${row#*${US_SEP}}"
       if [ "$ex" -eq 2 ]; then
+        p_hit_cnt=$((p_hit_cnt + 1))
         printf 'TAG_ROW%swarn%s?%s%s\n' "$US_SEP" "$US_SEP" "$US_SEP" "$dp"
       elif [ "$ex" -eq 1 ]; then
+        p_hit_cnt=$((p_hit_cnt + 1))
         printf 'TAG_ROW%swarn%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$dp"
       else
-        printf 'TAG_ROW%spass%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_clean" "$US_SEP" "$dp"
+        p_clean_cnt=$((p_clean_cnt + 1))
       fi
     done <<EOF_TXT_PATHS
 $path_rows
 EOF_TXT_PATHS
+    if [ "$p_clean_cnt" -gt 0 ]; then
+      if [ "$p_hit_cnt" -eq 0 ]; then
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'DIM_GLYPH%spass%sAll %d local config/cache paths clean\n' "$US_SEP" "$US_SEP" "$p_clean_cnt"
+        else
+          printf 'DIM_GLYPH%spass%s全部 %d 项本地配置/缓存路径均已清空\n' "$US_SEP" "$US_SEP" "$p_clean_cnt"
+        fi
+      else
+        if [ "$LANG_MODE" = "en" ]; then
+          printf 'DIM_GLYPH%spass%s%d other config/cache path(s) clean\n' "$US_SEP" "$US_SEP" "$p_clean_cnt"
+        else
+          printf 'DIM_GLYPH%spass%s其余 %d 项本地配置/缓存路径均已清空\n' "$US_SEP" "$US_SEP" "$p_clean_cnt"
+        fi
+      fi
+    fi
     if [ -n "$backup_rows" ]; then
-      printf 'SEP\n'
-      printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_bak"
-      local bp=""
-      while IFS= read -r bp; do
-        [ -z "$bp" ] && continue
-        printf 'GLYPH_LINE%sinfo%s%s\n' "$US_SEP" "$US_SEP" "$bp"
-      done <<EOF_TXT_BAK
-$backup_rows
-EOF_TXT_BAK
+      local bak_csv
+      bak_csv="$(printf '%s\n' "$backup_rows" | awk 'NF { if (n++) printf ", "; printf "%s", $0 }')"
+      if [ "$LANG_MODE" = "en" ]; then
+        printf 'CYAN_GLYPH%sBack up first: %s\n' "$US_SEP" "$bak_csv"
+      else
+        printf 'CYAN_GLYPH%s建议先备份: %s\n' "$US_SEP" "$bak_csv"
+      fi
     fi
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_env"
@@ -2000,8 +2051,6 @@ EOF_TXT_BAK
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$env_csv"
     fi
     if [ "$rc_count" -gt 0 ]; then
-      printf 'SEP\n'
-      printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_rc"
       local rc_line=""
       while IFS= read -r rc_line; do
         [ -z "$rc_line" ] && continue
@@ -2060,7 +2109,7 @@ EOF_TXT_RC
       printf 'BULLET_DIM%sExit IP: If banned on a datacenter IP, swap to a clean residential exit too — local cleanup alone will not save a flagged IP.\n' "$US_SEP"
     else
       printf 'BULLET_DIM%s系统凭据：macOS「钥匙串访问」或 Windows「凭据管理器」搜 claude / anthropic 删除旧条目。\n' "$US_SEP"
-      printf 'BULLET_DIM%s浏览器隔离：新建独立 Profile（不要只点退出登录），并避免使用指纹浏览器。\n' "$US_SEP"
+      printf 'BULLET_DIM%s浏览器隔离：新建独立 Profile（勿只点退登），避免使用反指纹浏览器。\n' "$US_SEP"
       printf 'BULLET_DIM%s彻底清站：若沿用原浏览器，清除 claude.ai、anthropic.com、stripe.com（含 Stripe Link）站点数据。\n' "$US_SEP"
       printf 'BULLET_DIM%s出口更换：若旧号在该 IP 被封（尤其机房 IP），务必同时更换干净住宅出口，否则清机无效。\n' "$US_SEP"
     fi
@@ -3255,7 +3304,7 @@ probe_endpoint_to_file() {
     ep_unreach="$host"
     ep_summary="${short_name}:err"
   else
-    ep_summary="${short_name}:${rtt_ms}ms"
+    ep_summary="${short_name} ${rtt_ms}ms"
     ep_rtt="$rtt_ms"
   fi
 
@@ -3400,7 +3449,9 @@ else
   done
 
   # Auxiliary Anthropic domains: only warn when primary domains succeed (avoids double-penalty on total outage)
+  DNS_AUX_PROBED_OK=0
   if [ "$DNS_HAS_HIJACK" -eq 0 ] && [ "$DNS_HAS_TLS_ERR" -eq 0 ] && [ -z "$DNS_UNREACHABLE_HOSTS" ]; then
+    aux_checked_cnt=0
     for aux_spec in \
       "assets-proxy.anthropic.com|${TMP_PROBE_DIR}/ep_aux_assets.out" \
       "console.anthropic.com|${TMP_PROBE_DIR}/ep_aux_console.out" \
@@ -3408,6 +3459,7 @@ else
       aux_host="${aux_spec%%|*}"
       aux_file="${aux_spec#*|}"
       [ -f "$aux_file" ] || continue
+      aux_checked_cnt=$((aux_checked_cnt + 1))
       ax_sum="" ax_h=0 ax_f=0 ax_t=0 ax_u="" ax_r=0 ax_lookup=0 ax_fake_only=0
       {
         IFS= read -r ax_sum || true
@@ -3423,6 +3475,7 @@ else
         DNS_AUX_ISSUE_HOSTS="${DNS_AUX_ISSUE_HOSTS:+$DNS_AUX_ISSUE_HOSTS, }${aux_host}"
       fi
     done
+    [ "$aux_checked_cnt" -gt 0 ] && [ -z "$DNS_AUX_ISSUE_HOSTS" ] && DNS_AUX_PROBED_OK=1
   fi
 
   # Stripe checkout Fake-IP route split check (--full + primary all Fake-IP only)
@@ -3799,6 +3852,8 @@ HAS_WARN_OR_FAIL=0
 FINDINGS_RAW=""
 
 CRITICAL=0
+DEDUCTED_COUNT=0
+EGRESS_DEDUCTION=0
 add_finding() {
   local id sev pts title detail fix
   id="$(sanitize_field "$1")"
@@ -3855,6 +3910,10 @@ add_finding() {
   fix="$(sanitize_field "$3")"
   if [ "$pts" -gt 0 ]; then
     SCORE=$((SCORE - pts))
+    DEDUCTED_COUNT=$((DEDUCTED_COUNT + 1))
+    case "$id" in
+      egress_*) EGRESS_DEDUCTION=$((EGRESS_DEDUCTION + pts)) ;;
+    esac
   fi
   [ "$sev" = "fail" ] && HAS_FAIL=1
   if [ "$sev" = "warn" ] || [ "$sev" = "fail" ]; then
@@ -3900,18 +3959,18 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
       if [ "$ACTIVE_IS_RELAY_VPS" -eq 1 ]; then
         if [ "$LANG_MODE" = "en" ]; then
           add_finding "egress_datacenter_asn" \
-            "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Common shared/relay VPS ASN (medium-high risk); prefer residential or dedicated clean ISP." ""
+            "${ACTIVE_ASN} ${ACTIVE_ORG} (common relay VPS). Use as an upstream hop rather than your direct Claude exit." ""
         else
           add_finding "egress_datacenter_asn" \
-            "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}（常见中转/机房 ASN，中高风险）。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
+            "${ACTIVE_ASN} ${ACTIVE_ORG}（常见中转机房）。建议仅作前置中转，切勿直出登录或注册 Claude。" ""
         fi
       else
         if [ "$LANG_MODE" = "en" ]; then
           add_finding "egress_datacenter_asn" \
-            "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs." ""
+            "${ACTIVE_ASN} ${ACTIVE_ORG}. Shared cloud/VPS IPs trigger extra verification more often than residential ISPs." ""
         else
           add_finding "egress_datacenter_asn" \
-            "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。机房共享 IP 易被多人共用触发频繁验证或降权，建议优先选住宅宽带或干净独享线路。" ""
+            "${ACTIVE_ASN} ${ACTIVE_ORG}。共享机房 IP 易触发频繁验证，建议优先切换住宅宽带或独享线路。" ""
         fi
       fi
     elif [ "$ACTIVE_ASN_TYPE" = "transit" ]; then
@@ -4367,16 +4426,17 @@ if [ "$BASE_URL_KIND" = "local_gateway" ]; then
         "请先启动 cc-switch / 本地代理网关，或移除无效的 ANTHROPIC_BASE_URL 配置。"
     fi
   else
+    gw_compact="$(printf '%s' "$ACTIVE_BASE_URL" | sed -E 's#^[Hh][Tt][Tt][Pp]://##')"
     gw_live_note=""
     if [ "$LOCAL_GW_REACHABLE" = "true" ]; then
-      if [ "$LANG_MODE" = "en" ]; then gw_live_note=" (port listening)"; else gw_live_note="（本地端口监听正常）"; fi
+      if [ "$LANG_MODE" = "en" ]; then gw_live_note=", listening"; else gw_live_note="，监听正常"; fi
     fi
     if [ "$LANG_MODE" = "en" ]; then
       add_finding "claude_local_gateway" \
-        "Points to ${ACTIVE_BASE_URL} (from ${BASE_URL_SOURCE}, common with cc-switch/local routers)${gw_live_note}; upstream may still use official API depending on that service's proxy." ""
+        "${gw_compact} (${BASE_URL_SOURCE}${gw_live_note}); actual upstream exit depends on that gateway's own proxy." ""
     else
       add_finding "claude_local_gateway" \
-        "当前指向 ${ACTIVE_BASE_URL}（来自${BASE_URL_SOURCE}，常见于 cc-switch 等工具）${gw_live_note}，上游仍可能走官方接口，实际出口取决于该服务自身代理配置。" ""
+        "${gw_compact}（来自 ${BASE_URL_SOURCE}${gw_live_note}），实际出口取决于该网关自身上游代理配置。" ""
     fi
   fi
 elif [ "$BASE_URL_KIND" = "remote_gateway" ]; then
@@ -4401,30 +4461,36 @@ fi
 
 if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
   res_tags_display=""
+  res_tag_cnt=0
+  res_tag_more=0
   if [ "$LANG_MODE" = "en" ]; then
     for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
+      if [ "$res_tag_cnt" -ge 4 ]; then res_tag_more=1; break; fi
       case "$rtag" in
-        device_id) t_txt="device ID (userID)" ;;
+        device_id) t_txt="device ID" ;;
         oauth_account) t_txt="oauthAccount" ;;
-        telemetry) t_txt="telemetry/Statsig cache" ;;
-        sessions) t_txt="session history" ;;
-        credentials) t_txt="OS credentials" ;;
+        telemetry) t_txt="telemetry/Statsig" ;;
+        sessions) t_txt="sessions" ;;
+        credentials) t_txt="OS creds" ;;
         desktop_storage) t_txt="Desktop storage" ;;
         *) t_txt="$rtag" ;;
       esac
       res_tags_display="${res_tags_display:+$res_tags_display, }${t_txt}"
+      res_tag_cnt=$((res_tag_cnt + 1))
     done
+    [ "$res_tag_more" -eq 1 ] && res_tags_display="${res_tags_display}, etc."
     res_extra=""
     [ -n "$res_tags_display" ] && res_extra=" (${res_tags_display})"
     add_finding "local_account_residue" \
-      "Found ${RESIDUE_HIGH_RISK_COUNT} cross-account trace item(s)${res_extra}. Harmless for your active account, but if switching accounts or recovering from a ban, signing out leaves these behind — run --cleanup-check first." \
-      "claude-env-check --en --cleanup-check"
+      "Found ${RESIDUE_HIGH_RISK_COUNT} cross-account trace(s)${res_extra}. Safe while using current account; audit before switching accounts or recovering from a ban:" \
+      "Re-run with --cleanup-check for full audit (read-only)"
   else
     for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
+      if [ "$res_tag_cnt" -ge 4 ]; then res_tag_more=1; break; fi
       case "$rtag" in
-        device_id) t_txt="设备ID(userID)" ;;
-        oauth_account) t_txt="旧账号绑定" ;;
-        telemetry) t_txt="遥测/Statsig缓存" ;;
+        device_id) t_txt="设备ID" ;;
+        oauth_account) t_txt="历史账号" ;;
+        telemetry) t_txt="遥测/Statsig" ;;
         sessions) t_txt="历史会话" ;;
         credentials) t_txt="系统凭据" ;;
         desktop_storage) t_txt="桌面端存储" ;;
@@ -4435,12 +4501,14 @@ if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
       else
         res_tags_display="$t_txt"
       fi
+      res_tag_cnt=$((res_tag_cnt + 1))
     done
+    [ "$res_tag_more" -eq 1 ] && res_tags_display="${res_tags_display}等"
     res_extra=""
-    [ -n "$res_tags_display" ] && res_extra="（含 ${res_tags_display}）"
+    [ -n "$res_tags_display" ] && res_extra="（含${res_tags_display}）"
     add_finding "local_account_residue" \
-      "命中 ${RESIDUE_HIGH_RISK_COUNT} 项跨号关联痕迹${res_extra}。当前账号正常使用无需处理；但若此设备曾被封号或准备换新号，仅点退出登录清不掉这些指纹，请先运行 --cleanup-check 查看完整清场清单。" \
-      "claude-env-check --cleanup-check"
+      "命中 ${RESIDUE_HIGH_RISK_COUNT} 项${res_extra}。当前在用无需处理，换号或封号后请先清场：" \
+      "加 --cleanup-check 参数查看清场清单（不删任何文件）"
   fi
 fi
 
@@ -4614,14 +4682,18 @@ if [ "$LANG_MODE" = "en" ]; then
   T_TITLE="Claude Environment & Network Check"
   T_SUBTITLE="Read only · Score reflects observed risks"
   T_SCORE_LABEL="Health Score"
+  issue_noun="issues"
+  [ "$DEDUCTED_COUNT" -eq 1 ] && issue_noun="issue"
   case "$GRADE" in
     low_risk) T_GRADE="Low Risk" ;;
-    medium_risk) T_GRADE="Medium Risk (Review)" ;;
-    *) T_GRADE="High Risk" ;;
+    medium_risk)
+      if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="Medium Risk (${DEDUCTED_COUNT} ${issue_noun})"; else T_GRADE="Medium Risk (Review)"; fi ;;
+    *)
+      if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="High Risk (${DEDUCTED_COUNT} ${issue_noun})"; else T_GRADE="High Risk"; fi ;;
   esac
   case "$ACTIVE_ASN_TYPE" in
     residential) T_ASN="Residential ISP" ;;
-    datacenter) T_ASN="Datacenter / VPS" ;;
+    datacenter) T_ASN="Datacenter" ;;
     transit) T_ASN="Transit / Backbone" ;;
     vpn) T_ASN="Commercial VPN" ;;
     *) T_ASN="Unknown ASN" ;;
@@ -4634,15 +4706,16 @@ if [ "$LANG_MODE" = "en" ]; then
     *) T_SRC="Offline" ;;
   esac
   T_SEC_CHECKS="Check Breakdown"
-  T_SEC_FINDINGS="Findings & Fixes"
+  T_SEC_ACTIONABLE="Issues & Fixes"
+  T_SEC_ADVISORY="Notes (0 deduction)"
   T_SEC_MYTH="Reality Check"
-  T_ANTI_MYTH="OS timezone/locale differences are normal and do NOT require changing your clock or anti-detect browsers (they often break TLS/cookies). Focus on preventing region/IPv6/DNS leaks, keeping browser & terminal on the same proxy, and never sharing Cookies or Org IDs."
-  T_FOOTER="Read-only · --full | --watch | --cleanup-check | --show-ip | --zh"
+  T_ANTI_MYTH="OS timezone/locale differences are harmless — no clock changes or account warm-up needed. Prefer a clean standard browser Profile (avoid anti-detect browsers) and never share Cookies or Org IDs."
+  T_FOOTER="--full IPv6/DNS · --cleanup-check residue · --watch monitor · --zh"
   L_EGRESS="Egress IP & ASN"
   L_IPV6="IPv6 Leak Guard"
   L_PROXY="Proxy Split Check"
-  L_DNS="DNS & Connectivity"
-  L_ENV="Env Consistency"
+  L_DNS="Domains & DNS"
+  L_ENV="Env & Clock"
   L_RESIDUE="Account / Device ID"
   L_RESIDUE_CLEAN="No legacy account or device ID traces"
   L_ACTIVE="Active Exit"
@@ -4656,15 +4729,17 @@ else
   T_SCORE_LABEL="健康评分"
   case "$GRADE" in
     low_risk) T_GRADE="低风险（已检测项）" ;;
-    medium_risk) T_GRADE="中风险（建议排查）" ;;
-    *) T_GRADE="高风险" ;;
+    medium_risk)
+      if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="中风险（${DEDUCTED_COUNT} 项扣分）"; else T_GRADE="中风险（建议排查）"; fi ;;
+    *)
+      if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="高风险（${DEDUCTED_COUNT} 项扣分）"; else T_GRADE="高风险"; fi ;;
   esac
   case "$ACTIVE_ASN_TYPE" in
-    residential) T_ASN="住宅/消费级宽带" ;;
-    datacenter) T_ASN="机房/VPS 节点" ;;
-    transit) T_ASN="骨干转接网络" ;;
-    vpn) T_ASN="商业 VPN 节点" ;;
-    *) T_ASN="未知网络归属" ;;
+    residential) T_ASN="住宅宽带" ;;
+    datacenter) T_ASN="机房/VPS" ;;
+    transit) T_ASN="中转骨干" ;;
+    vpn) T_ASN="商业 VPN" ;;
+    *) T_ASN="未知归属" ;;
   esac
   case "$ACTIVE_SOURCE" in
     env_proxy) T_SRC="环境变量代理" ;;
@@ -4673,19 +4748,20 @@ else
     direct) T_SRC="直连出口" ;;
     *) T_SRC="离线模式" ;;
   esac
-  T_SEC_CHECKS="分项体检结果"
-  T_SEC_FINDINGS="风险与建议"
+  T_SEC_CHECKS="分项体检"
+  T_SEC_ACTIONABLE="扣分项与修复建议"
+  T_SEC_ADVISORY="补充提示（不扣分）"
   T_SEC_MYTH="客观说明"
-  T_ANTI_MYTH="本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。"
-  T_FOOTER="只读零采集 · --full 完整 | --watch 监控 | --cleanup-check 残留 | --en"
+  T_ANTI_MYTH="时区/语言差异不影响使用，无需改系统时间或“养号”；请用原版浏览器 + 独立 Profile（勿用反指纹浏览器），勿向第三方提交 Cookie 或 Org ID。"
+  T_FOOTER="--full 查IPv6/DNS泄露 · --cleanup-check 换号清场 · --watch 监控 · --en"
   L_EGRESS="出口地区与归属"
   L_IPV6="IPv6 裸连泄露"
   L_PROXY="代理分流一致性"
-  L_DNS="DNS 与链路可达"
-  L_ENV="本地环境一致性"
+  L_DNS="域名与链路可达"
+  L_ENV="本地环境与时钟"
   L_RESIDUE="账号与设备残留"
   L_RESIDUE_CLEAN="未发现旧账号或设备指纹残留"
-  L_ACTIVE="当前主出口"
+  L_ACTIVE="出口链路"
   L_PROXY_MODE="代理状态"
   L_TUN_ACTIVE="TUN 透明代理接管"
   L_OFFLINE="离线仅本地检查"
@@ -4709,8 +4785,10 @@ else
   if [ "$ACTIVE_OK" -eq 1 ]; then
     LOC_TAG="${ACTIVE_CC:-?}"
     [ -n "$ACTIVE_COLO" ] && LOC_TAG="${LOC_TAG}·${ACTIVE_COLO}"
-    V_ACTIVE="${ACTIVE_IP_OUT} (${LOC_TAG}) · ${T_ASN} · ${T_SRC}"
-    V_EGRESS="${ACTIVE_CC:-?} · ${ACTIVE_ASN:+${ACTIVE_ASN} }${T_ASN}"
+    V_ACTIVE="${ACTIVE_IP_OUT} (${LOC_TAG}) · ${ACTIVE_ASN:+${ACTIVE_ASN} }${T_ASN} · ${T_SRC}"
+    egress_ded_tag=""
+    [ "$EGRESS_DEDUCTION" -gt 0 ] && egress_ded_tag=" (-${EGRESS_DEDUCTION})"
+    V_EGRESS="${ACTIVE_CC:-?} · ${ACTIVE_ASN:+${ACTIVE_ASN} }${T_ASN}${egress_ded_tag}"
   else
     V_ACTIVE="$T_SRC"
     [ "$LANG_MODE" = "en" ] && V_EGRESS="Lookup failed" || V_EGRESS="探测失败"
@@ -4731,6 +4809,12 @@ else
     [ "$LANG_MODE" = "en" ] && V_DNS="${V_DNS} (Domestic DNS)" || V_DNS="${V_DNS} (国内DNS)"
   elif [ "$DNS_HAS_FAKE_IP" -eq 1 ]; then
     V_DNS="${V_DNS} (Fake-IP)"
+  elif [ "${DNS_AUX_PROBED_OK:-0}" -eq 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      [ "${#V_DNS}" -le 31 ] && V_DNS="${V_DNS} · aux OK"
+    else
+      [ "${#V_DNS}" -le 29 ] && V_DNS="${V_DNS} · 附属域OK"
+    fi
   fi
 fi
 
@@ -4762,6 +4846,20 @@ fi
 V_PROXY_LINE="${L_PROXY_MODE}: OS=${SYS_TAG} | ENV=${ENV_TAG}"
 if [ "$TUN_ON" -eq 1 ]; then
   V_PROXY_LINE="${V_PROXY_LINE} | TUN=${S_ON}"
+fi
+if [ "$BASE_URL_KIND" = "local_gateway" ] && [ -n "$ACTIVE_BASE_URL" ]; then
+  gw_hp="$(compact_proxy_disp "$ACTIVE_BASE_URL")"
+  gw_st=""
+  if [ "$LOCAL_GW_REACHABLE" = "true" ]; then
+    [ "$LANG_MODE" = "en" ] && gw_st=" (up)" || gw_st=" (监听中)"
+  elif [ "$LOCAL_GW_REACHABLE" = "false" ]; then
+    [ "$LANG_MODE" = "en" ] && gw_st=" (down)" || gw_st=" (未监听)"
+  fi
+  if [ "$LANG_MODE" = "en" ]; then
+    V_PROXY_LINE="${V_PROXY_LINE} · Local GW ${gw_hp}${gw_st}"
+  else
+    V_PROXY_LINE="${V_PROXY_LINE} · 本地网关 ${gw_hp}${gw_st}"
+  fi
 fi
 
 EFF_PROXY_STATUS="$PROXY_STATUS"
@@ -4835,6 +4933,13 @@ coverage_label() {
   esac
   # END GENERATED coverage
 }
+ONLY_LOCAL_GW_UPSTREAM=0
+if [ "$MISSING" = "upstream" ] && [ "$BASE_URL_KIND" = "local_gateway" ] && [ "$LOCAL_GW_REACHABLE" != "false" ] && [ "$GRADE" != "high_risk" ]; then
+  ONLY_LOCAL_GW_UPSTREAM=1
+fi
+VISIBLE_MISSING="$MISSING"
+[ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ] && VISIBLE_MISSING=""
+
 COVERAGE_NOTE=""
 MISSING_LABELS=""
 LOCAL_MISSING_LABELS=""
@@ -4847,9 +4952,9 @@ UNSCORED=0
 if [ "$NO_NET_PROBE" -eq 1 ] && [ "$GRADE" = "low_risk" ] && [ "$SCORE" -eq 100 ]; then
   UNSCORED=1
 fi
-if [ -n "$MISSING" ]; then
+if [ -n "$VISIBLE_MISSING" ]; then
   [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
-  for key in ${MISSING//,/ }; do
+  for key in ${VISIBLE_MISSING//,/ }; do
     if [ "$key" = "settings" ]; then
       LOCAL_MISSING_LABELS="${LOCAL_MISSING_LABELS:+$LOCAL_MISSING_LABELS$joiner}$(coverage_label "$key")"
     fi
@@ -4870,11 +4975,27 @@ if [ -n "$MISSING" ]; then
     COVERAGE_NOTE=""
   fi
 fi
+IPV6_DISPLAY_STATUS="$IPV6_STATUS"
 if [ "$MODE" = proxy ]; then
-  V_IPV6="$(coverage_label skipped)"
-  if [ "$PROBE_ENABLED" -eq 0 ]; then V_ACTIVE="$V_IPV6"; V_EGRESS="$V_IPV6"; V_DNS="$V_IPV6"; fi
+  IPV6_DISPLAY_STATUS="skip"
+  if [ "$LANG_MODE" = "en" ]; then
+    V_IPV6="Skipped in proxy mode (--full)"
+  else
+    V_IPV6="安全模式跳过（加 --full 排查）"
+  fi
+  if [ "$PROBE_ENABLED" -eq 0 ]; then
+    V_ACTIVE="$(coverage_label skipped)"; V_EGRESS="$V_ACTIVE"; V_DNS="$V_ACTIVE"
+  fi
 fi
 [ "$ACTIVE_EVIDENCE" = reference ] && V_ACTIVE="$(coverage_label reference) · $V_ACTIVE"
+ENV_DISPLAY_STATUS="$ENV_STATUS"
+if [ "$ENV_DISPLAY_STATUS" != "warn" ] && [ "$ENV_DISPLAY_STATUS" != "fail" ]; then
+  if [ "$TZ_MISMATCH" -eq 0 ] && [ "$BASE_URL_KIND" != "remote_gateway" ] && [ -z "$CLOUD_OVERRIDE_KEYS" ]; then
+    ENV_DISPLAY_STATUS="pass"
+  else
+    ENV_DISPLAY_STATUS="info"
+  fi
+fi
 V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
 if [ "$CLOCK_SKEW_WARN" -eq 1 ] && [ -n "$CLOCK_SKEW_SEC" ]; then
   v_skew_abs="${CLOCK_SKEW_SEC#-}"
@@ -4885,70 +5006,38 @@ if [ "$CLOCK_SKEW_WARN" -eq 1 ] && [ -n "$CLOCK_SKEW_SEC" ]; then
   else
     V_ENV="${LOCAL_TZ} (时钟偏差 ${v_skew_sign}${v_skew_abs}秒)"
   fi
+elif [ -n "$CLOCK_SKEW_SEC" ]; then
+  if [ "$LANG_MODE" = "en" ]; then
+    V_ENV="${LOCAL_TZ} · UTC OK"
+  else
+    V_ENV="${LOCAL_TZ} · UTC 时钟正常"
+  fi
 fi
+RESIDUE_DISPLAY_STATUS="pass"
 V_RESIDUE="$L_RESIDUE_CLEAN"
 if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
-  v_rtags=""
-  v_rcnt=0
-  for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
-    [ "$v_rcnt" -ge 3 ] && break
-    if [ "$LANG_MODE" = "en" ]; then
-      case "$rtag" in
-        device_id) rt_s="Device ID" ;;
-        oauth_account) rt_s="OAuth" ;;
-        telemetry) rt_s="Telemetry" ;;
-        sessions) rt_s="Sessions" ;;
-        credentials) rt_s="Creds" ;;
-        desktop_storage) rt_s="Desktop" ;;
-        *) rt_s="$rtag" ;;
-      esac
-      v_rtags="${v_rtags:+$v_rtags/}${rt_s}"
-    else
-      case "$rtag" in
-        device_id) rt_s="设备ID" ;;
-        oauth_account) rt_s="历史账号" ;;
-        telemetry) rt_s="遥测缓存" ;;
-        sessions) rt_s="历史会话" ;;
-        credentials) rt_s="系统凭据" ;;
-        desktop_storage) rt_s="桌面端存储" ;;
-        *) rt_s="$rtag" ;;
-      esac
-      v_rtags="${v_rtags:+$v_rtags/}${rt_s}"
-    fi
-    v_rcnt=$((v_rcnt + 1))
-  done
+  RESIDUE_DISPLAY_STATUS="info"
   if [ "$LANG_MODE" = "en" ]; then
-    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} trace(s)"
+    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} traces (active ok; audit to switch)"
   else
-    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项痕迹"
+    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项（在用无需处理，换号需清场）"
   fi
-  [ -n "$v_rtags" ] && V_RESIDUE="${V_RESIDUE} (${v_rtags})"
 fi
 
 VERDICT_ST=""
 VERDICT_TXT=""
 if [ "$GRADE" = "high_risk" ]; then
   VERDICT_ST="fail"; VERDICT_TXT="$(coverage_label verdict_high)"
-elif [ "$GRADE" = "medium_risk" ]; then
-  VERDICT_ST="warn"; VERDICT_TXT="$(coverage_label verdict_medium)"
-elif [ -z "$MISSING" ]; then
-  VERDICT_ST="pass"; VERDICT_TXT="$(coverage_label verdict_low)"
 fi
 
 HINT_KEY=""
-if [ "$MODE" = proxy ]; then
-  if [ "$ACTIVE_OK" -eq 0 ]; then
-    [ "$TUN_ON" -eq 1 ] && HINT_KEY="hint_tun" || HINT_KEY="hint_no_proxy"
-  elif [ "$ACTIVE_SOURCE" = "tun_proxy" ]; then
-    HINT_KEY="hint_tun_probed"
-  elif [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
-    HINT_KEY="hint_proxy_dns"
-  else
-    HINT_KEY="hint_proxy"
-  fi
+if [ "$MODE" = proxy ] && [ "$ACTIVE_OK" -eq 0 ]; then
+  [ "$TUN_ON" -eq 1 ] && HINT_KEY="hint_tun" || HINT_KEY="hint_no_proxy"
 fi
 
 SORTED_FINDINGS=""
+ACTIONABLE_FINDINGS=""
+ADVISORY_FINDINGS=""
 if [ -n "$FINDINGS_RAW" ]; then
   SORTED_FINDINGS="$(printf '%s\n' "$FINDINGS_RAW" | LC_ALL=C awk -F'\037' '
     NF > 0 {
@@ -4957,6 +5046,8 @@ if [ -n "$FINDINGS_RAW" ]; then
       printf "%d\t%04d\t%06d\t%s\n", rank, 9999 - pts, NR, $0
     }
   ' | LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2n -k3,3n | cut -f4-)"
+  ACTIONABLE_FINDINGS="$(printf '%s\n' "$SORTED_FINDINGS" | LC_ALL=C awk -F'\037' 'NF > 0 && (($3 + 0) > 0 || $2 == "fail") { print }')"
+  ADVISORY_FINDINGS="$(printf '%s\n' "$SORTED_FINDINGS" | LC_ALL=C awk -F'\037' 'BEGIN { OFS = "\037" } NF > 0 && !(($3 + 0) > 0 || $2 == "fail") { $2 = "info"; print }')"
 fi
 
 clear_progress
@@ -4971,7 +5062,7 @@ clear_progress
   printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
   printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
   [ -n "$HINT_KEY" ] && printf 'WRAP_CYAN%s%s\n' "$US_SEP" "$(coverage_label "$HINT_KEY")"
-  if [ -n "$MISSING" ]; then
+  if [ -n "$VISIBLE_MISSING" ]; then
     if [ "$NO_NET_PROBE" -eq 1 ]; then
       if [ "$GRADE" != "low_risk" ]; then
         no_net_base="$(coverage_label unscored)"
@@ -4997,22 +5088,36 @@ clear_progress
   printf 'SEP\n'
   printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_CHECKS"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EGRESS_STATUS" "$US_SEP" "$L_EGRESS" "$US_SEP" "$V_EGRESS"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$IPV6_STATUS" "$US_SEP" "$L_IPV6" "$US_SEP" "$V_IPV6"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$IPV6_DISPLAY_STATUS" "$US_SEP" "$L_IPV6" "$US_SEP" "$V_IPV6"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EFF_PROXY_STATUS" "$US_SEP" "$L_PROXY" "$US_SEP" "$V_PROXY"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$DNS_STATUS" "$US_SEP" "$L_DNS" "$US_SEP" "$V_DNS"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$ENV_STATUS" "$US_SEP" "$L_ENV" "$US_SEP" "$V_ENV"
-  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$RESIDUE_STATUS" "$US_SEP" "$L_RESIDUE" "$US_SEP" "$V_RESIDUE"
-  if [ -n "$SORTED_FINDINGS" ]; then
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$ENV_DISPLAY_STATUS" "$US_SEP" "$L_ENV" "$US_SEP" "$V_ENV"
+  printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$RESIDUE_DISPLAY_STATUS" "$US_SEP" "$L_RESIDUE" "$US_SEP" "$V_RESIDUE"
+  if [ -n "$ACTIONABLE_FINDINGS" ] || [ -n "$ADVISORY_FINDINGS" ]; then
     printf 'SEP\n'
-    printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_FINDINGS"
-    while IFS= read -r row; do
-      [ -z "$row" ] && continue
-      printf 'FINDING%s%s\n' "$US_SEP" "$row"
-    done <<EOF_FINDINGS_TXT
-$SORTED_FINDINGS
-EOF_FINDINGS_TXT
+    if [ -n "$ACTIONABLE_FINDINGS" ]; then
+      printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_ACTIONABLE"
+      while IFS= read -r row; do
+        [ -z "$row" ] && continue
+        printf 'FINDING%s%s\n' "$US_SEP" "$row"
+      done <<EOF_FINDINGS_ACT
+$ACTIONABLE_FINDINGS
+EOF_FINDINGS_ACT
+    fi
+    if [ -n "$ACTIONABLE_FINDINGS" ] && [ -n "$ADVISORY_FINDINGS" ]; then
+      printf 'BLANK\n'
+    fi
+    if [ -n "$ADVISORY_FINDINGS" ]; then
+      printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_ADVISORY"
+      while IFS= read -r row; do
+        [ -z "$row" ] && continue
+        printf 'FINDING%s%s\n' "$US_SEP" "$row"
+      done <<EOF_FINDINGS_ADV
+$ADVISORY_FINDINGS
+EOF_FINDINGS_ADV
+    fi
   fi
-  if [ "$TZ_MISMATCH" -eq 1 ] || [ "$HAS_WARN_OR_FAIL" -eq 1 ]; then
+  if [ "$TZ_MISMATCH" -eq 1 ] || [ "$HAS_FAIL" -eq 1 ]; then
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_MYTH"
     printf 'WRAP_DIM%s%s\n' "$US_SEP" "$T_ANTI_MYTH"

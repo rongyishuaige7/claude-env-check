@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  claude-env-check v0.6.0 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.6.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   Reads settings locally. Reports presence flags for nonempty auth fields.
 
 .EXAMPLE
@@ -20,7 +20,7 @@ function Invoke-ClaudeEnvCheck {
     return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
   }
 
-  $Version = '0.6.0'
+  $Version = '0.6.1'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -228,7 +228,7 @@ function Invoke-ClaudeEnvCheck {
   }
   function Is-AsciiWord([char]$c) {
     $n = [int]$c
-    return (($n -ge 48 -and $n -le 57) -or ($n -ge 65 -and $n -le 90) -or ($n -ge 97 -and $n -le 122) -or ($n -eq 46))
+    return (($n -ge 48 -and $n -le 57) -or ($n -ge 65 -and $n -le 90) -or ($n -ge 97 -and $n -le 122) -or ($n -eq 46) -or ($n -eq 45) -or ($n -eq 95))
   }
   function Wrap-Emit([string]$text, [int]$maxW, [string]$prefix, [string]$contPrefix = '', [string]$colorCode = '') {
     $t = $text.Trim()
@@ -270,7 +270,12 @@ function Invoke-ClaudeEnvCheck {
           $idx = $cur.Length
           $moved = 0
           while ($idx -gt 1 -and $moved -lt 4 -and $noStart.IndexOf($cur[$idx - 1]) -ge 0) { $idx--; $moved++ }
-          if ($idx -gt 1 -and $moved -lt 4 -and $cur[$idx - 1] -ne ' ') { $idx--; $moved++ }
+          if ($idx -gt 1 -and $moved -lt 4 -and $cur[$idx - 1] -ne ' ') {
+            $idx--; $moved++
+            if (Is-AsciiWord $cur[$idx]) {
+              while ($idx -gt 1 -and $moved -lt [int]($maxW * 0.45) -and (Is-AsciiWord $cur[$idx - 1])) { $idx--; $moved++ }
+            }
+          }
           $head = $cur.Substring(0, $idx).TrimEnd(' ')
           if ($head) {
             $lineOut = $(if ($emitted) { $contPrefix } else { $prefix }) + $head
@@ -798,20 +803,18 @@ function Invoke-ClaudeEnvCheck {
     $ttl = if($isEn){'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)'}else{(_U 'Claude \u6362\u53f7\u524d\u672c\u5730\u6b8b\u7559\u53ea\u8bfb\u5ba1\u8ba1')}
     $ver = "v$Version"
     Box-Line ((C-Wrap '1' $ttl) + (' ' * [math]::Max(1, $INNER - (Get-DispW $ttl) - (Get-DispW $ver))) + (C-Wrap '2' $ver))
-    Box-Line (C-Wrap '2' $(if($isEn){(_U '100% Read-only \u00b7 Checks presence only, no values printed or deletes')}else{(_U '100% \u53ea\u8bfb\u00b7\u4ec5\u68c0\u6d4b\u8def\u5f84\u4e0e\u53d8\u91cf\u540d\u662f\u5426\u5b58\u5728\uff0c\u4e0d\u8f93\u51fa\u53d8\u91cf\u503c\u6216\u5220\u9664\u6587\u4ef6')}))
+    Box-Line (C-Wrap '2' $(if($isEn){(_U '100% read-only \u00b7 checks paths & var names only, never reads secrets')}else{(_U '100% \u53ea\u8bfb \u00b7 \u4ec5\u67e5\u8def\u5f84\u4e0e\u53d8\u91cf\u540d\uff0c\u7edd\u4e0d\u8bfb\u5bc6\u94a5\u503c\u6216\u5220\u6587\u4ef6')}))
     Write-Host $mid
     if ($auditMissing.Count) { Box-Line (C-Wrap '33' $(if ($isEn) { 'Incomplete checks' } else { (_U '\u68c0\u67e5\u4e0d\u5b8c\u6574') })) }
-    elseif ($isClean) { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf Clean: No Claude processes or residue found')}else{(_U '\u25cf \u672c\u5730\u975e\u5e38\u5e72\u51c0\uff1a\u672a\u53d1\u73b0 Claude \u8fdb\u7a0b\u6216\u6b8b\u7559\u76ee\u5f55')})) }
-    else { Box-Line (C-Wrap '33' $(if($isEn){(_U "\u25b2 Found $displayCount local residue item(s) / running processes")}else{(_U "\u25b2 \u53d1\u73b0 $displayCount \u9879\u672c\u5730\u6b8b\u7559\u6216\u8fd0\u884c\u4e2d\u8fdb\u7a0b\uff08\u6362\u65b0\u53f7\u524d\u5efa\u8bae\u5148\u6e05\u573a\uff09")})) }
+    elseif ($isClean) { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf Local Claude Code / Desktop paths and processes are clean')}else{(_U '\u25cf \u672c\u5730 Claude Code / Desktop \u76f8\u5173\u8def\u5f84\u4e0e\u8fdb\u7a0b\u5747\u5df2\u6e05\u7a7a')})) }
+    else { Box-Line (C-Wrap '33' $(if($isEn){(_U "\u25b2 Found $displayCount local residue item(s) or running Claude process(es)")}else{(_U "\u25b2 \u53d1\u73b0 $displayCount \u9879\u672c\u5730\u6b8b\u7559\u6216\u8fd0\u884c\u4e2d\u8fdb\u7a0b\uff08\u6362\u65b0\u53f7\u524d\u5efa\u8bae\u5148\u6e05\u573a\uff09")})) }
     Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Running Claude Processes'}else{(_U '\u8fd0\u884c\u4e2d Claude \u8fdb\u7a0b')}))
+    Box-Line (C-Wrap '1' $(if($isEn){'Running Processes & Persistent Tracking Keys'}else{(_U '\u8fd0\u884c\u4e2d\u8fdb\u7a0b\u4e0e\u6301\u4e45\u8ffd\u8e2a\u4e3b\u952e')}))
     if ($auditMissing -contains 'processes') { Box-Line '?' }
     elseif ($procs.Count -gt 0) {
       $procMsg = if($isEn){(_U "\u25b2 Active ($($procs.Count)): $($procs -join ', ')")}else{(_U "\u25b2 \u53d1\u73b0 $($procs.Count) \u4e2a\u76f8\u5173\u8fdb\u7a0b\uff0c\u8bf7\u5148\u5b8c\u5168\u9000\u51fa: $($procs -join ', ')")}
       Wrap-Emit $procMsg $INNER '' '  ' '33'
     } else { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No running Claude Desktop / Claude Code processes detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u8fd0\u884c\u4e2d\u7684 Claude Desktop / Claude Code \u8fdb\u7a0b')})) }
-    Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'~/.claude.json Persistent Tracking Keys (names only, survive logout)'}else{(_U '~/.claude.json \u6301\u4e45\u8ffd\u8e2a\u4e3b\u952e\uff08\u767b\u51fa\u4e0d\u6e05\u7a7a\uff0c\u4ec5\u663e\u793a\u952e\u540d\uff09')}))
     if ($deep.claudeJsonTrackingKeys.Count -gt 0) {
       $kMsg = if($isEn){"Found $($deep.claudeJsonTrackingKeys.Count) tracking key(s): $($deep.claudeJsonTrackingKeys -join ', ')"}else{(_U '\u547d\u4e2d ') + $deep.claudeJsonTrackingKeys.Count + (_U ' \u4e2a\u6301\u4e45\u8ffd\u8e2a\u5b57\u6bb5: ') + ($deep.claudeJsonTrackingKeys -join ', ')}
       Wrap-Emit $kMsg ($INNER - 2) ((C-Wrap '33' (_U '\u25b2')) + ' ') '  ' ''
@@ -819,21 +822,43 @@ function Invoke-ClaudeEnvCheck {
       Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + $(if($isEn){'No persistent tracking keys found in ~/.claude.json'}else{(_U '\u672a\u5728 ~/.claude.json \u68c0\u6d4b\u5230\u6301\u4e45\u8ffd\u8e2a\u4e3b\u952e\uff08userID/oauthAccount \u7b49\uff09')}))
     }
     Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Telemetry, Statsig, Plaintext Creds & Session History'}else{(_U '\u9065\u6d4b\u7f13\u5b58\u3001\u5386\u53f2\u4f1a\u8bdd\u4e0e\u660e\u6587\u51ed\u636e')}))
+    Box-Line (C-Wrap '1' $(if($isEn){'Telemetry, Sessions, Backups & Plaintext Creds'}else{(_U '\u9065\u6d4b\u3001\u4f1a\u8bdd\u3001\u5907\u4efd\u4e0e\u660e\u6587\u51ed\u636e')}))
+    $tHitCnt = 0; $tCleanCnt = 0
     foreach ($ti in $deep.telemetryAndSessions) {
-      $tTag = if ($ti.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '32' $(if($isEn){'[CLEAN]'}else{(_U '[\u5df2\u6e05]')}) }
-      $pSuf = ''
-      if ($ti.exists -and $ti.ContainsKey('projectCount')) {
-        $pSuf = if($isEn){" ($($ti.projectCount) projects)"}else{(_U '\uff08') + $ti.projectCount + (_U ' \u4e2a\u5386\u53f2\u9879\u76ee\uff09')}
+      if ($ti.exists) {
+        $tHitCnt++
+        $tTag = C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')})
+        $pSuf = ''
+        if ($ti.ContainsKey('projectCount')) {
+          $pSuf = if($isEn){" ($($ti.projectCount) projects)"}else{(_U '\uff08') + $ti.projectCount + (_U ' \u4e2a\u5386\u53f2\u9879\u76ee\uff09')}
+        }
+        Box-Line "$tTag $($ti.path)$pSuf"
+      } else { $tCleanCnt++ }
+    }
+    if ($tCleanCnt -gt 0) {
+      $tcMsg = if ($tHitCnt -eq 0) {
+        if($isEn){"All $tCleanCnt telemetry/session/backup paths clean"}else{(_U "\u5168\u90e8 $tCleanCnt \u9879\u9065\u6d4b/\u4f1a\u8bdd/\u5907\u4efd\u8def\u5f84\u5747\u5df2\u6e05\u7a7a")}
+      } else {
+        if($isEn){"$tCleanCnt other telemetry/session/backup path(s) clean"}else{(_U "\u5176\u4f59 $tCleanCnt \u9879\u9065\u6d4b/\u4f1a\u8bdd/\u5907\u4efd\u8def\u5f84\u5747\u5df2\u6e05\u7a7a")}
       }
-      Box-Line "$tTag $($ti.path)$pSuf"
+      Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + (C-Wrap '2' $tcMsg))
     }
     Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'OS Credential Store & Desktop Electron Storage'}else{(_U '\u7cfb\u7edf\u51ed\u636e\u7ba1\u7406\u5668\u4e0e\u684c\u9762\u7aef\u5b58\u50a8\u5e93')}))
+    Box-Line (C-Wrap '1' $(if($isEn){'OS Credential Store & Desktop Storage'}else{(_U '\u7cfb\u7edf\u51ed\u636e\u7ba1\u7406\u5668\u4e0e\u684c\u9762\u7aef\u5b58\u50a8')}))
+    $oHitCnt = 0; $oCleanCnt = 0
     foreach ($oc in $deep.osCredentials) {
-      $oTag = if ($oc.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '32' $(if($isEn){'[CLEAN]'}else{(_U '[\u5df2\u6e05]')}) }
-      $storeLbl = if($isEn){'Windows Credential Manager'}else{(_U 'Windows \u51ed\u636e\u7ba1\u7406\u5668')}
-      Box-Line "$oTag ${storeLbl}: $($oc.item)"
+      if ($oc.exists) {
+        $oHitCnt++
+        $oTag = C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')})
+        $storeLbl = if($isEn){'Windows Credential Manager'}else{(_U 'Windows \u51ed\u636e\u7ba1\u7406\u5668')}
+        Box-Line "$oTag ${storeLbl}: $($oc.item)"
+      } else { $oCleanCnt++ }
+    }
+    if ($oHitCnt -eq 0) {
+      Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + $(if($isEn){'No Claude entries detected in OS credential store'}else{(_U '\u672a\u68c0\u6d4b\u5230\u7cfb\u7edf\u7ea7 Claude \u51ed\u636e\u6761\u76ee')}))
+    } elseif ($oCleanCnt -gt 0) {
+      $ocMsg = if($isEn){"$oCleanCnt other OS credential entry(s) clean"}else{(_U "\u5176\u4f59 $oCleanCnt \u9879\u7cfb\u7edf\u51ed\u636e\u5747\u5df2\u6e05\u7a7a")}
+      Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + (C-Wrap '2' $ocMsg))
     }
     $deskHitsArr = @($deep.desktopStorage | Where-Object { $_.exists } | ForEach-Object { $_.name })
     if ($deskHitsArr.Count -gt 0) {
@@ -843,46 +868,49 @@ function Invoke-ClaudeEnvCheck {
       Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + $(if($isEn){'No Claude Desktop Electron storage files detected'}else{(_U '\u672a\u68c0\u6d4b\u5230 Claude Desktop \u672c\u5730\u5b58\u50a8\u5e93\uff08Cookies / Local Storage \u7b49\uff09')}))
     }
     Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Local Config & Cache Paths'}else{(_U '\u672c\u5730\u914d\u7f6e\u6587\u4ef6\u4e0e\u7f13\u5b58\u8def\u5f84')}))
+    Box-Line (C-Wrap '1' $(if($isEn){'Local Config & Cache Paths'}else{(_U '\u672c\u5730\u914d\u7f6e\u4e0e\u7f13\u5b58\u8def\u5f84')}))
+    $pHitCnt = 0; $pCleanCnt = 0
     foreach ($pr in $pathResults) {
-      $tag = if ($null -eq $pr.exists) { '[?]' } elseif ($pr.exists) { C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')}) } else { C-Wrap '2' $(if($isEn){'[CLEAN] '}else{(_U '[\u5df2\u6e05]')}) }
-      Box-Line "$tag $($pr.path)"
+      if ($null -eq $pr.exists) { $pHitCnt++; Box-Line ((C-Wrap '33' '[?]') + " $($pr.path)") }
+      elseif ($pr.exists) { $pHitCnt++; Box-Line ((C-Wrap '33' $(if($isEn){'[EXISTS]'}else{(_U '[\u5b58\u5728]')})) + " $($pr.path)") }
+      else { $pCleanCnt++ }
+    }
+    if ($pCleanCnt -gt 0) {
+      $pcMsg = if ($pHitCnt -eq 0) {
+        if($isEn){"All $pCleanCnt local config/cache paths clean"}else{(_U "\u5168\u90e8 $pCleanCnt \u9879\u672c\u5730\u914d\u7f6e/\u7f13\u5b58\u8def\u5f84\u5747\u5df2\u6e05\u7a7a")}
+      } else {
+        if($isEn){"$pCleanCnt other config/cache path(s) clean"}else{(_U "\u5176\u4f59 $pCleanCnt \u9879\u672c\u5730\u914d\u7f6e/\u7f13\u5b58\u8def\u5f84\u5747\u5df2\u6e05\u7a7a")}
+      }
+      Box-Line ((C-Wrap '32' (_U '\u25cf')) + ' ' + (C-Wrap '2' $pcMsg))
     }
     if ($backups.Count -gt 0) {
-      Write-Host $mid
-      Box-Line (C-Wrap '1' $(if($isEn){'Back Up Personal Configs First'}else{(_U '\u6e05\u7406\u524d\u5efa\u8bae\u5148\u5907\u4efd\u4ee5\u4e0b\u4e2a\u4eba\u914d\u7f6e')}))
-      foreach ($bk in $backups) { Box-Line ((C-Wrap '36' (_U '\u25cb')) + " $bk") }
+      $bkMsg = $(if($isEn){'Back up first: '}else{(_U '\u5efa\u8bae\u5148\u5907\u4efd: ')}) + ($backups -join ', ')
+      Wrap-Emit $bkMsg ($INNER - 2) ((_U '\u25cb ')) '  ' '36'
     }
     Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Residual Env Var Names (Values Not Printed)'}else{(_U 'Shell \u6b8b\u7559\u73af\u5883\u53d8\u91cf\u540d\uff08\u4e0d\u8f93\u51fa\u503c\uff09')}))
+    Box-Line (C-Wrap '1' $(if($isEn){'Env Vars & Persistent Shell Config (names only)'}else{(_U '\u73af\u5883\u53d8\u91cf\u4e0e\u6301\u4e45\u5316\u914d\u7f6e\uff08\u4ec5\u952e\u540d\uff0c\u4e0d\u8bfb\u503c\uff09')}))
     if ($envKeys.Count -gt 0) { Wrap-Emit (_U "\u25b2 $($envKeys -join ', ')") $INNER '' '  ' '33' }
-    else { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No ANTHROPIC_* / CLAUDE_* shell variables detected')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u6b8b\u7559 ANTHROPIC_* / CLAUDE_* \u53d8\u91cf')})) }
-    Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Persistent Profile / Registry Var Names (never values)'}else{(_U '\u6301\u4e45\u5316\u73af\u5883\u53d8\u91cf\u540d\uff08\u4e0d\u8f93\u51fa\u503c\uff0c\u91cd\u542f\u7ec8\u7aef\u4ecd\u751f\u6548\uff09')}))
+    else { Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No leftover ANTHROPIC_* / CLAUDE_* env vars found')}else{(_U '\u25cf \u672a\u68c0\u6d4b\u5230\u6b8b\u7559 ANTHROPIC_* / CLAUDE_* \u53d8\u91cf')})) }
     if ($shellProfileVars.Count -gt 0) {
       foreach ($sv in $shellProfileVars) {
         $locRef = if ($null -ne $sv.line) { "$($sv.file):$($sv.line)" } else { $sv.file }
-        Wrap-Emit "$($sv.name) ($locRef)" ($INNER - 2) ((C-Wrap '33' (_U '\u25b2')) + ' ') '  ' ''
+        Wrap-Emit "$locRef  $($sv.name)" ($INNER - 2) ((C-Wrap '33' (_U '\u25b2')) + ' ') '  ' ''
       }
-    } else {
-      Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No persistent ANTHROPIC_* / CLAUDE_* vars in profile or Registry')}else{(_U '\u25cf \u672a\u5728 Shell \u914d\u7f6e\u6216\u7cfb\u7edf\u73af\u5883\u53d8\u91cf\u4e2d\u53d1\u73b0\u6b8b\u7559 ANTHROPIC_* / CLAUDE_* \u53d8\u91cf\u540d')}))
     }
-    Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Browser Environment Advisory (dir names only)'}else{(_U '\u6d4f\u89c8\u5668\u9694\u79bb\u4e0e\u53cd\u68c0\u6d4b\u73af\u5883\u63d0\u793a\uff08\u4ec5\u68c0\u67e5\u76ee\u5f55\u7ed3\u6784\uff0c\u4e0d\u8bfb\u53d6\u5386\u53f2/Cookie\uff09')}))
-    if ($browserAdvisory.singleProfileBrowsers.Count -eq 0 -and $browserAdvisory.antiDetectApps.Count -eq 0) {
-      Box-Line (C-Wrap '32' $(if($isEn){(_U '\u25cf No single-profile reuse or anti-detect browser traces found')}else{(_U '\u25cf \u672a\u53d1\u73b0\u660e\u663e\u7684\u6d4f\u89c8\u5668\u5355 Profile \u590d\u7528\u6216\u53cd\u68c0\u6d4b\u6d4f\u89c8\u5668\u98ce\u9669')}))
-    } else {
-      if ($browserAdvisory.singleProfileBrowsers.Count -gt 0) {
-        $spList = $browserAdvisory.singleProfileBrowsers -join ', '
-        $spMsg = if ($isEn) { "Single default profile only in: $spList. If switching after a ban, create a fresh browser Profile rather than just signing out." }
-          else { (_U '\u4ee5\u4e0b\u6d4f\u89c8\u5668\u4ec5\u53d1\u73b0\u9ed8\u8ba4 Profile\uff08\u672a\u5206\u8eab\uff09\uff1a') + $spList + (_U '\uff1b\u82e5\u66fe\u5728\u8be5\u6d4f\u89c8\u5668\u88ab\u5c01\u53f7\uff0c\u5efa\u8bae\u65b0\u5efa\u72ec\u7acb Profile\uff0c\u52ff\u4ec5\u70b9\u9000\u51fa\u767b\u5f55\u3002') }
-        Wrap-Emit $spMsg ($INNER - 2) ((C-Wrap '36' (_U '\u25cb')) + ' ') '  ' ''
-      }
+    if ($browserAdvisory.singleProfileBrowsers.Count -gt 0 -or $browserAdvisory.antiDetectApps.Count -gt 0) {
+      Write-Host $mid
+      Box-Line (C-Wrap '1' $(if($isEn){'Browser Environment Advisory (dir names only)'}else{(_U '\u6d4f\u89c8\u5668\u73af\u5883\u53c2\u8003\u63d0\u793a\uff08\u4ec5\u68c0\u67e5\u76ee\u5f55\u540d\uff0c\u4e0d\u8bfb\u53d6 Cookie/\u5386\u53f2\uff09')}))
       if ($browserAdvisory.antiDetectApps.Count -gt 0) {
-        $adList = $browserAdvisory.antiDetectApps -join ', '
-        $adMsg = if ($isEn) { "Anti-detect browser detected: $adList. Spoofing TLS/Canvas often triggers Claude risk checks; use a stock browser with an isolated Profile." }
-          else { (_U '\u68c0\u6d4b\u5230\u53cd\u68c0\u6d4b/\u6307\u7eb9\u6d4f\u89c8\u5668\u5b89\u88c5\u75d5\u8ff9\uff1a') + $adList + (_U '\uff1b\u6b64\u7c7b\u8f6f\u4ef6\u4fee\u6539 TLS/Canvas \u7279\u5f81\u53cd\u800c\u6613\u89e6\u53d1 Claude \u98ce\u63a7\uff0c\u5efa\u8bae\u4f7f\u7528\u539f\u7248\u6d4f\u89c8\u5668 + \u72ec\u7acb Profile\u3002') }
+        $adList = $browserAdvisory.antiDetectApps -join ' / '
+        $adMsg = if ($isEn) { "Detected anti-detect browser app(s): $adList. Anti-detect browsers often break TLS/Cookie consistency -- prefer standard browser + dedicated Profile." }
+          else { (_U '\u68c0\u6d4b\u5230\u672c\u673a\u88c5\u6709\u53cd\u6307\u7eb9\u6d4f\u89c8\u5668\uff08') + $adList + (_U '\uff09\uff1b\u5b9e\u6d4b\u53cd\u6307\u7eb9\u6d4f\u89c8\u5668\u66f4\u6613\u7834\u574f TLS/Cookie \u4e00\u81f4\u6027\u89e6\u53d1\u98ce\u63a7\uff0c\u5efa\u8bae\u6539\u7528\u539f\u7248\u6d4f\u89c8\u5668 + \u72ec\u7acb Profile\u3002') }
         Wrap-Emit $adMsg ($INNER - 2) ((C-Wrap '33' (_U '\u25b2')) + ' ') '  ' ''
+      }
+      if ($browserAdvisory.singleProfileBrowsers.Count -gt 0) {
+        $spList = $browserAdvisory.singleProfileBrowsers -join ' / '
+        $spMsg = if ($isEn) { "$spList appears to use only the Default profile; create a dedicated Profile per Claude account and disable browser built-in Secure DNS (DoH)." }
+          else { (_U '\u68c0\u6d4b\u5230 ') + $spList + (_U ' \u5f53\u524d\u4ec5\u4f7f\u7528 Default \u5355\u914d\u7f6e\u6587\u4ef6\uff1b\u5efa\u8bae\u4e3a\u6bcf\u4e2a Claude \u8d26\u53f7\u65b0\u5efa\u72ec\u7acb Profile\uff0c\u5e76\u5173\u95ed\u6d4f\u89c8\u5668\u5185\u7f6e\u300c\u5b89\u5168 DNS (DoH)\u300d\u3002') }
+        Wrap-Emit $spMsg ($INNER - 2) ((C-Wrap '36' (_U '\u25cb')) + ' ') '  ' ''
       }
     }
     if (-not $isClean -and $auditMissing.Count -eq 0) {
@@ -905,7 +933,7 @@ function Invoke-ClaudeEnvCheck {
       Wrap-Emit 'IP Rotation: Switch to a clean residential IP before re-registering if banned on this IP.' ($INNER - 2) (_U '\u2022 ') '  ' '2'
     } else {
       Wrap-Emit (_U '\u7cfb\u7edf\u51ed\u636e\uff1aWindows\u300c\u51ed\u636e\u7ba1\u7406\u5668\u300d\u6216 macOS\u300c\u94a5\u5319\u4e32\u8bbf\u95ee\u300d\u641c claude / anthropic \u5220\u9664\u65e7\u6761\u76ee\u3002') ($INNER - 2) (_U '\u2022 ') '  ' '2'
-      Wrap-Emit (_U '\u6d4f\u89c8\u5668\u9694\u79bb\uff1a\u65b0\u5efa\u72ec\u7acb Profile\uff08\u4e0d\u8981\u53ea\u70b9\u9000\u51fa\u767b\u5f55\uff09\uff0c\u5e76\u907f\u514d\u4f7f\u7528\u6307\u7eb9\u6d4f\u89c8\u5668\u3002') ($INNER - 2) (_U '\u2022 ') '  ' '2'
+      Wrap-Emit (_U '\u6d4f\u89c8\u5668\u9694\u79bb\uff1a\u65b0\u5efa\u72ec\u7acb Profile\uff08\u52ff\u53ea\u70b9\u9000\u767b\uff09\uff0c\u907f\u514d\u4f7f\u7528\u53cd\u6307\u7eb9\u6d4f\u89c8\u5668\u3002') ($INNER - 2) (_U '\u2022 ') '  ' '2'
       Wrap-Emit (_U '\u5f7b\u5e95\u6e05\u7ad9\uff1a\u82e5\u6cbf\u7528\u539f\u6d4f\u89c8\u5668\uff0c\u6e05\u9664 claude.ai\u3001anthropic.com\u3001stripe.com\uff08\u542b Stripe Link\uff09\u7ad9\u70b9\u6570\u636e\u3002') ($INNER - 2) (_U '\u2022 ') '  ' '2'
       Wrap-Emit (_U '\u51fa\u53e3\u66f4\u6362\uff1a\u82e5\u65e7\u53f7\u5728\u8be5 IP \u88ab\u5c01\uff08\u5c24\u5176\u673a\u623f IP\uff09\uff0c\u52a1\u5fc5\u540c\u65f6\u66f4\u6362\u5e72\u51c0\u4f4f\u5b85\u51fa\u53e3\uff0c\u5426\u5219\u6e05\u673a\u65e0\u6548\u3002') ($INNER - 2) (_U '\u2022 ') '  ' '2'
     }
@@ -1602,12 +1630,13 @@ function Invoke-ClaudeEnvCheck {
         if ($probe.error -match 'SSL|TLS|certificate|Authentication|RemoteCertificate') { $dnsTlsErr = $true; $epSummaries[$short] = "${short}:tls_err" }
         else { $dnsUnreach += $h; $epSummaries[$short] = "${short}:err" }
       } else {
-        $epSummaries[$short] = "${short}:$($probe.timingMs)ms"
+        $epSummaries[$short] = "${short} $($probe.timingMs)ms"
         if ($probe.timingMs -gt $dnsMaxRtt) { $dnsMaxRtt = $probe.timingMs }
       }
     }
 
     # Auxiliary Anthropic/Claude domains (only emit issue when primary hosts are healthy)
+    $dnsAuxProbedOk = $false
     if (-not $dnsHijack -and -not $dnsTlsErr -and $dnsUnreach.Count -eq 0) {
       foreach ($ah in @('assets-proxy.anthropic.com', 'console.anthropic.com', 'claude.com')) {
         $auxPoison = $false; $auxFake = $false; $auxPublic = $false
@@ -1636,6 +1665,7 @@ function Invoke-ClaudeEnvCheck {
           $dnsAuxIssues += "$ah (bypassed Fake-IP)"
         }
       }
+      if ($dnsAuxIssues.Count -eq 0) { $dnsAuxProbedOk = $true }
     }
 
     # Stripe checkout Fake-IP route consistency check (advisory, --full + primary all Fake-IP only)
@@ -1889,7 +1919,7 @@ function Invoke-ClaudeEnvCheck {
 
   # 7. Scoring
   $script:score = 100; $script:hasFail = $false; $script:findings = @(); $script:deductions = @()
-  $script:critical = $false
+  $script:critical = $false; $script:deductedCount = 0; $script:egressDeduction = 0
   # BEGIN GENERATED findings
   $findingRules = @{
     egress_unsupported_region = @('fail', 45, $true, 'Egress country is unsupported by Anthropic', '\u51fa\u53e3\u5730\u533a\u4e0d\u5728 Anthropic \u652f\u6301\u5217\u8868\u5185')
@@ -1946,6 +1976,8 @@ function Invoke-ClaudeEnvCheck {
     $title = if ($isEn) { $rule[3] } else { _U $rule[4] }
     if ($pts -gt 0) {
       $script:score -= $pts
+      $script:deductedCount++
+      if ($id -like 'egress_*') { $script:egressDeduction += $pts }
       $script:deductions += @{ id = $id; points = $pts }
     }
     if ($sev -eq 'fail') { $script:hasFail = $true }
@@ -1966,11 +1998,11 @@ function Invoke-ClaudeEnvCheck {
       $asnOwner = (@($activeEgress.asn, $activeEgress.org) | Where-Object { $_ }) -join ' '
       if ($activeEgress.asnType -eq 'datacenter') {
         $dcDetail = if ($activeEgress.isRelayVps) {
-          if ($isEn) { "Owner: $asnOwner (common relay VPS). Best kept as an upstream transit hop rather than your direct Claude exit." }
-          else { (_U "\u5f52\u5c5e $asnOwner\uff08\u5e38\u89c1\u4e2d\u8f6c\u673a\u623f ASN\uff09\u3002\u8fd9\u7c7b\u8282\u70b9\u66f4\u9002\u5408\u505a\u524d\u7f6e\u4e2d\u8f6c\u62c9\u6d41\uff0c\u4e0d\u5efa\u8bae\u76f4\u51fa\u767b\u5f55\u6216\u6ce8\u518c Claude\u3002") }
+          if ($isEn) { "$asnOwner (common relay VPS). Use as an upstream hop rather than your direct Claude exit." }
+          else { $asnOwner + (_U '\uff08\u5e38\u89c1\u4e2d\u8f6c\u673a\u623f\uff09\u3002\u5efa\u8bae\u4ec5\u4f5c\u524d\u7f6e\u4e2d\u8f6c\uff0c\u5207\u52ff\u76f4\u51fa\u767b\u5f55\u6216\u6ce8\u518c Claude\u3002') }
         } else {
-          if ($isEn) { "Owner: $asnOwner. Shared cloud/VPS ranges are more likely to trigger extra verification than residential ISPs." }
-          else { (_U "\u5f52\u5c5e $asnOwner\u3002\u673a\u623f\u5171\u4eab IP \u6613\u88ab\u591a\u4eba\u5171\u7528\u89e6\u53d1\u9891\u7e41\u9a8c\u8bc1\u6216\u964d\u6743\uff0c\u5efa\u8bae\u4f18\u5148\u9009\u4f4f\u5b85\u5bbd\u5e26\u6216\u5e72\u51c0\u72ec\u4eab\u7ebf\u8def\u3002") }
+          if ($isEn) { "$asnOwner. Shared cloud/VPS IPs trigger extra verification more often than residential ISPs." }
+          else { $asnOwner + (_U '\u3002\u5171\u4eab\u673a\u623f IP \u6613\u89e6\u53d1\u9891\u7e41\u9a8c\u8bc1\uff0c\u5efa\u8bae\u4f18\u5148\u5207\u6362\u4f4f\u5b85\u5bbd\u5e26\u6216\u72ec\u4eab\u7ebf\u8def\u3002') }
         }
         Add-Finding 'egress_datacenter_asn' $dcDetail $null
       } elseif ($activeEgress.asnType -eq 'transit') {
@@ -2071,8 +2103,9 @@ function Invoke-ClaudeEnvCheck {
     if ($localGwReachable -eq $false) {
       Add-Finding 'claude_local_gateway_unreachable' $(if($isEn){"Configured to use $activeBase (from $baseUrlSource), but nothing is listening on that loopback port, so Claude Code requests will fail."}else{(_U "\u5f53\u524d\u914d\u7f6e\u6307\u5411 $activeBase\uff08\u6765\u81ea${baseUrlSource}\uff09\uff0c\u4f46\u672c\u5730\u56de\u73af\u7aef\u53e3\u5f53\u524d\u65e0\u670d\u52a1\u76d1\u542c\uff0cClaude Code \u8bf7\u6c42\u5c06\u76f4\u63a5\u8fde\u63a5\u5931\u8d25\u3002")}) $(if($isEn){'Start cc-switch / your local router, or remove the stale ANTHROPIC_BASE_URL entry.'}else{(_U '\u8bf7\u5148\u542f\u52a8 cc-switch / \u672c\u5730\u4ee3\u7406\u7f51\u5173\uff0c\u6216\u79fb\u9664\u65e0\u6548\u7684 ANTHROPIC_BASE_URL \u914d\u7f6e\u3002')})
     } else {
-      $gwNote = if ($localGwReachable -eq $true) { if ($isEn) { ' (port listening)' } else { (_U '\uff08\u672c\u5730\u7aef\u53e3\u76d1\u542c\u6b63\u5e38\uff09') } } else { '' }
-      Add-Finding 'claude_local_gateway' $(if($isEn){"Points to $activeBase (from $baseUrlSource, common with cc-switch/local routers)$gwNote; upstream may still use official API depending on that service's proxy."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea${baseUrlSource}\uff0c\u5e38\u89c1\u4e8e cc-switch \u7b49\u5de5\u5177\uff09$gwNote\uff0c\u4e0a\u6e38\u4ecd\u53ef\u80fd\u8d70\u5b98\u65b9\u63a5\u53e3\uff0c\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u8be5\u670d\u52a1\u81ea\u8eab\u4ee3\u7406\u914d\u7f6e\u3002")}) $null
+      $gwCompact = $activeBase -replace '(?i)^http://', ''
+      $gwNote = if ($localGwReachable -eq $true) { if ($isEn) { ', listening' } else { (_U '\uff0c\u76d1\u542c\u6b63\u5e38') } } else { '' }
+      Add-Finding 'claude_local_gateway' $(if($isEn){"$gwCompact ($baseUrlSource$gwNote); actual upstream exit depends on that gateway's own proxy."}else{$gwCompact + (_U '\uff08\u6765\u81ea ') + $baseUrlSource + $gwNote + (_U '\uff09\uff0c\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u8be5\u7f51\u5173\u81ea\u8eab\u4e0a\u6e38\u4ee3\u7406\u914d\u7f6e\u3002')}) $null
     }
   }
   elseif ($baseUrlKind -eq 'remote_gateway') { Add-Finding 'claude_custom_base_url' $(if($isEn){"Points to $activeBase (from $baseUrlSource). Claude Code routes via that remote endpoint rather than your local egress."}else{(_U "\u5f53\u524d\u6307\u5411 $activeBase\uff08\u6765\u81ea ${baseUrlSource}\uff09\uff0cClaude Code \u8bf7\u6c42\u5c06\u7ecf\u7531\u8be5\u8fdc\u7aef\u4e2d\u8f6c\uff0c\u672c\u673a\u51fa\u53e3\u68c0\u6d4b\u5bf9\u8fdc\u7aef\u4e0a\u6e38\u4e0d\u76f4\u63a5\u751f\u6548\u3002")}) $null }
@@ -2082,25 +2115,29 @@ function Invoke-ClaudeEnvCheck {
   }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' $(if($isEn){'No need to change OS time or warm up account.'}else{(_U '\u65e0\u9700\u4fee\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u6240\u8c13\u201c\u517b\u53f7\u201d\u3002')}) $null }
   if ($residue.hasResidue) {
-    $ftMapEn = @{ device_id = 'device ID (userID)'; oauth_account = 'oauthAccount'; telemetry = 'telemetry/Statsig cache'; sessions = 'session history'; credentials = 'OS credentials'; desktop_storage = 'Desktop storage' }
+    $ftMapEn = @{ device_id = 'device ID'; oauth_account = 'oauthAccount'; telemetry = 'telemetry/Statsig'; sessions = 'sessions'; credentials = 'OS creds'; desktop_storage = 'Desktop storage' }
     $ftMapZh = @{
-      device_id = (_U '\u8bbe\u5907ID(userID)')
-      oauth_account = (_U '\u65e7\u8d26\u53f7\u7ed1\u5b9a')
-      telemetry = (_U '\u9065\u6d4b/Statsig\u7f13\u5b58')
+      device_id = (_U '\u8bbe\u5907ID')
+      oauth_account = (_U '\u5386\u53f2\u8d26\u53f7')
+      telemetry = (_U '\u9065\u6d4b/Statsig')
       sessions = (_U '\u5386\u53f2\u4f1a\u8bdd')
       credentials = (_U '\u7cfb\u7edf\u51ed\u636e')
       desktop_storage = (_U '\u684c\u9762\u7aef\u5b58\u50a8')
     }
     $rDetail = if ($isEn) {
-      $rTags = (@($residue.summaryTags | ForEach-Object { if ($ftMapEn.ContainsKey($_)) { $ftMapEn[$_] } else { $_ } }) -join ', ')
-      $rExt = if ($rTags) { " ($rTags)" } else { '' }
-      "Found $($residue.highRiskCount) cross-account trace item(s)$rExt. Harmless for your active account, but if switching accounts or recovering from a ban, signing out leaves these behind -- run --cleanup-check first."
+      $rAll = @($residue.summaryTags | ForEach-Object { if ($ftMapEn.ContainsKey($_)) { $ftMapEn[$_] } else { $_ } })
+      $rTop = ($rAll | Select-Object -First 4) -join ', '
+      if ($rAll.Count -gt 4) { $rTop += ', etc.' }
+      $rExt = if ($rTop) { " ($rTop)" } else { '' }
+      "Found $($residue.highRiskCount) cross-account trace(s)$rExt. Safe while using current account; audit before switching accounts or recovering from a ban:"
     } else {
-      $rTags = (@($residue.summaryTags | ForEach-Object { if ($ftMapZh.ContainsKey($_)) { $ftMapZh[$_] } else { $_ } }) -join (_U '\u3001'))
-      $rExt = if ($rTags) { (_U '\uff08\u542b ') + $rTags + (_U '\uff09') } else { '' }
-      (_U '\u547d\u4e2d ') + $residue.highRiskCount + (_U ' \u9879\u8de8\u53f7\u5173\u8054\u75d5\u8ff9') + $rExt + (_U '\u3002\u5f53\u524d\u8d26\u53f7\u6b63\u5e38\u4f7f\u7528\u65e0\u9700\u5904\u7406\uff1b\u4f46\u82e5\u6b64\u8bbe\u5907\u66fe\u88ab\u5c01\u53f7\u6216\u51c6\u5907\u6362\u65b0\u53f7\uff0c\u4ec5\u70b9\u9000\u51fa\u767b\u5f55\u6e05\u4e0d\u6389\u8fd9\u4e9b\u6307\u7eb9\uff0c\u8bf7\u5148\u8fd0\u884c --cleanup-check \u67e5\u770b\u5b8c\u6574\u6e05\u573a\u6e05\u5355\u3002')
+      $rAll = @($residue.summaryTags | ForEach-Object { if ($ftMapZh.ContainsKey($_)) { $ftMapZh[$_] } else { $_ } })
+      $rTop = ($rAll | Select-Object -First 4) -join (_U '\u3001')
+      if ($rAll.Count -gt 4) { $rTop += (_U '\u7b49') }
+      $rExt = if ($rTop) { (_U '\uff08\u542b') + $rTop + (_U '\uff09') } else { '' }
+      (_U '\u547d\u4e2d ') + $residue.highRiskCount + (_U ' \u9879') + $rExt + (_U '\u3002\u5f53\u524d\u5728\u7528\u65e0\u9700\u5904\u7406\uff0c\u6362\u53f7\u6216\u5c01\u53f7\u540e\u8bf7\u5148\u6e05\u573a\uff1a')
     }
-    $rFix = if ($isEn) { 'claude-env-check --en --cleanup-check' } else { 'claude-env-check --cleanup-check' }
+    $rFix = if ($isEn) { 'Run with --cleanup-check (or $env:CLAUDE_ENV_CHECK_ARGS="--cleanup-check")' } else { (_U '\u7528 $env:CLAUDE_ENV_CHECK_ARGS="--cleanup-check" \u91cd\u8dd1\u67e5\u770b\u6e05\u573a\u6e05\u5355') }
     Add-Finding 'local_account_residue' $rDetail $rFix
   }
 
@@ -2196,7 +2233,24 @@ function Invoke-ClaudeEnvCheck {
   $filled = [int][math]::Round(($finalScore / 100.0) * 16)
   $bar = (([string][char]0x2588) * $filled) + (([string][char]0x2591) * (16 - $filled))
   $gColor = switch ($grade) { 'low_risk' { '32' }; 'medium_risk' { '33' }; default { '31' } }
-  $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk'}else{(_U '\u4f4e\u98ce\u9669\uff08\u5df2\u68c0\u6d4b\u9879\uff09')} }; 'medium_risk' { if($isEn){'Medium Risk'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')} }; default { if($isEn){'High Risk'}else{(_U '\u9ad8\u98ce\u9669')} } }
+  $issueNoun = if ($script:deductedCount -eq 1) { 'issue' } else { 'issues' }
+  $gText = switch ($grade) {
+    'low_risk' { if($isEn){'Low Risk'}else{(_U '\u4f4e\u98ce\u9669\uff08\u5df2\u68c0\u6d4b\u9879\uff09')} }
+    'medium_risk' {
+      if ($script:deductedCount -gt 0) {
+        if($isEn){"Medium Risk ($($script:deductedCount) $issueNoun)"}else{(_U "\u4e2d\u98ce\u9669\uff08$($script:deductedCount) \u9879\u6263\u5206\uff09")}
+      } else {
+        if($isEn){'Medium Risk (Review)'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')}
+      }
+    }
+    default {
+      if ($script:deductedCount -gt 0) {
+        if($isEn){"High Risk ($($script:deductedCount) $issueNoun)"}else{(_U "\u9ad8\u98ce\u9669\uff08$($script:deductedCount) \u9879\u6263\u5206\uff09")}
+      } else {
+        if($isEn){'High Risk'}else{(_U '\u9ad8\u98ce\u9669')}
+      }
+    }
+  }
   # BEGIN GENERATED coverage
   $coverageLabels = @{
     offline = @('Local checks only', '\u4ec5\u672c\u5730\u68c0\u67e5')
@@ -2233,13 +2287,16 @@ function Invoke-ClaudeEnvCheck {
     if ($isEn) { return $coverageLabels[$key][0] }
     return (_U $coverageLabels[$key][1])
   }
+  $onlyLocalGwUpstream = ($missing.Count -eq 1 -and $missing[0] -eq 'upstream' -and $baseUrlKind -eq 'local_gateway' -and $localGwReachable -ne $false -and $grade -ne 'high_risk')
+  $visMissing = if ($onlyLocalGwUpstream) { @() } else { @($missing) }
+  $visIncomplete = (-not $coverage.complete) -and (-not $onlyLocalGwUpstream)
   $noNetProbe = ($Offline -or $activeSource -eq 'unverified')
   $unscored = ($noNetProbe -and $grade -eq 'low_risk' -and $finalScore -eq 100)
   $coverageNote = ''
   if ($unscored) {
     $gColor = '33'
     $gText = if ($Offline) { Coverage-Label offline_unscored } else { Coverage-Label unscored }
-  } elseif (-not $coverage.complete) {
+  } elseif ($visIncomplete) {
     $coverageNote = if ($Offline) { Coverage-Label offline } else { Coverage-Label incomplete }
     if ($grade -eq 'low_risk') {
       $gColor = '33'
@@ -2254,21 +2311,19 @@ function Invoke-ClaudeEnvCheck {
   } else {
     Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap $gColor ($finalScore.ToString().PadLeft(3) + ' / 100'))  $(C-Wrap $gColor $bar)  $(C-Wrap $gColor $gText)")
   }
-  $tldrTxt = if ($grade -eq 'high_risk') { Coverage-Label verdict_high } elseif ($grade -eq 'medium_risk') { Coverage-Label verdict_medium } elseif ($coverage.complete) { Coverage-Label verdict_low } else { '' }
-  if ($tldrTxt) {
-    $tldrCol = if ($grade -eq 'high_risk') { '31' } elseif ($grade -eq 'medium_risk') { '33' } else { '32' }
-    Box-Line (C-Wrap $tldrCol $tldrTxt)
+  if ($grade -eq 'high_risk') {
+    Box-Line (C-Wrap '31' (Coverage-Label verdict_high))
   }
   function Fmt-AsnType([string]$t) {
     if ($isEn) {
-      switch ($t) { 'residential'{'Residential ISP'}; 'datacenter'{'Datacenter / VPS'}; 'transit'{'Backbone / Transit'}; 'vpn'{'Commercial VPN / Proxy'}; default{'Unknown ASN'} }
+      switch ($t) { 'residential'{'Residential ISP'}; 'datacenter'{'Datacenter'}; 'transit'{'Transit / Backbone'}; 'vpn'{'Commercial VPN'}; default{'Unknown ASN'} }
     } else {
-      switch ($t) { 'residential'{(_U '\u4f4f\u5b85/\u6d88\u8d39\u7ea7\u5bbd\u5e26')}; 'datacenter'{(_U '\u673a\u623f/VPS \u8282\u70b9')}; 'transit'{(_U '\u9aa8\u5e72\u8f6c\u63a5\u7f51\u7edc')}; 'vpn'{(_U '\u5546\u4e1a VPN / \u4ee3\u7406')}; default{(_U '\u672a\u77e5\u7f51\u7edc\u5f52\u5c5e')} }
+      switch ($t) { 'residential'{(_U '\u4f4f\u5b85\u5bbd\u5e26')}; 'datacenter'{(_U '\u673a\u623f/VPS')}; 'transit'{(_U '\u4e2d\u8f6c\u9aa8\u5e72')}; 'vpn'{(_U '\u5546\u4e1a VPN')}; default{(_U '\u672a\u77e5\u5f52\u5c5e')} }
     }
   }
   function Fmt-Source([string]$src) {
     if ($isEn) {
-      switch ($src) { 'env_proxy'{'Env Proxy'}; 'system_proxy'{'System Proxy'}; 'tun_proxy'{'TUN Transparent Proxy'}; 'direct'{'Direct Exit'}; default{'Offline'} }
+      switch ($src) { 'env_proxy'{'Env Proxy'}; 'system_proxy'{'System Proxy'}; 'tun_proxy'{'TUN Proxy'}; 'direct'{'Direct'}; default{'Offline'} }
     } else {
       switch ($src) { 'env_proxy'{(_U '\u73af\u5883\u53d8\u91cf\u4ee3\u7406')}; 'system_proxy'{(_U '\u7cfb\u7edf\u4ee3\u7406')}; 'tun_proxy'{(_U 'TUN \u900f\u660e\u4ee3\u7406')}; 'direct'{(_U '\u76f4\u8fde\u51fa\u53e3')}; default{(_U '\u79bb\u7ebf\u6a21\u5f0f')} }
     }
@@ -2277,24 +2332,36 @@ function Invoke-ClaudeEnvCheck {
     if ([string]::IsNullOrWhiteSpace($u)) { return '' }
     return ($u -replace '(?i)^http://', '')
   }
-  $exitTxt = if ($activeSource -eq 'unverified') { Coverage-Label skipped } elseif ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
+  $asnSp = if ($activeEgress.asn) { "$($activeEgress.asn) " } else { '' }
+  $exitTxt = if ($activeSource -eq 'unverified') { Coverage-Label skipped } elseif ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 ${asnSp}$(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
   if ($activeEgress.evidence -eq 'reference') { $exitTxt = (Coverage-Label reference) + (_U ' \u00b7 ') + $exitTxt }
-  Box-Line ("$(if($isEn){'Active Exit'}else{(_U '\u5f53\u524d\u4e3b\u51fa\u53e3')}): $exitTxt")
+  Box-Line ("$(if($isEn){'Active Exit'}else{(_U '\u51fa\u53e3\u94fe\u8def')}): $exitTxt")
   $offShort = if ($isEn) { 'OFF' } else { (_U '\u5173') }
   $onShort = if ($isEn) { 'ON' } else { (_U '\u5f00') }
   $osDisp = if ($sysEnabled) { $cUrl = Compact-ProxyUrl $sysUrlSafe; if ($cUrl) { $cUrl } else { 'PAC' } } else { $offShort }
   $envDisp = if ($envEnabled) { $cUrl = Compact-ProxyUrl $envPrimarySafe; if ($cUrl) { $cUrl } else { $onShort } } else { $offShort }
   $tunOn = [bool]($tunActive -or $activeSource -eq 'tun_proxy')
   $tunPart = if ($tunOn) { " | TUN=$onShort" } else { '' }
-  Box-Line (C-Wrap '2' ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$osDisp | ENV=$envDisp$tunPart"))
-  if ($modeName -eq 'proxy') {
-    $hintKey = if (-not $activeEgress.ok) { if ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' } } elseif ($activeSource -eq 'tun_proxy') { 'hint_tun_probed' } elseif ($osDnsHasDomestic) { 'hint_proxy_dns' } else { 'hint_proxy' }
+  $gwPart = ''
+  if ($baseUrlKind -eq 'local_gateway' -and $activeBase) {
+    $gwHp = Compact-ProxyUrl $activeBase
+    $gwPart = if ($localGwReachable -eq $true) {
+      if ($isEn) { (_U " \u00b7 Local GW $gwHp (up)") } else { (_U " \u00b7 \u672c\u5730\u7f51\u5173 $gwHp (\u76d1\u542c\u4e2d)") }
+    } elseif ($localGwReachable -eq $false) {
+      if ($isEn) { (_U " \u00b7 Local GW $gwHp (down)") } else { (_U " \u00b7 \u672c\u5730\u7f51\u5173 $gwHp (\u672a\u76d1\u542c)") }
+    } else {
+      if ($isEn) { (_U " \u00b7 Local GW $gwHp") } else { (_U " \u00b7 \u672c\u5730\u7f51\u5173 $gwHp") }
+    }
+  }
+  Box-Line (C-Wrap '2' ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$osDisp | ENV=$envDisp$tunPart$gwPart"))
+  if ($modeName -eq 'proxy' -and -not $activeEgress.ok) {
+    $hintKey = if ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' }
     Wrap-Emit (Coverage-Label $hintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
   }
-  if (-not $coverage.complete) {
+  if ($visIncomplete) {
     $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }
     if ($noNetProbe) {
-      $localMissing = @($missing | Where-Object { $_ -eq 'settings' } | ForEach-Object { Coverage-Label $_ }) -join $joiner
+      $localMissing = @($visMissing | Where-Object { $_ -eq 'settings' } | ForEach-Object { Coverage-Label $_ }) -join $joiner
       if ($grade -ne 'low_risk') {
         $baseLbl = if ($Offline) { Coverage-Label offline } else { Coverage-Label unscored }
         $warnTxt = if ($localMissing) { $baseLbl + (_U ' \u00b7 ') + (Coverage-Label missing) + ': ' + $localMissing } else { $baseLbl }
@@ -2303,7 +2370,7 @@ function Invoke-ClaudeEnvCheck {
         Wrap-Emit ((Coverage-Label missing) + ': ' + $localMissing) $INNER '' '' '2'
       }
     } else {
-      $missingLabels = @($missing | ForEach-Object { Coverage-Label $_ }) -join $joiner
+      $missingLabels = @($visMissing | ForEach-Object { Coverage-Label $_ }) -join $joiner
       if ($grade -ne 'low_risk') {
         $warnTxt = if ($missingLabels) { (Coverage-Label incomplete) + (_U ' \u00b7 ') + (Coverage-Label missing) + ': ' + $missingLabels } else { Coverage-Label incomplete }
         Wrap-Emit $warnTxt ($INNER - 2) ((_U '\u25b2 ')) '  ' '33'
@@ -2313,18 +2380,20 @@ function Invoke-ClaudeEnvCheck {
     }
   }
   Write-Host $mid
-  Box-Line (C-Wrap '1' $(if($isEn){'Check Breakdown'}else{(_U '\u5206\u9879\u4f53\u68c0\u7ed3\u679c')}))
+  Box-Line (C-Wrap '1' $(if($isEn){'Check Breakdown'}else{(_U '\u5206\u9879\u4f53\u68c0')}))
   function Row-Fmt($st, $lbl, $val) {
     $gl = switch ($st) { 'pass'{(_U '\u25cf')}; 'warn'{(_U '\u25b2')}; 'fail'{(_U '\u2716')}; default{(_U '\u25cb')} }
-    $stCol = switch ($st) { 'pass'{'32'}; 'warn'{'33'}; 'fail'{'31'}; default{'36'} }
-    $bd = switch ($st) { 'pass'{if($isEn){'PASS'}else{(_U '\u6b63\u5e38')}}; 'warn'{if($isEn){'WARN'}else{(_U '\u6ce8\u610f')}}; 'fail'{if($isEn){'FAIL'}else{(_U '\u9ad8\u5371')}}; default{if($isEn){'INFO'}else{(_U '\u63d0\u793a')}} }
+    $stCol = switch ($st) { 'pass'{'32'}; 'warn'{'33'}; 'fail'{'31'}; 'skip'{'2'}; default{'36'} }
+    $bd = switch ($st) { 'pass'{if($isEn){'PASS'}else{(_U '\u6b63\u5e38')}}; 'warn'{if($isEn){'WARN'}else{(_U '\u6ce8\u610f')}}; 'fail'{if($isEn){'FAIL'}else{(_U '\u9ad8\u5371')}}; 'skip'{if($isEn){'SKIP'}else{(_U '\u8df3\u8fc7')}}; default{if($isEn){'INFO'}else{(_U '\u63d0\u793a')}} }
     $prefixPlain = "$gl $(Pad-R $bd 4)  $(Pad-R $lbl 20)  "
     $prefixCol = (C-Wrap $stCol "$gl $(Pad-R $bd 4)") + "  $(Pad-R $lbl 20)  "
     return ($prefixCol + (Trunc-W $val ($INNER - (Get-DispW $prefixPlain))))
   }
   $offlineLbl = if($isEn){'Offline'}else{(_U '\u79bb\u7ebf')}
-  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif(-not $probeEnabled){Coverage-Label skipped}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $(Fmt-AsnType $activeEgress.asnType)")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
-  $v6Text = if ($modeName -eq 'proxy') { Coverage-Label skipped } elseif($Offline){
+  $egressDedTag = if ($script:egressDeduction -gt 0) { " (-$($script:egressDeduction))" } else { '' }
+  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif(-not $probeEnabled){Coverage-Label skipped}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 ${asnSp}$(Fmt-AsnType $activeEgress.asnType)$egressDedTag")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
+  $v6DispStatus = if ($modeName -eq 'proxy') { 'skip' } else { $ipv6Status }
+  $v6Text = if ($modeName -eq 'proxy') { if($isEn){'Skipped in proxy mode (--full)'}else{(_U '\u5b89\u5168\u6a21\u5f0f\u8df3\u8fc7\uff08\u52a0 --full \u6392\u67e5\uff09')} } elseif($Offline){
     if($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Local global IPv6 enabled (offline)'}else{(_U '\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')}}else{$offlineLbl}
   }elseif($ipv6Reachable){
     $v6CcDisp = if($ipv6Cc){$ipv6Cc}else{'?'}
@@ -2334,7 +2403,7 @@ function Invoke-ClaudeEnvCheck {
   }else{
     if($isEn){'IPv6 exit unverified'}else{(_U 'IPv6\u51fa\u53e3\u672a\u9a8c\u8bc1')}
   }
-  Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{(_U 'IPv6 \u88f8\u8fde\u6cc4\u9732')}) $v6Text)
+  Box-Line (Row-Fmt $v6DispStatus $(if($isEn){'IPv6 Leak Guard'}else{(_U 'IPv6 \u88f8\u8fde\u6cc4\u9732')}) $v6Text)
   $effProxyStatus = $proxyStatus
   if ($webApiSplit -and $webApiSplit.status -eq 'fail') { $effProxyStatus = 'fail' }
   elseif ($effProxyStatus -eq 'pass' -and (($webApiSplit -and $webApiSplit.status -eq 'warn') -or $missingTunWarn -or $loopbackMissing -or $envConflicts.Count -gt 0)) { $effProxyStatus = 'warn' }
@@ -2367,53 +2436,69 @@ function Invoke-ClaudeEnvCheck {
   $dnsValText = if ($activeSource -eq 'unverified') { Coverage-Label skipped } elseif ($Offline) {
     if ($dnsLeakStatus -eq 'domestic_resolver') { if($isEn){'Domestic OS DNS configured (offline)'}else{(_U '\u672c\u673a\u7cfb\u7edf DNS \u4e3a\u56fd\u5185\u89e3\u6790\u5668\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')} } else { $offlineLbl }
   } else {
-    (_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsTag")
+    $dBase = (_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsTag")
+    if (-not $dnsTag -and $dnsAuxProbedOk) {
+      $auxSuf = if($isEn){(_U ' \u00b7 aux OK')}else{(_U ' \u00b7 \u9644\u5c5e\u57dfOK')}
+      if ((Get-DispW ($dBase + $auxSuf)) -le 40) { $dBase = $dBase + $auxSuf }
+    }
+    $dBase
   }
-  Box-Line (Row-Fmt $dnsStatus $(if($isEn){'DNS & Connectivity'}else{(_U 'DNS \u4e0e\u94fe\u8def\u53ef\u8fbe')}) $dnsValText)
+  Box-Line (Row-Fmt $dnsStatus $(if($isEn){'Domains & DNS'}else{(_U '\u57df\u540d\u4e0e\u94fe\u8def\u53ef\u8fbe')}) $dnsValText)
+  $envDispStatus = $envStatus
+  if ($envDispStatus -notin @('warn', 'fail')) {
+    if (-not $tzMismatch -and $baseUrlKind -ne 'remote_gateway' -and $cloudOverrides.Count -eq 0) { $envDispStatus = 'pass' }
+    else { $envDispStatus = 'info' }
+  }
   $envRowVal = "$localTz ($localLocale)"
   if ($clockSkewWarn -and $null -ne $clockSkewSec) {
     $signStr = if ([int]$clockSkewSec -ge 0) { "+$clockSkewSec" } else { "$clockSkewSec" }
     $envRowVal = if ($isEn) { "$localTz (clock ${signStr}s)" } else { "$localTz " + (_U "(\u65f6\u949f\u504f\u5dee ${signStr}\u79d2)") }
+  } elseif ($null -ne $clockSkewSec) {
+    $envRowVal = if ($isEn) { "$localTz" + (_U ' \u00b7 UTC OK') } else { "$localTz" + (_U ' \u00b7 UTC \u65f6\u949f\u6b63\u5e38') }
   }
-  Box-Line (Row-Fmt $envStatus $(if($isEn){'Env Consistency'}else{(_U '\u672c\u5730\u73af\u5883\u4e00\u81f4\u6027')}) $envRowVal)
-  $resRowVal = if ($isEn) { 'No legacy account or device ID traces' } else { (_U '\u672a\u53d1\u73b0\u65e7\u8d26\u53f7\u6216\u8bbe\u5907\u6307\u7eb9\u6b8b\u7559') }
-  if ($residue.hasResidue) {
-    $rtMapEn = @{ device_id = 'Device ID'; oauth_account = 'OAuth'; telemetry = 'Telemetry'; sessions = 'Sessions'; credentials = 'Creds'; desktop_storage = 'Desktop' }
-    $rtMapZh = @{
-      device_id = (_U '\u8bbe\u5907ID')
-      oauth_account = (_U '\u5386\u53f2\u8d26\u53f7')
-      telemetry = (_U '\u9065\u6d4b\u7f13\u5b58')
-      sessions = (_U '\u5386\u53f2\u4f1a\u8bdd')
-      credentials = (_U '\u7cfb\u7edf\u51ed\u636e')
-      desktop_storage = (_U '\u684c\u9762\u7aef\u5b58\u50a8')
-    }
-    $topTags = @($residue.summaryTags | Select-Object -First 3 | ForEach-Object {
-      if ($isEn) { if ($rtMapEn.ContainsKey($_)) { $rtMapEn[$_] } else { $_ } }
-      else { if ($rtMapZh.ContainsKey($_)) { $rtMapZh[$_] } else { $_ } }
-    })
-    $cntStr = if ($isEn) { "$($residue.highRiskCount) trace(s)" } else { "$($residue.highRiskCount)" + (_U ' \u9879\u75d5\u8ff9') }
-    $sepStr = '/'
-    $resRowVal = if ($topTags.Count -gt 0) { "$cntStr ($($topTags -join $sepStr))" } else { $cntStr }
+  Box-Line (Row-Fmt $envDispStatus $(if($isEn){'Env & Clock'}else{(_U '\u672c\u5730\u73af\u5883\u4e0e\u65f6\u949f')}) $envRowVal)
+  $resDispStatus = if ($residue.hasResidue) { 'info' } else { 'pass' }
+  $resRowVal = if ($residue.hasResidue) {
+    if ($isEn) { "$($residue.highRiskCount) traces (active ok; audit to switch)" }
+    else { "$($residue.highRiskCount)" + (_U ' \u9879\uff08\u5728\u7528\u65e0\u9700\u5904\u7406\uff0c\u6362\u53f7\u9700\u6e05\u573a\uff09') }
+  } else {
+    if ($isEn) { 'No legacy account or device ID traces' } else { (_U '\u672a\u53d1\u73b0\u65e7\u8d26\u53f7\u6216\u8bbe\u5907\u6307\u7eb9\u6b8b\u7559') }
   }
-  Box-Line (Row-Fmt $residue.status $(if($isEn){'Account / Device ID'}else{(_U '\u8d26\u53f7\u4e0e\u8bbe\u5907\u6b8b\u7559')}) $resRowVal)
+  Box-Line (Row-Fmt $resDispStatus $(if($isEn){'Account / Device ID'}else{(_U '\u8d26\u53f7\u4e0e\u8bbe\u5907\u6b8b\u7559')}) $resRowVal)
   if ($script:findings.Count -gt 0) {
     Write-Host $mid
-    Box-Line (C-Wrap '1' $(if($isEn){'Findings & Fixes'}else{(_U '\u98ce\u9669\u4e0e\u5efa\u8bae')}))
     $sevRank = @{ fail = 0; warn = 1; info = 2; pass = 3 }
     $orderedFindings = @($script:findings | Sort-Object @{ Expression = { if ($sevRank.ContainsKey($_.severity)) { $sevRank[$_.severity] } else { 4 } } }, @{ Expression = { -([int]$_.deduction) } })
-    foreach ($f in $orderedFindings) {
-      $gl = switch ($f.severity) { 'pass'{(_U '\u25cf')}; 'warn'{(_U '\u25b2')}; 'fail'{(_U '\u2716')}; default{(_U '\u25cb')} }
-      $fCol = switch ($f.severity) { 'pass'{'32'}; 'warn'{'33'}; 'fail'{'31'}; default{'36'} }
-      $ded = if ($f.deduction -gt 0) { " (-$($f.deduction))" } else { '' }
-      Box-Line ((C-Wrap $fCol $gl) + " $(C-Wrap '1' $f.title)$(C-Wrap '2' $ded)")
-      if ($f.detail) { Wrap-Emit $f.detail ($INNER - 2) '  ' '  ' '2' }
-      if ($f.fix)    { Wrap-Emit ((_U '\u25b8 ') + $f.fix) ($INNER - 4) '  ' '    ' '36' }
+    $actFindings = @($orderedFindings | Where-Object { ([int]$_.deduction) -gt 0 -or $_.severity -eq 'fail' })
+    $advFindings = @($orderedFindings | Where-Object { -not (([int]$_.deduction) -gt 0 -or $_.severity -eq 'fail') })
+    if ($actFindings.Count -gt 0) {
+      Box-Line (C-Wrap '1' $(if($isEn){'Issues & Fixes'}else{(_U '\u6263\u5206\u9879\u4e0e\u4fee\u590d\u5efa\u8bae')}))
+      foreach ($f in $actFindings) {
+        $gl = switch ($f.severity) { 'pass'{(_U '\u25cf')}; 'warn'{(_U '\u25b2')}; 'fail'{(_U '\u2716')}; default{(_U '\u25cb')} }
+        $fCol = switch ($f.severity) { 'pass'{'32'}; 'warn'{'33'}; 'fail'{'31'}; default{'36'} }
+        $ded = if ($f.deduction -gt 0) { " (-$($f.deduction))" } else { '' }
+        Box-Line ((C-Wrap $fCol $gl) + " $(C-Wrap '1' $f.title)$(C-Wrap '2' $ded)")
+        if ($f.detail) { Wrap-Emit $f.detail ($INNER - 2) '  ' '  ' '2' }
+        if ($f.fix)    { Wrap-Emit ((_U '\u25b8 ') + $f.fix) ($INNER - 4) '  ' '    ' '36' }
+      }
+    }
+    if ($actFindings.Count -gt 0 -and $advFindings.Count -gt 0) { Box-Line '' }
+    if ($advFindings.Count -gt 0) {
+      Box-Line (C-Wrap '1' $(if($isEn){'Notes (0 deduction)'}else{(_U '\u8865\u5145\u63d0\u793a\uff08\u4e0d\u6263\u5206\uff09')}))
+      foreach ($f in $advFindings) {
+        Box-Line ((C-Wrap '36' (_U '\u25cb')) + " $(C-Wrap '1' $f.title)")
+        if ($f.detail) { Wrap-Emit $f.detail ($INNER - 2) '  ' '  ' '2' }
+        if ($f.fix)    { Wrap-Emit ((_U '\u25b8 ') + $f.fix) ($INNER - 4) '  ' '    ' '36' }
+      }
     }
   }
+  if ($tzMismatch -or $script:hasFail) {
+    Write-Host $mid
+    Box-Line (C-Wrap '1' $(if($isEn){'Reality Check'}else{(_U '\u5ba2\u89c2\u8bf4\u660e')}))
+    Wrap-Emit $(if($isEn){'OS timezone/locale differences are harmless -- no clock changes or account warm-up needed. Prefer a clean standard browser Profile (avoid anti-detect browsers) and never share Cookies or Org IDs.'}else{(_U '\u65f6\u533a/\u8bed\u8a00\u5dee\u5f02\u4e0d\u5f71\u54cd\u4f7f\u7528\uff0c\u65e0\u9700\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u201c\u517b\u53f7\u201d\uff1b\u8bf7\u7528\u539f\u7248\u6d4f\u89c8\u5668 + \u72ec\u7acb Profile\uff08\u52ff\u7528\u53cd\u6307\u7eb9\u6d4f\u89c8\u5668\uff09\uff0c\u52ff\u5411\u7b2c\u4e09\u65b9\u63d0\u4ea4 Cookie \u6216 Org ID\u3002')}) $INNER '' '' '2'
+  }
   Write-Host $mid
-  Wrap-Emit $(if($isEn){'OS timezone/locale differences are normal; avoid anti-detect browsers and never share Cookies or Org IDs.'}else{(_U '\u65f6\u533a/\u8bed\u8a00\u5dee\u5f02\u5c5e\u6b63\u5e38\u73b0\u8c61\uff0c\u65e0\u9700\u517b\u53f7\u6216\u7528\u6307\u7eb9\u6d4f\u89c8\u5668\uff1b\u91cd\u70b9\u9632\u5730\u533a/IPv6/DNS \u6cc4\u9732\uff0c\u5207\u52ff\u628a Cookie \u6216 Org ID \u53d1\u7ed9\u7b2c\u4e09\u65b9\u3002')}) $INNER '' '' '2'
-  Write-Host $mid
-  Box-Line (C-Wrap '2' $(if($isEn){(_U 'Read-only \u00b7 --full | --watch | --cleanup-check | --show-ip | --zh')}else{(_U '\u53ea\u8bfb\u96f6\u91c7\u96c6 \u00b7 --full \u5b8c\u6574 | --watch \u76d1\u63a7 | --cleanup-check \u6b8b\u7559 | --en')}))
+  Box-Line (C-Wrap '2' $(if($isEn){(_U '--full IPv6/DNS \u00b7 --cleanup-check residue \u00b7 --watch monitor \u00b7 --zh')}else{(_U '--full \u67e5IPv6/DNS\u6cc4\u9732 \u00b7 --cleanup-check \u6362\u53f7\u6e05\u573a \u00b7 --watch \u76d1\u63a7 \u00b7 --en')}))
   Write-Host $bot
 
   if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail -or -not $coverage.complete)) { exit 1 }

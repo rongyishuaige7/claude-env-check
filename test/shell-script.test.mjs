@@ -788,10 +788,12 @@ esac
       env: cleanEnv,
     });
     assert.equal(tunErr, '');
-    assert.ok(tunCard.includes(' 75 / 100'), `Expected real 75/100 score on TUN VPS:\n${tunCard}`);
-    assert.ok(tunCard.includes('OS=关 | ENV=关 | TUN=开'), `Expected compact TUN proxy line:\n${tunCard}`);
-    assert.ok(tunCard.includes('▸ 已通过 TUN 检测出口与连通性'), `Expected TUN probed hint:\n${tunCard}`);
+    assert.ok(tunCard.includes(' 75 / 100') && tunCard.includes('中风险（1 项扣分）'), `Expected real 75/100 score + count on TUN VPS:\n${tunCard}`);
+    assert.ok(tunCard.includes(`OS=关 | ENV=关 | TUN=开 · 本地网关 127.0.0.1:${gwPort} (监听中)`), `Expected compact TUN + local gw proxy line:\n${tunCard}`);
+    assert.ok(!tunCard.includes('检测不完整') && !tunCard.includes('上游链路'), `Healthy local gw alone must not show noisy incomplete banner:\n${tunCard}`);
+    assert.ok(tunCard.includes('○ 跳过  IPv6 裸连泄露'), `Expected SKIP badge on proxy-mode IPv6:\n${tunCard}`);
     assert.ok(tunCard.includes('● 正常  代理分流一致性'), `Expected PASS badge on active TUN:\n${tunCard}`);
+    assert.ok(tunCard.includes('扣分项与修复建议') && tunCard.includes('补充提示（不扣分）'), `Expected split findings groups:\n${tunCard}`);
     for (const [idx, line] of tunCard.trimEnd().split('\n').entries()) {
       assert.equal(displayWidth(line), 74, `TUN line ${idx + 1} width mismatch: ${line}`);
     }
@@ -974,8 +976,8 @@ esac
     for (const langFlag of ['--zh', '--en']) {
       const { stdout: card } = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--no-color', langFlag], { cwd: tmpDir, env });
       assert.ok(!card.includes('DO-NOT-LEAK'));
-      if (langFlag === '--zh') assert.ok(card.includes('▲ 注意  账号与设备残留'));
-      else assert.ok(card.includes('▲ WARN  Account / Device ID'));
+      if (langFlag === '--zh') assert.ok(card.includes('○ 提示  账号与设备残留'));
+      else assert.ok(card.includes('○ INFO  Account / Device ID'));
       for (const [idx, line] of card.trimEnd().split('\n').entries()) {
         assert.equal(displayWidth(line), 74, `Main card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
       }
