@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
 import { runEnvCheck, runWatchMode, runCleanupAudit, renderCleanupReport } from '../src/index.mjs';
+import { failsStrict } from '../src/scoring.mjs';
 import { renderTerminalReport } from '../src/render/terminal.mjs';
 
 const require = createRequire(import.meta.url);
@@ -219,12 +220,7 @@ async function main() {
     );
   }
 
-  if (opts.strict) {
-    const hasFail = report.findings.some((f) => f.severity === 'fail');
-    if (report.grade === 'high_risk' || hasFail || !report.coverage.complete) {
-      process.exitCode = 1;
-    }
-  }
+  if (opts.strict && failsStrict(report)) process.exitCode = 1;
 }
 
 main().catch((err) => {

@@ -1,0 +1,6 @@
+[
+  {"name":"verified","web":"US","api":"US","status":403,"score":95,"grade":"low_risk","complete":true,"split":"aligned","strict":0},
+  {"name":"unsupported API","web":"US","api":"CN","status":403,"score":25,"grade":"high_risk","complete":true,"split":"region_split","strict":1},
+  {"name":"third-party only","web":"","api":"JP","status":403,"score":95,"grade":"low_risk","complete":false,"split":"unavailable","strict":1},
+  {"name":"service failure","web":"US","api":"US","status":503,"score":75,"grade":"medium_risk","complete":false,"split":"aligned","strict":1}
+]

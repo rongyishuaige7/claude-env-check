@@ -272,3 +272,8 @@ export function computeScoreAndFindings({
     findings,
   };
 }
+
+export function failsStrict(report) {
+  return !report.coverage.complete || report.grade === 'high_risk' ||
+    report.findings.some(finding => finding.severity === 'fail');
+}

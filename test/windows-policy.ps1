@@ -7,16 +7,22 @@ $env:NO_PROXY = '*'
 $env:CLAUDE_ENV_CHECK_ARGS = ''
 $global:requests = 0
 $global:badArgs = $false
+function Get-NetRoute {}
+function Get-ItemProperty {}
+function Get-NetIPAddress {}
+function Get-DnsClientServerAddress {}
+$global:scenario = @{ web = 'US'; api = 'US'; status = 403 }
 function curl.exe {
   $global:requests++
   if ($args[0] -ne '-q' -or $args -notcontains 'no-bypass.invalid' -or $args -notcontains 'socks5h://127.0.0.1:7891') {
     $global:badArgs = $true
   }
   $global:LASTEXITCODE = 0
-  if ($args -contains '-I') { return '403' }
+  if ($args -contains '-I') { return [string]$global:scenario.status }
   if ($args[-1] -like '*/cdn-cgi/trace') {
     'ip=192.0.2.1'
-    'loc=US'
+    if ($args[-1] -like 'https://claude.ai/*') { 'loc=' + $global:scenario.web }
+    else { 'loc=' + $global:scenario.api }
     'colo=SJC'
   } else {
     '{"success":true,"ip":"192.0.2.1","country_code":"US","connection":{"asn":7922}}'
@@ -39,3 +45,23 @@ foreach ($flag in @('--watch', '--full')) {
   try { & $target --offline $flag --count 1 } catch { $caught = $_.Exception.Message -match 'conflicts' }
   if (-not $caught) { throw 'Missing offline conflict' }
 }
+
+$env:NO_PROXY = 'localhost,127.0.0.1'
+$matrix = Get-Content ./test/scenarios.json -Raw | ConvertFrom-Json
+foreach ($item in $matrix) {
+  $global:scenario = $item
+  $global:LASTEXITCODE = 0
+  $lines = & $target --json --strict
+  $code = $LASTEXITCODE
+  $report = ($lines -join [Environment]::NewLine) | ConvertFrom-Json
+  $evidence = if ($item.web) { 'verified' } else { 'reference' }
+  if ($report.score -ne $item.score -or $report.grade -ne $item.grade -or
+      $report.coverage.complete -ne $item.complete -or $report.mode -ne 'proxy' -or
+      ($report.coverage.skipped -join ',') -ne 'direct,ipv6,local_dns' -or
+      $report.checks.egress.active.evidence -ne $evidence -or
+      $report.checks.egress.webApiSplit.code -ne $item.split -or
+      $report.checks.dns.leakStatus -ne 'unverified' -or $code -ne $item.strict -or $global:badArgs) {
+    throw "Scenario $($item.name) failed. Score $($report.score), grade $($report.grade), exit $code."
+  }
+}
+$global:LASTEXITCODE = 0
