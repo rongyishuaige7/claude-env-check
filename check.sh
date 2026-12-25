@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.3.2 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.4.0 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.3.2"
+VERSION="0.4.0"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0

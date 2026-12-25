@@ -9,7 +9,7 @@
 
 **claude-env-check**检查Claude网页版、桌面端和Claude Code可能使用的网络路径与本地配置。无需登录，不修改代理、防火墙或Claude配置。
 
-> 本页对应`main`源码。npm发布版可能使用旧的探测策略，不能根据本页推断其默认联网行为。需要禁止直连时，请使用下方源码，先运行`--offline`。
+> `v0.4.0`起默认采用零直连安全代理策略。通过`npx`运行时请确认已拉取`>= 0.4.0`版本，需要严格离线或禁止直连时可先运行`--offline`。
 
 ## 先选检测范围
 
@@ -50,7 +50,13 @@ curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/
 $env:CLAUDE_ENV_CHECK_ARGS="--full"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
-**Node.js 20及以上版本**可直接运行源码，无需安装npm依赖。
+**Node.js 20及以上版本**可直接通过`npx`或源码运行，无需安装额外依赖：
+
+```bash
+npx -y claude-env-check@latest --offline
+```
+
+如需从源码离线运行：
 
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git

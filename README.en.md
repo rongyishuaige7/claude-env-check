@@ -9,7 +9,7 @@ English | [简体中文](./README.md)
 
 **claude-env-check** inspects local configuration and network paths that Claude Web, Desktop and Claude Code may use. It requires no Claude login and leaves proxy, firewall and Claude settings unchanged.
 
-> This page describes the `main` branch. The npm release may use an earlier network policy. If direct connections are prohibited, use the source below and start with `--offline`.
+> Starting with `v0.4.0`, the default `proxy` mode enforces a zero-direct-probe policy. When running via `npx`, confirm you are on `>= 0.4.0`, or start with `--offline`.
 
 ## Choose the network scope
 
@@ -50,7 +50,13 @@ curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/
 $env:CLAUDE_ENV_CHECK_ARGS="--full --en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
-**Node.js 20 or newer** runs the source without installing npm dependencies.
+**Node.js 20 or newer** can run directly via `npx` or from source without installing extra dependencies:
+
+```bash
+npx -y claude-env-check@latest --offline --en
+```
+
+Or run directly from a local clone:
 
 ```bash
 git clone https://github.com/rongyishuaige7/claude-env-check.git

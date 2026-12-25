@@ -122,8 +122,9 @@ test('check.sh offline renders 74-column aligned box in zh and en without leakin
     assert.ok(v03Parsed.findings.some((f) => f.id === 'proxy_missing_localhost_bypass'));
     assert.ok(!v03JsonOut.includes('pwConflict'));
 
+    const pkgVersion = JSON.parse(await fs.readFile(path.resolve(import.meta.dirname, '..', 'package.json'), 'utf8')).version;
     const { stdout: verOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--version'], { env: testEnv });
-    assert.equal(verOut.trim(), '0.3.2');
+    assert.equal(verOut.trim(), pkgVersion);
     const { stdout: helpOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--help'], { env: testEnv });
     assert.ok(helpOut.includes('--cleanup-check'));
     assert.ok(helpOut.includes('--watch'));
