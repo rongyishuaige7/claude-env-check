@@ -12,12 +12,15 @@ export function parseCloudflareTrace(body) {
     }
   }
   if (!net.isIP(fields.ip || '') || !/^[a-z]{2}$/i.test(fields.loc || '')) return null;
+  const rawTs = Number(fields.ts);
+  const serverTs = Number.isFinite(rawTs) && rawTs > 1577836800 ? rawTs : null;
   return {
     ip: fields.ip,
     countryCode: fields.loc.toUpperCase(),
     colo: /^[A-Z]{3}$/.test(fields.colo) ? fields.colo : null,
     warp: ['on', 'off', 'plus'].includes(fields.warp) ? fields.warp : null,
     tls: /^TLSv[\d.]+$/.test(fields.tls) ? fields.tls : null,
+    serverTs,
     country: null,
     city: null,
     asn: null,
@@ -304,9 +307,12 @@ export async function probeEgressIp(opts = {}, deps = {}) {
     if (traceRes.statusCode >= 200 && traceRes.statusCode < 300) {
       const trace = parseCloudflareTrace(traceRes.body);
       if (trace && classifyRegion(trace.countryCode) !== 'unknown') {
+        const nowSec = (deps.nowMs ? deps.nowMs() : Date.now()) / 1000;
+        const clockSkewSec = typeof trace.serverTs === 'number' ? Math.round(nowSec - trace.serverTs) : null;
         const meta = enrich ? await enrichIpMetadata(trace.ip, { proxyUrl, family, timeoutMs }, deps) : null;
         const merged = {
           ...trace,
+          clockSkewSec,
           country: meta?.country || null,
           city: meta?.city || null,
           asn: meta?.asn || null,
@@ -344,8 +350,10 @@ export async function probeEgressIp(opts = {}, deps = {}) {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const parsed = provider.parse(res.body);
         if (parsed && net.isIP(parsed.ip) && /^[A-Z]{2}$/i.test(parsed.countryCode)) {
+          const nowSec = (deps.nowMs ? deps.nowMs() : Date.now()) / 1000;
+          const clockSkewSec = typeof parsed.serverTs === 'number' ? Math.round(nowSec - parsed.serverTs) : null;
           return await finalizeEgressResult(
-            parsed,
+            { ...parsed, ...(clockSkewSec !== null ? { clockSkewSec } : {}) },
             provider.name,
             res.timingMs,
             { proxyUrl, family, timeoutMs, enrich },
@@ -402,7 +410,7 @@ async function ensureEnriched(entry, opts, deps) {
 
 function stripInternalFlags(entry) {
   if (!entry) return entry;
-  const { _enriched, ...rest } = entry;
+  const { _enriched, serverTs, ...rest } = entry;
   return rest;
 }
 
@@ -418,12 +426,15 @@ async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       const parsed = parseCloudflareTrace(res.body);
       if (parsed && classifyRegion(parsed.countryCode) !== 'unknown') {
+        const nowSec = (deps.nowMs ? deps.nowMs() : Date.now()) / 1000;
+        const clockSkewSec = typeof parsed.serverTs === 'number' ? Math.round(nowSec - parsed.serverTs) : null;
         return {
           ok: true,
           ip: parsed.ip,
           countryCode: parsed.countryCode,
           colo: parsed.colo,
           warp: parsed.warp,
+          clockSkewSec,
           timingMs: res.timingMs,
         };
       }
@@ -431,7 +442,7 @@ async function probeApiTrace({ proxyUrl = null, timeoutMs = 5000 }, deps = {}) {
   } catch {
     // Optional trace; do not fail if api trace is unavailable
   }
-  return { ok: false, ip: null, countryCode: null, colo: null, warp: null };
+  return { ok: false, ip: null, countryCode: null, colo: null, warp: null, clockSkewSec: null };
 }
 
 export function evaluateWebApiSplit(active, apiTrace) {

@@ -267,7 +267,9 @@ export function renderTerminalReport(report, options = {}) {
                 ? 'proxy_system_env_mismatch'
                 : proxy.code === 'env_on_system_off_direct_unsupported'
                   ? 'proxy_env_only_browser_risk'
-                  : 'proxy_env_missing_tun_masked'
+                  : proxy.code === 'pac_ignored_by_cli'
+                    ? 'proxy_pac_ignored_by_cli'
+                    : 'proxy_env_missing_tun_masked'
       ]?.title || proxy.code;
   } else if (proxy.loopbackMissing) {
     proxyWarnTitle = t.findings.proxy_missing_localhost_bypass.title;
@@ -288,21 +290,34 @@ export function renderTerminalReport(report, options = {}) {
   const dns = report.checks.dns;
   let dnsVal = t.labels.offlineTag;
   if (!report.offline) {
-    const epTexts = (dns.endpoints || []).map((ep) => {
+    const primaryEps = (dns.endpoints || []).filter(
+      (ep) => !ep.isAux && (ep.host === 'claude.ai' || ep.host === 'api.anthropic.com')
+    );
+    const epTexts = primaryEps.map((ep) => {
       const shortHost = ep.host === 'api.anthropic.com' ? 'api' : 'claude.ai';
       if (ep.hasHijack) return `${shortHost}:hijack`;
       if (!ep.reachable) return `${shortHost}:err`;
       return `${shortHost}:${ep.timingMs ?? '?'}ms`;
     });
     dnsVal = epTexts.join(' · ') || t.coverage.skipped;
-    if (dns.hasFakeIp) dnsVal += ' (Fake-IP)';
     if (dns.leakStatus === 'leak_unsupported') dnsVal += ` ${t.labels.dnsLeakTag}`;
+    else if (dns.auxIssues?.length > 0) dnsVal += ` ${t.labels.auxSplitTag}`;
+    else if (dns.leakStatus === 'domestic_resolver' || dns.leakStatus === 'leak_mismatch') dnsVal += ` ${t.labels.domesticDnsTag}`;
+    else if (dns.hasFakeIp) dnsVal += ' (Fake-IP)';
   }
   pushLine(formatRow({ status: dns.status, label: t.labels.dns, value: dnsVal, s, t }));
 
   // 5. Env consistency
   const envCheck = report.checks.env;
-  const envVal = `${envCheck.localTimezone} (${envCheck.localLocale})`;
+  let envVal = `${envCheck.localTimezone} (${envCheck.localLocale})`;
+  if (envCheck.clockSkewWarning && typeof envCheck.clockSkewSec === 'number') {
+    const sign = envCheck.clockSkewSec >= 0 ? '+' : '-';
+    const absSec = Math.abs(envCheck.clockSkewSec);
+    envVal =
+      lang === 'en'
+        ? `${envCheck.localTimezone} (clock ${sign}${absSec}s)`
+        : `${envCheck.localTimezone} (时钟偏差 ${sign}${absSec}秒)`;
+  }
   pushLine(formatRow({ status: envCheck.status, label: t.labels.env, value: envVal, s, t }));
 
   // 6. Account & device fingerprint residue (fast local read-only scan)
@@ -315,7 +330,7 @@ export function renderTerminalReport(report, options = {}) {
       const countPart =
         lang === 'en'
           ? `${residueCheck.highRiskCount} trace(s)`
-          : `发现 ${residueCheck.highRiskCount} 项痕迹`;
+          : `${residueCheck.highRiskCount} 项痕迹`;
       const sep = '/';
       residueVal =
         renderedTags.length > 0

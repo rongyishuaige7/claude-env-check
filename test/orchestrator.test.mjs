@@ -449,3 +449,65 @@ test('full mocked pipeline: detects dead terminal env proxy even when OS system 
   assert.ok(report.findings.some((f) => f.id === 'proxy_env_unreachable' && f.deduction === 15));
   assert.equal(report.score, 80);
 });
+
+test('v0.6.0 detects UTC clock skew (>120s) from cdn-cgi/trace ts= with zero extra requests', async () => {
+  const mkClockReport = async (skewSec) => {
+    const fixedNowMs = 1760000000 * 1000;
+    const serverTs = 1760000000 - skewSec;
+    return runEnvCheck(
+      { full: true, timeoutMs: 1000 },
+      {
+        platform: 'darwin',
+        homeDir: '/nonexistent',
+        env: {},
+        nowMs: () => fixedNowMs,
+        intlResolved: { timeZone: 'America/New_York', locale: 'en-US' },
+        execFile: async () => ({ stdout: 'HTTPEnable : 0\n' }),
+        networkInterfaces: () => ({}),
+        dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
+        dnsResolveTxt: async () => [],
+        readFile: async () => {
+          const err = new Error('ENOENT');
+          err.code = 'ENOENT';
+          throw err;
+        },
+        httpClient: async (url, opts) => {
+          if (url.includes('cdn-cgi/trace') && opts.family !== 6) {
+            return {
+              statusCode: 200,
+              timingMs: 60,
+              body: `ip=73.15.44.88\nloc=US\ncolo=SJC\nwarp=off\nts=${serverTs}.123\n`,
+            };
+          }
+          if (url.includes('ipwho.is/73.15.44.88')) {
+            return {
+              statusCode: 200,
+              timingMs: 50,
+              body: JSON.stringify({
+                success: true,
+                ip: '73.15.44.88',
+                country_code: 'US',
+                connection: { asn: 7922, org: 'Comcast Cable' },
+              }),
+            };
+          }
+          if (opts.family === 6) throw new Error('ENETUNREACH');
+          return { statusCode: 403, timingMs: 100, tlsAuthorized: true, body: '' };
+        },
+      }
+    );
+  };
+
+  const okClock = await mkClockReport(45);
+  assert.equal(okClock.checks.env.clockSkewSec, 45);
+  assert.equal(okClock.checks.env.clockSkewWarning, false);
+  assert.ok(!okClock.findings.some((f) => f.id === 'system_clock_skew'));
+  assert.equal(okClock.score, 100);
+
+  const badClock = await mkClockReport(320);
+  assert.equal(badClock.checks.env.clockSkewSec, 320);
+  assert.equal(badClock.checks.env.clockSkewWarning, true);
+  assert.equal(badClock.checks.env.status, 'warn');
+  assert.ok(badClock.findings.some((f) => f.id === 'system_clock_skew' && f.deduction === 10));
+  assert.equal(badClock.score, 90);
+});

@@ -20,7 +20,7 @@ export function renderCleanupReport(audit, options = {}) {
   const botBorder = s.gray(`╰${'─'.repeat(BOX_WIDTH - 2)}╯`);
 
   const pushLine = (content = '') => {
-    lines.push(`${s.gray('│')} ${padRight(content, INNER_WIDTH)} ${s.gray('│')}`);
+    lines.push(`${s.gray('│')} ${padRight(truncateToWidth(content, INNER_WIDTH), INNER_WIDTH)} ${s.gray('│')}`);
   };
 
   lines.push(topBorder);
@@ -140,6 +140,38 @@ export function renderCleanupReport(audit, options = {}) {
       const prefix = idx === 0 ? `${s.yellow('▲')} ` : '  ';
       pushLine(`${prefix}${wLine}`);
     });
+  }
+
+  // 7b. Persistent shell RC / Registry var names (when detected)
+  if (Array.isArray(audit.shellProfileVars) && audit.shellProfileVars.length > 0) {
+    lines.push(midBorder);
+    pushLine(s.bold(t.sections.shellProfileVars));
+    for (const item of audit.shellProfileVars) {
+      const loc = item.line ? `${item.file}:${item.line}` : item.file;
+      const lineText = `${loc}  ${item.name}`;
+      wrapText(lineText, INNER_WIDTH - 2).forEach((wLine, idx) => {
+        pushLine(`${idx === 0 ? `${s.yellow('▲')} ` : '  '}${wLine}`);
+      });
+    }
+  }
+
+  // 7c. Browser profile isolation & anti-detect advisory (read-only dir names only)
+  const bAdv = audit.browserAdvisory;
+  const hasSingleProfile = Array.isArray(bAdv?.singleProfileBrowsers) && bAdv.singleProfileBrowsers.length > 0;
+  const hasAntiDetect = Array.isArray(bAdv?.antiDetectApps) && bAdv.antiDetectApps.length > 0;
+  if (hasSingleProfile || hasAntiDetect) {
+    lines.push(midBorder);
+    pushLine(s.bold(t.sections.browserAdvisory));
+    if (hasAntiDetect) {
+      wrapText(t.antiDetectHint(bAdv.antiDetectApps), INNER_WIDTH - 2).forEach((wLine, idx) => {
+        pushLine(`${idx === 0 ? `${s.yellow('▲')} ` : '  '}${wLine}`);
+      });
+    }
+    if (hasSingleProfile) {
+      wrapText(t.singleProfileHint(bAdv.singleProfileBrowsers), INNER_WIDTH - 2).forEach((wLine, idx) => {
+        pushLine(`${idx === 0 ? `${s.cyan('○')} ` : '  '}${wLine}`);
+      });
+    }
   }
 
   // 8. Platform-specific reference commands (only when residue exists)

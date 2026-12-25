@@ -73,6 +73,8 @@ export const zh = {
     lookupFailed: '探测失败',
     reachable: '可达',
     dnsLeakTag: '(DNS泄露)',
+    domesticDnsTag: '(国内DNS)',
+    auxSplitTag: '(辅助域异常)',
     fakeIpTag: 'Fake-IP',
   },
   sections: {
@@ -219,6 +221,14 @@ export const zh = {
           ? '执行 Get-ChildItem Env:*proxy* 核对并统一端口配置。'
           : '执行 env | grep -i proxy 核对并统一大小写及端口配置。',
     },
+    proxy_pac_ignored_by_cli: {
+      title: '系统为 PAC 代理（终端 CLI 忽略）',
+      detail: '系统开启了 PAC 自动代理，但终端未设 HTTPS_PROXY 且未启用 TUN。PAC 仅对浏览器生效，Node.js 与 Claude Code 会直接忽略 PAC 导致裸连。',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '请开启代理客户端 TUN 模式，或在终端显式设置 $env:HTTPS_PROXY="http://127.0.0.1:<端口>"。'
+          : '请开启代理客户端 TUN（增强模式），或在终端显式 export HTTPS_PROXY=http://127.0.0.1:<端口>。',
+    },
     dns_hijack: {
       title: 'Claude 域名解析异常（疑似 DNS 污染或 hosts 劫持）',
       detail: 'claude.ai 或 api.anthropic.com 被解析到了本地回环/私网地址，请检查本机 hosts 或 DNS 设置。',
@@ -242,6 +252,17 @@ export const zh = {
       detail: (m) => `探测最高往返耗时 ${m.maxRttMs} ms，日常对话或 Claude Code 流式输出可能卡顿。`,
       fix: null,
     },
+    anthropic_aux_domain_issue: {
+      title: 'Anthropic 辅助域名分流异常或不可达',
+      detail: (m) =>
+        `主域名可达，但关联域名存在不可达或未命中 Fake-IP：${(m.hosts || []).join(', ')}。可能触发附件加载失败、Console 异常或暗地直连泄露。`,
+      fix: '请确保代理规则覆盖全部 DOMAIN-SUFFIX：claude.ai、claude.com、anthropic.com、claudeusercontent.com。',
+    },
+    stripe_checkout_route_split: {
+      title: '支付域名 checkout.stripe.com 未命中 Fake-IP',
+      detail: 'claude.ai 走 Fake-IP 代理，但 checkout.stripe.com 解析为真实公网 IP。日常聊天不受影响，但绑卡升级 Pro/Max 时易因支付 IP 跨区触发 Stripe 拒付。',
+      fix: '如需绑卡订阅，建议将 DOMAIN-SUFFIX,stripe.com 与 stripe.network 纳入同一节点策略组。',
+    },
     dns_leak_unsupported: {
       title: '检测到 DNS 解析出口泄露至非支持地区',
       detail: (m) =>
@@ -256,13 +277,25 @@ export const zh = {
     },
     dns_leak_under_fakeip: {
       title: '检测到Fake-IP和国内系统DNS',
-      detail: '两个域名均只返回Fake-IP，无法据此确认上游解析路径。',
+      detail: '核心域名均命中 Fake-IP，无法据此确认上游解析路径；若浏览器开启了内置「安全 DNS (DoH)」，可能绕过 Fake-IP 接管，建议关闭浏览器 DoH。',
       fix: null,
     },
     tls_reject_unauthorized_disabled: {
       title: '检测到 NODE_TLS_REJECT_UNAUTHORIZED=0（证书校验被关闭）',
       detail: '该环境变量会让 Node/Claude Code 跳过 HTTPS 证书验证，极易导致 TLS 异常或中间人风险。',
       fix: '请从 shell 配置与 ~/.claude/settings.json 中移除 NODE_TLS_REJECT_UNAUTHORIZED=0。',
+    },
+    system_clock_skew: {
+      title: '系统 UTC 时钟与服务端偏差过大',
+      detail: (m) => {
+        const sec = Math.abs(m.clockSkewSec || 0);
+        const dir = (m.clockSkewSec || 0) >= 0 ? '偏快' : '偏慢';
+        return `本机 UTC 时间与 Cloudflare 服务端相差约 ${sec} 秒（${dir}）。时区不同无害，但系统绝对时间不准会导致 Cloudflare 验证码死循环或 OAuth 令牌失效。`;
+      },
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? '请在 Windows「设置 -> 时间和语言 -> 日期和时间」开启自动设置时间并点击立即同步。'
+          : '请开启系统自动 NTP 时间同步（macOS: 系统设置 -> 通用 -> 日期与时间 -> 自动设定时间）。',
     },
     claude_auth_env_conflict: {
       title: '同时配置了 ANTHROPIC_API_KEY 与 ANTHROPIC_AUTH_TOKEN',
@@ -348,12 +381,19 @@ export const zh = {
     proxyHint: (src) => `当前监控模式: ${src}`,
     ok: '出口稳定',
     drift: '出口漂移',
+    driftIp: '同区换 IP（漂移）',
+    jump: (from, to) => `跨区跳变 (${from || '?'}→${to || '?'}) · 疑似自动测速切换`,
+    wakeBurst: (sec) => `检测到系统休眠唤醒（间隔 ${sec}s），立即高频复检出口`,
     leak: '出口位于不支持的地区',
     proxy_down: '无可用代理',
     timeout: '请求超时',
     http_error: '站点响应异常',
     unknown: '无法确认出口',
-    summary: (s) => `监测结束 · 共 ${s.ticks} 次 | 漂移 ${s.drifts} | 不支持地区 ${s.leaks} | 异常 ${s.errors}`,
+    summary: (s) => {
+      const jumpPart = s.countryDrifts ? `（跨区 ${s.countryDrifts}）` : '';
+      const wakePart = s.wakeEvents ? ` | 唤醒 ${s.wakeEvents}` : '';
+      return `监测结束 · 共 ${s.ticks} 次 | 漂移 ${s.drifts}${jumpPart} | 不支持地区 ${s.leaks} | 异常 ${s.errors}${wakePart}`;
+    },
   },
   cleanup: {
     title: 'Claude 换号前本地残留只读审计',
@@ -363,30 +403,37 @@ export const zh = {
     sections: {
       processes: '运行中 Claude 进程',
       trackingKeys: '~/.claude.json 持久追踪主键（登出不清空，仅显示键名）',
-      telemetry: '遥测缓存、历史会话与明文凭据',
+      telemetry: '遥测缓存、历史会话、备份与明文凭据',
       credentials: '系统钥匙串凭据与桌面端存储库',
       paths: '本地配置文件与缓存路径',
       backup: '清理前建议先备份以下个人配置',
-      envVars: 'Shell 残留环境变量名（不输出值）',
+      envVars: '当前 Shell 残留环境变量名（不输出值）',
+      shellProfileVars: 'Shell 启动脚本 / 注册表持久化变量名（仅文件名与键名，不读值）',
+      browserAdvisory: '浏览器环境参考提示（仅检查目录名，不读取 Cookie/历史）',
       commands: '安全清场参考命令（仅展示，本工具绝不自动删文件）',
       manual: '必须手动核对的高风险痕迹（本工具不触碰）',
     },
+    singleProfileHint: (browsers) =>
+      `检测到 ${browsers.join(' / ')} 当前仅使用 Default 单配置文件；建议为每个 Claude 账号新建独立 Profile，并关闭浏览器内置「安全 DNS (DoH)」。`,
+    antiDetectHint: (apps) =>
+      `检测到本机装有反指纹浏览器（${apps.join(' / ')}）；实测反指纹浏览器更易破坏 TLS/Cookie 一致性触发风控，建议改用原版浏览器 + 独立 Profile。`,
     noTrackingKeys: '未在 ~/.claude.json 检测到持久追踪主键（userID/oauthAccount 等）',
     foundTrackingKeys: (keys) => `命中 ${keys.length} 个持久追踪字段: ${keys.join(', ')}`,
     noOsCreds: '未检测到系统级 Claude 钥匙串/凭据条目',
     noDesktopStorage: '未检测到 Claude Desktop 本地存储库（Cookies / Local Storage 等）',
     desktopStorageHit: (names) => `桌面端存储库存在: ${names.join(', ')}`,
     refCommandsDarwin: [
-      '清遥测/旧会话: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      '清遥测/会话/备份: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/backups ~/.claude/session-env ~/.claude/history.jsonl ~/.claude/stats-cache.json ~/.claude/.credentials.json ~/.claude.json.backup',
       '清钥匙串凭据: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"',
+      '清桌面残留: rm -rf ~/Library/Application\\ Support/Claude ~/Library/Caches/com.anthropic.claudefordesktop* ~/Library/HTTPStorages/com.anthropic.claudefordesktop* ~/Library/WebKit/com.anthropic.claudefordesktop* ~/Library/Logs/Claude',
       '重置追踪主键: 备份后移走 ~/.claude.json（或删除其中的 userID/anonymousId/machineID/oauthAccount 字段）',
     ],
     refCommandsLinux: [
-      '清遥测/旧会话: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      '清遥测/会话/备份: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/backups ~/.claude/session-env ~/.claude/history.jsonl ~/.claude/stats-cache.json ~/.claude/.credentials.json ~/.claude.json.backup',
       '重置追踪主键: 备份后移走 ~/.claude.json（或删除其中的 userID/anonymousId/machineID/oauthAccount 字段）',
     ],
     refCommandsWin: [
-      '清遥测/旧会话: Remove-Item "$env:USERPROFILE\\.claude\\telemetry","$env:USERPROFILE\\.claude\\statsig","$env:USERPROFILE\\.claude\\projects" -Recurse -Force',
+      '清遥测/会话/备份: Remove-Item "$env:USERPROFILE\\.claude\\telemetry","$env:USERPROFILE\\.claude\\statsig","$env:USERPROFILE\\.claude\\projects","$env:USERPROFILE\\.claude\\backups","$env:USERPROFILE\\.claude\\session-env","$env:USERPROFILE\\.claude\\history.jsonl","$env:USERPROFILE\\.claude.json.backup" -Recurse -Force -ErrorAction SilentlyContinue',
       '重置追踪主键: 备份后移走 $env:USERPROFILE\\.claude.json 并在 Windows 凭据管理器删除 claude/anthropic 条目',
     ],
     noProcess: '未检测到运行中的 Claude Desktop / Claude Code 进程',

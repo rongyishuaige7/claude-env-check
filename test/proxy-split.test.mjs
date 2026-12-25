@@ -226,3 +226,45 @@ test('handles macOS netstat Expire column, 198.18/15 CIDR, ExcludeSimpleHostname
   assert.equal(deadEnv.status, 'fail');
   assert.equal(deadEnv.code, 'env_proxy_unreachable');
 });
+
+test('v0.6.0 flags expanded Anthropic/Claude NO_PROXY domains and OS PAC ignored by terminal CLI', () => {
+  for (const dom of [
+    'claude.com',
+    'claudeusercontent.com',
+    'assets-proxy.anthropic.com',
+    'console.anthropic.com',
+    'platform.claude.com',
+  ]) {
+    const res = checkNoProxyRisk(`localhost,${dom}`);
+    assert.equal(res.bypassed, true, `Expected ${dom} to be flagged in NO_PROXY`);
+    assert.ok(res.matchedPatterns.includes(dom));
+  }
+
+  // PAC ON + terminal env OFF + TUN OFF -> warn pac_ignored_by_cli (even offline)
+  const pacWarn = evaluateProxySplit({
+    proxyConfig: {
+      system: { enabled: true, pacEnabled: true, url: null },
+      env: { enabled: false },
+      tun: { active: false, iface: null },
+      noProxyRisk: { bypassed: false },
+    },
+    egress: { offline: true },
+  });
+  assert.equal(pacWarn.status, 'warn');
+  assert.equal(pacWarn.code, 'pac_ignored_by_cli');
+  assert.equal(pacWarn.pacIgnoredByCli, true);
+
+  // PAC ON + TUN ON -> stays info unverified (TUN catches CLI traffic)
+  const pacWithTun = evaluateProxySplit({
+    proxyConfig: {
+      system: { enabled: true, pacEnabled: true, url: null },
+      env: { enabled: false },
+      tun: { active: true, iface: 'utun1024' },
+      noProxyRisk: { bypassed: false },
+    },
+    egress: {},
+  });
+  assert.equal(pacWithTun.status, 'info');
+  assert.equal(pacWithTun.code, 'unverified');
+  assert.equal(pacWithTun.pacIgnoredByCli, false);
+});

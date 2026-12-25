@@ -73,6 +73,8 @@ export const en = {
     lookupFailed: 'Lookup failed',
     reachable: 'Reachable',
     dnsLeakTag: '(DNS leak)',
+    domesticDnsTag: '(Domestic DNS)',
+    auxSplitTag: '(aux split)',
     fakeIpTag: 'Fake-IP',
   },
   sections: {
@@ -217,6 +219,14 @@ export const en = {
           ? 'Run Get-ChildItem Env:*proxy* and align proxy port settings.'
           : 'Run env | grep -i proxy and align uppercase/lowercase variables.',
     },
+    proxy_pac_ignored_by_cli: {
+      title: 'OS PAC proxy (ignored by CLI)',
+      detail: 'OS Proxy Auto-Config (PAC) applies to browsers only; without HTTPS_PROXY or TUN, Node.js and Claude Code bypass PAC and connect directly.',
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Enable TUN mode in your proxy client, or set $env:HTTPS_PROXY="http://127.0.0.1:<PORT>".'
+          : 'Enable TUN mode in your proxy client, or export HTTPS_PROXY=http://127.0.0.1:<PORT> in your shell.',
+    },
     dns_hijack: {
       title: 'Anthropic DNS resolves to loopback or private IP',
       detail: 'claude.ai or api.anthropic.com resolved to a local/private address (possible hosts override or DNS hijack).',
@@ -240,6 +250,17 @@ export const en = {
       detail: (m) => `Peak RTT was ${m.maxRttMs} ms, which may slow down streaming responses.`,
       fix: null,
     },
+    anthropic_aux_domain_issue: {
+      title: 'Anthropic auxiliary domains split or unreachable',
+      detail: (m) =>
+        `Primary endpoints work, but auxiliary host(s) failed or bypassed Fake-IP: ${(m.hosts || []).join(', ')}. Assets, Console, or direct leaks may occur.`,
+      fix: 'Ensure proxy rules cover all suffixes: claude.ai, claude.com, anthropic.com, claudeusercontent.com.',
+    },
+    stripe_checkout_route_split: {
+      title: 'checkout.stripe.com bypassed Fake-IP proxy',
+      detail: 'claude.ai uses Fake-IP while checkout.stripe.com resolved to a public IP. Normal chat is unaffected, but billing upgrades may trigger Stripe geo declines.',
+      fix: 'Before subscribing, route DOMAIN-SUFFIX,stripe.com and stripe.network through the same exit node.',
+    },
     dns_leak_unsupported: {
       title: 'DNS resolver egress leaks into unsupported region',
       detail: (m) =>
@@ -254,13 +275,25 @@ export const en = {
     },
     dns_leak_under_fakeip: {
       title: 'Fake-IP and domestic system DNS detected',
-      detail: 'Both domains returned only Fake-IP addresses. These responses cannot identify the upstream resolver.',
+      detail: 'Both primary domains returned Fake-IP addresses (upstream resolver unverified). Disable browser built-in Secure DNS (DoH) so Chrome/Edge does not bypass Fake-IP.',
       fix: null,
     },
     tls_reject_unauthorized_disabled: {
       title: 'NODE_TLS_REJECT_UNAUTHORIZED=0 disables TLS checks',
       detail: 'TLS certificate validation is turned off globally, exposing Claude Code to MITM or handshake errors.',
       fix: 'Unset NODE_TLS_REJECT_UNAUTHORIZED=0 from shell profiles and settings.json.',
+    },
+    system_clock_skew: {
+      title: 'System UTC clock skew exceeds 2 minutes',
+      detail: (m) => {
+        const sec = Math.abs(m.clockSkewSec || 0);
+        const dir = (m.clockSkewSec || 0) >= 0 ? 'ahead' : 'behind';
+        return `Local UTC clock differs from Cloudflare by ~${sec}s (${dir}). Timezone differences are harmless, but UTC clock drift breaks Turnstile verification and OAuth tokens.`;
+      },
+      fix: (_m, platform) =>
+        platform === 'win32'
+          ? 'Enable automatic time sync in Windows Settings -> Time & language -> Date & time.'
+          : 'Enable automatic NTP time synchronization in your OS Date & Time settings.',
     },
     claude_auth_env_conflict: {
       title: 'Both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set',
@@ -346,12 +379,19 @@ export const en = {
     proxyHint: (src) => `Probe mode: ${src}`,
     ok: 'Exit stable',
     drift: 'Egress drifted',
+    driftIp: 'Same-country IP shift',
+    jump: (from, to) => `Cross-country jump (${from || '?'}->${to || '?'}) · auto-switch risk`,
+    wakeBurst: (sec) => `System wake detected (${sec}s gap); running burst re-check`,
     leak: 'Unsupported exit region',
     proxy_down: 'Proxy unavailable',
     timeout: 'Request timed out',
     http_error: 'HTTP error',
     unknown: 'Unverified exit',
-    summary: (s) => `Stopped · ${s.ticks} ticks | drifts ${s.drifts} | leaks ${s.leaks} | errors ${s.errors}`,
+    summary: (s) => {
+      const jumpPart = s.countryDrifts ? ` (${s.countryDrifts} cross-country)` : '';
+      const wakePart = s.wakeEvents ? ` | wakes ${s.wakeEvents}` : '';
+      return `Stopped · ${s.ticks} ticks | drifts ${s.drifts}${jumpPart} | leaks ${s.leaks} | errors ${s.errors}${wakePart}`;
+    },
   },
   cleanup: {
     title: 'Claude Pre-Login / Post-Ban Residue Audit (Read-Only)',
@@ -361,30 +401,37 @@ export const en = {
     sections: {
       processes: 'Running Claude Processes',
       trackingKeys: '~/.claude.json Persistent Tracking Keys (names only, survive logout)',
-      telemetry: 'Telemetry, Statsig, Plaintext Creds & Session History',
+      telemetry: 'Telemetry, Statsig, Backups, Plaintext Creds & Sessions',
       credentials: 'OS Credential Store & Desktop Electron Storage',
       paths: 'Local Config & Cache Paths',
       backup: 'Back up these personal files before wiping',
-      envVars: 'Shell Env Var Names Found (values not printed)',
+      envVars: 'Active Shell Env Var Names Found (values not printed)',
+      shellProfileVars: 'Persistent Shell RC / Registry Var Names (names only)',
+      browserAdvisory: 'Browser Environment Advisory (dir names only)',
       commands: 'Reference Cleanup Commands (printed only — tool never deletes)',
       manual: 'Manual Checklist (not touched by this tool)',
     },
+    singleProfileHint: (browsers) =>
+      `${browsers.join(' / ')} appears to use only the Default profile; create a dedicated Profile per Claude account and disable browser built-in Secure DNS (DoH).`,
+    antiDetectHint: (apps) =>
+      `Detected anti-detect browser app(s): ${apps.join(' / ')}. Anti-detect browsers often break TLS/Cookie consistency and trigger bans — prefer standard browser + dedicated Profile.`,
     noTrackingKeys: 'No persistent tracking keys found in ~/.claude.json',
     foundTrackingKeys: (keys) => `Found ${keys.length} tracking key(s): ${keys.join(', ')}`,
     noOsCreds: 'No Claude entries detected in OS credential store',
     noDesktopStorage: 'No Claude Desktop Electron storage files detected',
     desktopStorageHit: (names) => `Desktop storage present: ${names.join(', ')}`,
     refCommandsDarwin: [
-      'Telemetry/sessions: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      'Telemetry/sessions/backups: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/backups ~/.claude/session-env ~/.claude/history.jsonl ~/.claude/stats-cache.json ~/.claude/.credentials.json ~/.claude.json.backup',
       'macOS Keychain: security delete-generic-password -s "Claude Code-credentials"; security delete-generic-password -s "Claude Safe Storage"',
+      'Desktop residue: rm -rf ~/Library/Application\\ Support/Claude ~/Library/Caches/com.anthropic.claudefordesktop* ~/Library/HTTPStorages/com.anthropic.claudefordesktop* ~/Library/WebKit/com.anthropic.claudefordesktop* ~/Library/Logs/Claude',
       'Tracking IDs: back up & move ~/.claude.json (or strip userID/anonymousId/machineID/oauthAccount keys)',
     ],
     refCommandsLinux: [
-      'Telemetry/sessions: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/stats-cache.json ~/.claude/.credentials.json',
+      'Telemetry/sessions/backups: rm -rf ~/.claude/telemetry ~/.claude/statsig ~/.claude/projects ~/.claude/backups ~/.claude/session-env ~/.claude/history.jsonl ~/.claude/stats-cache.json ~/.claude/.credentials.json ~/.claude.json.backup',
       'Tracking IDs: back up & move ~/.claude.json (or strip userID/anonymousId/machineID/oauthAccount keys)',
     ],
     refCommandsWin: [
-      'Telemetry/sessions: Remove-Item "$env:USERPROFILE\\.claude\\telemetry","$env:USERPROFILE\\.claude\\statsig","$env:USERPROFILE\\.claude\\projects" -Recurse -Force',
+      'Telemetry/sessions/backups: Remove-Item "$env:USERPROFILE\\.claude\\telemetry","$env:USERPROFILE\\.claude\\statsig","$env:USERPROFILE\\.claude\\projects","$env:USERPROFILE\\.claude\\backups","$env:USERPROFILE\\.claude\\session-env","$env:USERPROFILE\\.claude\\history.jsonl","$env:USERPROFILE\\.claude.json.backup" -Recurse -Force -ErrorAction SilentlyContinue',
       'Tracking IDs: back up & move $env:USERPROFILE\\.claude.json and delete claude/anthropic items in Credential Manager',
     ],
     noProcess: 'No running Claude Desktop / Claude Code processes detected',

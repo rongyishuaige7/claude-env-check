@@ -145,6 +145,8 @@ export function computeScoreAndFindings({
       deduct('proxy_env_only_browser_risk', {
         directCountry: proxySplit.directCountry,
       });
+    } else if (proxySplit.code === 'pac_ignored_by_cli') {
+      deduct('proxy_pac_ignored_by_cli', {});
     }
 
     if (proxySplit.missingTunWarning) {
@@ -165,18 +167,29 @@ export function computeScoreAndFindings({
 
   // 4. DNS & connectivity & leak checks
   if (!offline && dns) {
+    const primaryEndpoints = (dns.endpoints || []).filter((e) => !e.isAux);
     if (dns.hasHijack) {
       deduct('dns_hijack', {});
-    } else if (dns.endpoints?.some((e) => e.issue === 'tls_error')) {
+    } else if (primaryEndpoints.some((e) => e.issue === 'tls_error')) {
       deduct('tls_verification_failed', {});
-    } else if (dns.endpoints?.some((e) => e.issue === 'unreachable')) {
+    } else if (primaryEndpoints.some((e) => e.issue === 'unreachable')) {
       deduct('endpoint_unreachable', {
-        hosts: dns.endpoints.filter((e) => e.issue === 'unreachable').map((e) => e.host),
+        hosts: primaryEndpoints.filter((e) => e.issue === 'unreachable').map((e) => e.host),
       });
-    } else if (dns.endpoints?.some((e) => e.issue === 'high_latency')) {
+    } else if (primaryEndpoints.some((e) => e.issue === 'high_latency')) {
       deduct('endpoint_high_latency', {
         maxRttMs: dns.maxRttMs,
       });
+    }
+
+    if (dns.auxIssues?.length > 0) {
+      deduct('anthropic_aux_domain_issue', {
+        hosts: dns.auxIssues.map((i) => i.host),
+        reasons: dns.auxIssues.map((i) => i.reason),
+      });
+    }
+    if (dns.stripeCheck?.split) {
+      deduct('stripe_checkout_route_split', {});
     }
 
     if (dns.leakStatus === 'leak_unsupported') {
@@ -209,6 +222,11 @@ export function computeScoreAndFindings({
   if (envConsistency) {
     if (envConsistency.tlsVerificationDisabled) {
       deduct('tls_reject_unauthorized_disabled', {});
+    }
+    if (envConsistency.clockSkewWarning) {
+      deduct('system_clock_skew', {
+        clockSkewSec: envConsistency.clockSkewSec,
+      });
     }
     if (envConsistency.claudeCode?.authEnvConflict) {
       deduct('claude_auth_env_conflict', {});

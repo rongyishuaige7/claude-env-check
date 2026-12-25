@@ -368,7 +368,7 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   };
   const zhRes = renderTerminalReport(withResidue, { lang: 'zh', noColor: true });
   assert.ok(zhRes.includes('▲ 注意  账号与设备残留'), `Missing zh 6th residue row:\n${zhRes}`);
-  assert.ok(zhRes.includes('发现 6 项痕迹 (设备ID/历史账号/遥测缓存)'), `Missing zh residue summary:\n${zhRes}`);
+  assert.ok(zhRes.includes('6 项痕迹 (设备ID/历史账号/遥测缓存)'), `Missing zh residue summary:\n${zhRes}`);
   assert.ok(zhRes.includes('检测到本机历史账号与设备指纹痕迹'));
   assert.ok(zhRes.includes('claude-env-check --cleanup-check'));
   for (const line of zhRes.split('\n')) assert.equal(displayWidth(line), 74);
@@ -385,4 +385,79 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   assert.ok(cleanRes.includes('● 正常  账号与设备残留'));
   assert.ok(cleanRes.includes('未发现旧账号或设备指纹残留'));
   for (const line of cleanRes.split('\n')) assert.equal(displayWidth(line), 74);
+});
+
+test('v0.6.0 renders compact 2-digit residue count without ellipsis, PAC warning, aux split tag, clock skew, and DoH tip at 74 cols', () => {
+  const v06Report = {
+    ...sampleRiskReport,
+    version: '0.6.0',
+    mode: 'full',
+    score: 70,
+    grade: 'medium_risk',
+    coverage: { complete: true, missing: [], skipped: [] },
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: { ...sampleRiskReport.checks.egress, status: 'pass', activeSource: 'tun_proxy' },
+      ipv6: { ...sampleRiskReport.checks.ipv6, reachable: false, status: 'pass', code: 'ipv6_unreachable' },
+      proxy: {
+        status: 'warn',
+        code: 'pac_ignored_by_cli',
+        pacIgnoredByCli: true,
+        tunActive: false,
+        config: { system: { enabled: true, pacEnabled: true, url: null }, env: { enabled: false, primary: null } },
+      },
+      dns: {
+        status: 'warn',
+        hasFakeIp: true,
+        hasHijack: false,
+        auxIssues: ['assets-proxy.anthropic.com (bypassed Fake-IP)'],
+        stripeRouteSplit: true,
+        leakStatus: 'fakeip_domestic_underlying',
+        endpoints: [
+          { host: 'claude.ai', reachable: true, timingMs: 110, hasHijack: false, isAux: false },
+          { host: 'api.anthropic.com', reachable: true, timingMs: 135, hasHijack: false, isAux: false },
+          { host: 'assets-proxy.anthropic.com', reachable: true, timingMs: 90, hasHijack: false, isAux: true },
+        ],
+      },
+      env: {
+        localTimezone: 'America/New_York',
+        localLocale: 'en-US',
+        timezoneMismatch: false,
+        clockSkewSec: 210,
+        clockSkewWarning: true,
+        status: 'warn',
+      },
+      residue: {
+        status: 'warn',
+        hasResidue: true,
+        highRiskCount: 14,
+        summaryTags: ['device_id', 'oauth_account', 'telemetry', 'credentials'],
+      },
+    },
+    findings: [
+      { id: 'proxy_pac_ignored_by_cli', severity: 'warn', category: 'proxy', deduction: 10, meta: {} },
+      { id: 'anthropic_aux_domain_issue', severity: 'warn', category: 'dns', deduction: 10, meta: { auxIssues: ['assets-proxy.anthropic.com (bypassed Fake-IP)'] } },
+      { id: 'system_clock_skew', severity: 'warn', category: 'env', deduction: 10, meta: { skewSec: 210 } },
+      { id: 'stripe_checkout_route_split', severity: 'info', category: 'dns', deduction: 0, meta: {} },
+      { id: 'dns_leak_under_fakeip', severity: 'info', category: 'dns', deduction: 0, meta: {} },
+    ],
+  };
+
+  const zhOut = renderTerminalReport(v06Report, { lang: 'zh', noColor: true });
+  assert.ok(zhOut.includes('14 项痕迹 (设备ID/历史账号/遥测缓存)'), `Expected untruncated 2-digit Row 6:\n${zhOut}`);
+  assert.ok(!zhOut.includes('遥测缓…'), 'Row 6 must not clip 遥测缓存 with ellipsis');
+  assert.ok(zhOut.includes('辅助域异常'));
+  assert.ok(zhOut.includes('时钟偏差 +210秒'));
+  assert.ok(zhOut.includes('DoH'));
+  for (const [idx, line] of zhOut.split('\n').entries()) {
+    assert.equal(displayWidth(line), 74, `v0.6.0 zh line ${idx + 1} width mismatch: ${line}`);
+  }
+
+  const enOut = renderTerminalReport(v06Report, { lang: 'en', noColor: true });
+  assert.ok(enOut.includes('aux split'));
+  assert.ok(enOut.includes('clock +210s'));
+  assert.ok(enOut.includes('PAC'));
+  for (const [idx, line] of enOut.split('\n').entries()) {
+    assert.equal(displayWidth(line), 74, `v0.6.0 en line ${idx + 1} width mismatch: ${line}`);
+  }
 });

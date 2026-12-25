@@ -97,7 +97,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     localCheck,
     runResidueQuickCheck(deps),
   ]);
-  const envConsistency = correlateTimezone(localResult, egress.active);
+  const envConsistency = correlateTimezone(localResult, egress.active, egress.apiTrace);
 
   if (!full) {
     ipv6.skipped = true;
@@ -138,8 +138,9 @@ export async function runEnvCheck(options = {}, deps = {}) {
   if (egress.envProxyFailed) missing.push('env_proxy');
   if (egress.systemProxyFailed) missing.push('system_proxy');
   if (proxyConfig.system.pacEnabled) missing.push('pac');
-  if (dns.endpoints.length !== 2 || dns.endpoints.some(ep => !ep.reachable)) missing.push('connectivity');
-  if (full && (!dns.dnsEgress?.countryCode || dns.endpoints.some(ep => !ep.resolvedIps.length))) missing.push('dns');
+  const primaryEps = (dns.endpoints || []).filter(ep => !ep.isAux);
+  if (primaryEps.length !== 2 || primaryEps.some(ep => !ep.reachable)) missing.push('connectivity');
+  if (full && (!dns.dnsEgress?.countryCode || primaryEps.some(ep => !ep.resolvedIps.length))) missing.push('dns');
   if (full && ['ipv6_local_enabled', 'ipv6_unknown_region', 'ipv6_unverified'].includes(ipv6.code)) missing.push('ipv6');
   if (code.parseError) missing.push('settings');
   if (code.baseUrlKind?.endsWith('_gateway') || code.cloudProviderOverride.length) missing.push('upstream');

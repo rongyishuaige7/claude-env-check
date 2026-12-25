@@ -21,11 +21,30 @@ export const CLAUDE_JSON_TRACKING_KEYS = [
 
 const DESKTOP_STORAGE_ENTRIES = [
   'Cookies',
+  'Network/Cookies',
   'Local Storage',
   'IndexedDB',
   'Session Storage',
   'Network Persistent State',
+  'Network/Network Persistent State',
+  'Network/Trust Tokens',
+  'Network/TransportSecurity',
   'config.json',
+];
+
+const SHELL_VAR_POSIX_RE =
+  /^(?:(?:export|declare(?:\s+-[a-zA-Z]+)*|typeset(?:\s+-[a-zA-Z]+)*)\s+)?((?:ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)\s*=/;
+const SHELL_VAR_FISH_RE =
+  /^set\s+(?:-[a-zA-Z]+\s+)*((?:ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)\b/;
+const SHELL_VAR_PS_RE =
+  /^(?:\$env:((?:ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)\s*=|.*SetEnvironmentVariable\s*\(\s*['"]((?:ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)['"])/i;
+
+const ANTI_DETECT_APPS = [
+  { label: 'AdsPower', mac: ['AdsPower.app', 'AdsPower Global.app'], win: ['AdsPower', 'AdsPower Global'], linux: ['adspower_global', 'adspower'] },
+  { label: 'BitBrowser', mac: ['BitBrowser.app'], win: ['BitBrowser', 'bitbrowser'], linux: ['BitBrowser', 'bitbrowser'] },
+  { label: 'Hubstudio', mac: ['Hubstudio.app'], win: ['Hubstudio'], linux: ['hubstudio'] },
+  { label: 'MoreLogin', mac: ['MoreLogin.app'], win: ['MoreLogin'], linux: ['morelogin'] },
+  { label: 'Dolphin Anty', mac: ['Dolphin Anty.app'], win: ['Dolphin Anty', 'dolphin_anty'], linux: ['dolphin_anty'] },
 ];
 
 function formatDisplayPath(rawPath, homeDir) {
@@ -91,8 +110,12 @@ async function scanTelemetryAndSessions(homeDir, accessFn, readdirFn) {
     { kind: 'statsig', fullPath: path.join(homeDir, '.claude', 'statsig') },
     { kind: 'stats_cache', fullPath: path.join(homeDir, '.claude', 'stats-cache.json') },
     { kind: 'projects', fullPath: path.join(homeDir, '.claude', 'projects') },
+    { kind: 'history_file', fullPath: path.join(homeDir, '.claude', 'history.jsonl') },
+    { kind: 'session_env', fullPath: path.join(homeDir, '.claude', 'session-env') },
     { kind: 'credentials_file', fullPath: path.join(homeDir, '.claude', '.credentials.json') },
     { kind: 'alt_config', fullPath: path.join(homeDir, '.claude.ai.json') },
+    { kind: 'config_backup', fullPath: path.join(homeDir, '.claude.json.backup') },
+    { kind: 'config_backups_dir', fullPath: path.join(homeDir, '.claude', 'backups') },
   ];
 
   return Promise.all(
@@ -171,7 +194,7 @@ async function scanDesktopStorage({ platform, homeDir, env, accessFn }) {
 
   return Promise.all(
     DESKTOP_STORAGE_ENTRIES.map(async (name) => {
-      const fullPath = path.join(baseDir, name);
+      const fullPath = path.join(baseDir, ...name.split('/'));
       const exists = await pathExists(fullPath, accessFn);
       return {
         name,
@@ -182,9 +205,177 @@ async function scanDesktopStorage({ platform, homeDir, env, accessFn }) {
   );
 }
 
+/**
+ * Scan persistent shell RC files (and Windows User/Machine Registry env key names) for leftover
+ * ANTHROPIC_* / CLAUDE_* / NODE_TLS_REJECT_UNAUTHORIZED entries.
+ * 100% READ-ONLY: extracts ONLY file path, line number, and variable NAME. NEVER retains values.
+ */
+export async function scanShellProfileVars({ platform, homeDir, readFileFn, execFile }) {
+  const hits = [];
+  const seen = new Set();
+
+  const record = (file, line, name) => {
+    if (!name || name === 'CLAUDE_ENV_CHECK_ARGS') return;
+    const key = `${file}:${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    hits.push({ file, line, name });
+  };
+
+  const rcTargets = platform === 'win32'
+    ? [
+        { fullPath: path.join(homeDir, 'Documents', 'PowerShell', 'Microsoft.PowerShell_profile.ps1'), style: 'ps' },
+        { fullPath: path.join(homeDir, 'Documents', 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1'), style: 'ps' },
+      ]
+    : [
+        { fullPath: path.join(homeDir, '.zshrc'), style: 'posix' },
+        { fullPath: path.join(homeDir, '.zprofile'), style: 'posix' },
+        { fullPath: path.join(homeDir, '.bashrc'), style: 'posix' },
+        { fullPath: path.join(homeDir, '.bash_profile'), style: 'posix' },
+        { fullPath: path.join(homeDir, '.profile'), style: 'posix' },
+        { fullPath: path.join(homeDir, '.config', 'fish', 'config.fish'), style: 'fish' },
+      ];
+
+  await Promise.all(
+    rcTargets.map(async ({ fullPath, style }) => {
+      let raw;
+      try {
+        raw = await readFileFn(fullPath, 'utf8');
+      } catch {
+        return;
+      }
+      if (!raw || typeof raw !== 'string') return;
+      const displayFile = formatDisplayPath(fullPath, homeDir);
+      const lines = raw.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const trimmed = lines[i].trim();
+        if (!trimmed || trimmed.startsWith('#') || /^(?:unset|Remove-Item)\b/i.test(trimmed)) continue;
+        let m = null;
+        if (style === 'posix') m = trimmed.match(SHELL_VAR_POSIX_RE);
+        else if (style === 'fish') m = trimmed.match(SHELL_VAR_FISH_RE);
+        else if (style === 'ps') m = trimmed.match(SHELL_VAR_PS_RE);
+        const name = m ? (m[1] || m[2]) : null;
+        if (name) record(displayFile, i + 1, name);
+      }
+    })
+  );
+
+  if (platform === 'win32') {
+    try {
+      const { stdout } = await execFile(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          "foreach ($s in 'User','Machine') { ([Environment]::GetEnvironmentVariables($s)).Keys | Where-Object { $_ -match '^(ANTHROPIC_|CLAUDE_|NODE_TLS_REJECT_UNAUTHORIZED$)' -and $_ -ne 'CLAUDE_ENV_CHECK_ARGS' } | ForEach-Object { \"$s`:$_\" } }",
+        ],
+        { timeout: 2500 }
+      );
+      for (const line of String(stdout || '').split(/\r?\n/)) {
+        const m = line.trim().match(/^(User|Machine):([A-Za-z_][A-Za-z0-9_]*)$/);
+        if (m) {
+          const scopeLabel = m[1] === 'User' ? 'Registry (HKCU\\Environment)' : 'Registry (HKLM\\Environment)';
+          record(scopeLabel, null, m[2]);
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
+
+  return hits.sort((a, b) => a.file.localeCompare(b.file) || (a.line || 0) - (b.line || 0) || a.name.localeCompare(b.name));
+}
+
+/**
+ * Advisory-only check for single-profile browsers (directory names only — never reads Cookies/History/SQLite)
+ * and installed anti-detect browser apps. Never inflates residueCount or fails clean status.
+ */
+export async function scanBrowserAdvisory({ platform, homeDir, env, accessFn, readdirFn, appDirs }) {
+  const localAppData = env?.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+  const browserRoots = platform === 'darwin'
+    ? [
+        { name: 'Chrome', dir: path.join(homeDir, 'Library', 'Application Support', 'Google', 'Chrome') },
+        { name: 'Edge', dir: path.join(homeDir, 'Library', 'Application Support', 'Microsoft Edge') },
+        { name: 'Brave', dir: path.join(homeDir, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser') },
+      ]
+    : platform === 'win32'
+      ? [
+          { name: 'Chrome', dir: path.join(localAppData, 'Google', 'Chrome', 'User Data') },
+          { name: 'Edge', dir: path.join(localAppData, 'Microsoft', 'Edge', 'User Data') },
+          { name: 'Brave', dir: path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data') },
+        ]
+      : [
+          { name: 'Chrome', dir: path.join(homeDir, '.config', 'google-chrome') },
+          { name: 'Edge', dir: path.join(homeDir, '.config', 'microsoft-edge') },
+          { name: 'Brave', dir: path.join(homeDir, '.config', 'BraveSoftware', 'Brave-Browser') },
+        ];
+
+  const singleProfileBrowsers = [];
+  await Promise.all(
+    browserRoots.map(async ({ name, dir }) => {
+      try {
+        const entries = await readdirFn(dir);
+        const names = entries.map((e) => String(e));
+        const hasDefault = names.includes('Default');
+        const hasExtraProfile = names.some((n) => /^Profile \d+$/i.test(n));
+        if (hasDefault && !hasExtraProfile) {
+          singleProfileBrowsers.push(name);
+        }
+      } catch {
+        // Not installed or unreadable — ignore
+      }
+    })
+  );
+
+  const resolvedHome = path.resolve(homeDir);
+  const resolvedTmp = path.resolve(os.tmpdir());
+  const isTempHome =
+    resolvedHome.startsWith('/tmp/') ||
+    resolvedHome.startsWith('/private/tmp/') ||
+    resolvedHome.startsWith('/var/folders/') ||
+    resolvedHome.startsWith(`${resolvedTmp}${path.sep}`);
+
+  const searchDirs = Array.isArray(appDirs)
+    ? appDirs
+    : platform === 'darwin'
+      ? [
+          path.join(homeDir, 'Applications'),
+          ...(!isTempHome && resolvedHome === path.resolve(os.homedir()) ? ['/Applications'] : []),
+        ]
+      : platform === 'win32'
+        ? [localAppData, path.join(localAppData, 'Programs')]
+        : [path.join(homeDir, '.config')];
+
+  const antiDetectApps = [];
+  await Promise.all(
+    ANTI_DETECT_APPS.map(async (app) => {
+      const candidates = platform === 'darwin' ? app.mac : platform === 'win32' ? app.win : app.linux;
+      for (const base of searchDirs) {
+        for (const entry of candidates) {
+          const exists = await pathExists(path.join(base, entry), accessFn);
+          if (exists === true) {
+            antiDetectApps.push(app.label);
+            return;
+          }
+        }
+      }
+    })
+  );
+
+  return {
+    singleProfileBrowsers: singleProfileBrowsers.sort(),
+    antiDetectApps: antiDetectApps.sort(),
+  };
+}
+
 function buildSummaryTags({ claudeJsonTrackingKeys, telemetryAndSessions, osCredentials, desktopStorage }) {
   const tags = [];
-  if (claudeJsonTrackingKeys.includes('userID') || claudeJsonTrackingKeys.includes('machineID') || claudeJsonTrackingKeys.includes('anonymousId')) {
+  if (
+    claudeJsonTrackingKeys.includes('userID') ||
+    claudeJsonTrackingKeys.includes('machineID') ||
+    claudeJsonTrackingKeys.includes('anonymousId') ||
+    telemetryAndSessions.some((t) => ['config_backup', 'config_backups_dir'].includes(t.kind) && t.exists === true)
+  ) {
     tags.push('device_id');
   }
   if (claudeJsonTrackingKeys.includes('oauthAccount')) {
@@ -193,7 +384,7 @@ function buildSummaryTags({ claudeJsonTrackingKeys, telemetryAndSessions, osCred
   if (telemetryAndSessions.some((t) => ['telemetry', 'statsig', 'stats_cache'].includes(t.kind) && t.exists === true)) {
     tags.push('telemetry');
   }
-  if (telemetryAndSessions.some((t) => t.kind === 'projects' && t.exists === true)) {
+  if (telemetryAndSessions.some((t) => ['projects', 'history_file', 'session_env'].includes(t.kind) && t.exists === true)) {
     tags.push('sessions');
   }
   if (
@@ -329,9 +520,26 @@ export async function runCleanupAudit(deps = {}) {
       cacheMatches.push(path.join(cachesDir, 'com.anthropic.claudefordesktop'));
     }
 
+    const optionalLibMatches = [];
+    for (const libSub of ['HTTPStorages', 'WebKit']) {
+      const subDir = path.join(homeDir, 'Library', libSub);
+      try {
+        const entries = await readdirFn(subDir);
+        for (const name of entries) {
+          if (String(name).startsWith('com.anthropic.claudefordesktop')) {
+            optionalLibMatches.push(path.join(subDir, name));
+          }
+        }
+      } catch {
+        // Optional macOS storage directories; ignore if absent or restricted
+      }
+    }
+
     candidatePaths.push(
       { category: 'claude_desktop', fullPath: path.join(homeDir, 'Library', 'Application Support', 'Claude') },
+      { category: 'claude_desktop', fullPath: path.join(homeDir, 'Library', 'Logs', 'Claude') },
       ...cacheMatches.map((p) => ({ category: 'claude_desktop', fullPath: p })),
+      ...optionalLibMatches.map((p) => ({ category: 'claude_desktop', fullPath: p })),
       {
         category: 'claude_desktop',
         fullPath: path.join(homeDir, 'Library', 'Preferences', 'com.anthropic.claudefordesktop.plist'),
@@ -361,7 +569,7 @@ export async function runCleanupAudit(deps = {}) {
     );
   }
 
-  const [paths, deep] = await Promise.all([
+  const [paths, deep, shellProfileVars, browserAdvisory] = await Promise.all([
     Promise.all(
       candidatePaths.map(async (item) => ({
         category: item.category,
@@ -370,6 +578,8 @@ export async function runCleanupAudit(deps = {}) {
       }))
     ),
     runResidueQuickCheck({ platform, homeDir, env, access: accessFn, readdir: readdirFn, readFile: readFileFn, execFile }),
+    scanShellProfileVars({ platform, homeDir, readFileFn, execFile }),
+    scanBrowserAdvisory({ platform, homeDir, env, accessFn, readdirFn, appDirs: deps.appDirs }),
   ]);
 
   // Personal config files to remind user to back up before cleaning ~/.claude
@@ -406,7 +616,8 @@ export async function runCleanupAudit(deps = {}) {
 
   const existingPathsCount = paths.filter((p) => p.exists === true).length;
   const existingOsCredCount = deep.osCredentials.filter((c) => c.exists === true).length;
-  const residueCount = processes.length + existingPathsCount + existingOsCredCount + envVarNames.length;
+  const residueCount =
+    processes.length + existingPathsCount + existingOsCredCount + envVarNames.length + shellProfileVars.length;
 
   return {
     version: pkg.version,
@@ -421,6 +632,8 @@ export async function runCleanupAudit(deps = {}) {
     telemetryAndSessions: deep.telemetryAndSessions,
     osCredentials: deep.osCredentials,
     desktopStorage: deep.desktopStorage,
+    shellProfileVars,
+    browserAdvisory,
     processes,
     paths,
     backupRecommended,

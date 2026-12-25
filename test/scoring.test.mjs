@@ -292,3 +292,40 @@ test('v0.5.0 tightens datacenter/VPN deduction to 25 and emits local_account_res
     false
   );
 });
+
+test('v0.6.0 scores PAC CLI bypass, auxiliary domain split, Stripe Fake-IP advisory, and UTC clock skew', () => {
+  const res = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'residential' } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'pac_ignored_by_cli', pacIgnoredByCli: true, tunActive: false },
+    dns: {
+      hasHijack: false,
+      hasFakeIp: true,
+      auxIssues: [{ host: 'assets-proxy.anthropic.com', reason: 'fakeip_bypass' }],
+      stripeCheck: { checked: true, hasFakeIp: false, split: true },
+      endpoints: [
+        { host: 'claude.ai', reachable: true, timingMs: 120, issue: null, isAux: false },
+        { host: 'api.anthropic.com', reachable: true, timingMs: 140, issue: null, isAux: false },
+        { host: 'claude.com', reachable: true, timingMs: 2800, issue: null, isAux: true },
+      ],
+    },
+    envConsistency: {
+      timezoneMismatch: false,
+      clockSkewSec: 245,
+      clockSkewWarning: true,
+      claudeCode: {},
+    },
+  });
+
+  // 100 - 10 (pac_ignored_by_cli) - 10 (anthropic_aux_domain_issue) - 0 (stripe) - 10 (system_clock_skew) = 70
+  assert.equal(res.score, 70);
+  assert.equal(res.grade, 'medium_risk');
+  assert.ok(res.findings.some((f) => f.id === 'proxy_pac_ignored_by_cli' && f.deduction === 10));
+  assert.ok(res.findings.some((f) => f.id === 'anthropic_aux_domain_issue' && f.deduction === 10));
+  assert.ok(res.findings.some((f) => f.id === 'stripe_checkout_route_split' && f.severity === 'info' && f.deduction === 0));
+  assert.ok(res.findings.some((f) => f.id === 'system_clock_skew' && f.deduction === 10));
+  assert.ok(!res.findings.some((f) => f.id === 'endpoint_high_latency'), 'Slow aux host must not emit endpoint_high_latency');
+});

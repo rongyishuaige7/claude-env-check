@@ -236,3 +236,106 @@ test('v0.5.0 deep residue check detects tracking key names (never values), telem
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('v0.6.0 detects Chromium 96+ Electron Network/*, backup/history files, persistent shell RC/Registry vars (zero leak), and advisory-only browser profile/anti-detect', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-v06-cleanup-'));
+  const rcSecret = 'sk-ant-SHELL-RC-SECRET-MUST-NEVER-LEAK';
+  try {
+    await fs.mkdir(path.join(tmpHome, '.claude', 'session-env'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, '.claude', 'backups'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'history.jsonl'), '{}\n', 'utf8');
+    await fs.writeFile(path.join(tmpHome, '.claude.json.backup'), '{"userID":"backup-secret"}', 'utf8');
+    const netDir = path.join(tmpHome, 'Library', 'Application Support', 'Claude', 'Network');
+    await fs.mkdir(netDir, { recursive: true });
+    await fs.writeFile(path.join(netDir, 'Cookies'), 'cookie-data', 'utf8');
+    await fs.writeFile(path.join(netDir, 'Trust Tokens'), 'trust-data', 'utf8');
+    await fs.mkdir(path.join(tmpHome, 'Library', 'Logs', 'Claude'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, 'Library', 'HTTPStorages', 'com.anthropic.claudefordesktop'), { recursive: true });
+
+    // Persistent shell RC files (POSIX + Fish) with secrets + comment/unset exclusions
+    await fs.writeFile(
+      path.join(tmpHome, '.zshrc'),
+      [
+        '# export ANTHROPIC_COMMENTED=ignore',
+        'unset ANTHROPIC_UNSET',
+        `export ANTHROPIC_API_KEY="${rcSecret}"`,
+        'export NODE_TLS_REJECT_UNAUTHORIZED=0',
+        'export CLAUDE_ENV_CHECK_ARGS="--en"',
+      ].join('\n'),
+      'utf8'
+    );
+    await fs.mkdir(path.join(tmpHome, '.config', 'fish'), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpHome, '.config', 'fish', 'config.fish'),
+      `set -gx CLAUDE_CODE_USE_BEDROCK 1\n`,
+      'utf8'
+    );
+
+    // Browser advisory: Chrome single Default profile + Edge multi-profile + AdsPower app
+    await fs.mkdir(path.join(tmpHome, 'Library', 'Application Support', 'Google', 'Chrome', 'Default'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, 'Library', 'Application Support', 'Microsoft Edge', 'Default'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, 'Library', 'Application Support', 'Microsoft Edge', 'Profile 1'), { recursive: true });
+    await fs.mkdir(path.join(tmpHome, 'Applications', 'AdsPower Global.app'), { recursive: true });
+
+    const audit = await runCleanupAudit({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => ({ stdout: '' }),
+    });
+
+    assert.equal(audit.clean, false);
+    assert.ok(audit.telemetryAndSessions.some((i) => i.kind === 'history_file' && i.exists === true));
+    assert.ok(audit.telemetryAndSessions.some((i) => i.kind === 'session_env' && i.exists === true));
+    assert.ok(audit.telemetryAndSessions.some((i) => i.kind === 'config_backup' && i.exists === true));
+    assert.ok(audit.telemetryAndSessions.some((i) => i.kind === 'config_backups_dir' && i.exists === true));
+    assert.ok(audit.desktopStorage.some((d) => d.name === 'Network/Cookies' && d.exists === true));
+    assert.ok(audit.desktopStorage.some((d) => d.name === 'Network/Trust Tokens' && d.exists === true));
+    assert.ok(audit.paths.some((p) => p.path === '~/Library/Logs/Claude' && p.exists === true));
+    assert.ok(audit.paths.some((p) => p.path.includes('HTTPStorages/com.anthropic.claudefordesktop') && p.exists === true));
+
+    const rcNames = audit.shellProfileVars.map((v) => `${v.file}:${v.name}`);
+    assert.ok(rcNames.includes('~/.zshrc:ANTHROPIC_API_KEY'));
+    assert.ok(rcNames.includes('~/.zshrc:NODE_TLS_REJECT_UNAUTHORIZED'));
+    assert.ok(rcNames.includes('~/.config/fish/config.fish:CLAUDE_CODE_USE_BEDROCK'));
+    assert.ok(!rcNames.some((x) => x.includes('ANTHROPIC_COMMENTED') || x.includes('ANTHROPIC_UNSET') || x.includes('CLAUDE_ENV_CHECK_ARGS')));
+
+    assert.deepEqual(audit.browserAdvisory.singleProfileBrowsers, ['Chrome']);
+    assert.deepEqual(audit.browserAdvisory.antiDetectApps, ['AdsPower']);
+
+    const jsonStr = JSON.stringify(audit);
+    assert.ok(!jsonStr.includes(rcSecret), 'Shell RC secret value must NEVER leak into JSON');
+    assert.ok(!jsonStr.includes('backup-secret'));
+
+    for (const lang of ['zh', 'en']) {
+      const card = renderCleanupReport(audit, { lang, noColor: true });
+      assert.ok(card.includes('ANTHROPIC_API_KEY') && card.includes('~/.zshrc'));
+      assert.ok(card.includes('Chrome') && card.includes('AdsPower'));
+      assert.ok(!card.includes(rcSecret), 'Shell RC secret value must NEVER leak into terminal card');
+      for (const [idx, line] of card.split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `v0.6.0 cleanup (${lang}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+
+    // Advisory-only check: browser advisory alone must NOT mark clean=false or inflate residueCount
+    const cleanHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-v06-browser-only-'));
+    try {
+      await fs.mkdir(path.join(cleanHome, '.config', 'google-chrome', 'Default'), { recursive: true });
+      await fs.mkdir(path.join(cleanHome, '.config', 'adspower_global'), { recursive: true });
+      const cleanAudit = await runCleanupAudit({
+        platform: 'linux',
+        homeDir: cleanHome,
+        env: {},
+        execFile: async () => ({ stdout: '' }),
+      });
+      assert.equal(cleanAudit.clean, true);
+      assert.equal(cleanAudit.residueCount, 0);
+      assert.deepEqual(cleanAudit.browserAdvisory.singleProfileBrowsers, ['Chrome']);
+      assert.deepEqual(cleanAudit.browserAdvisory.antiDetectApps, ['AdsPower']);
+    } finally {
+      await fs.rm(cleanHome, { recursive: true, force: true });
+    }
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

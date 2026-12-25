@@ -321,11 +321,28 @@ export async function runEnvConsistencyCheck(
   }, activeEgress);
 }
 
-export function correlateTimezone(result, activeEgress) {
+export function correlateTimezone(result, activeEgress, apiTrace = null) {
   const egressCountry = activeEgress?.countryCode || null;
   const timezoneMismatch = Boolean(result.tzCountry && egressCountry && result.tzCountry !== egressCountry);
+  const clockSkewSec =
+    typeof activeEgress?.clockSkewSec === 'number'
+      ? activeEgress.clockSkewSec
+      : typeof apiTrace?.clockSkewSec === 'number'
+        ? apiTrace.clockSkewSec
+        : null;
+  const clockSkewWarning = clockSkewSec !== null && Math.abs(clockSkewSec) > 120;
+  let status = result.status;
+  if (clockSkewWarning) {
+    status = 'warn';
+  } else if (timezoneMismatch && status === 'pass') {
+    status = 'info';
+  }
   return {
-    ...result, egressCountry, timezoneMismatch,
-    status: timezoneMismatch && result.status === 'pass' ? 'info' : result.status,
+    ...result,
+    egressCountry,
+    timezoneMismatch,
+    clockSkewSec,
+    clockSkewWarning,
+    status,
   };
 }

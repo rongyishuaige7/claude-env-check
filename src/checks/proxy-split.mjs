@@ -4,7 +4,16 @@ import { redactProxyUrl } from '../net/redact.mjs';
 
 const execFileAsync = promisify(execFileCb);
 
-const ANTHROPIC_DOMAINS = ['claude.ai', 'api.anthropic.com', 'anthropic.com'];
+const ANTHROPIC_DOMAINS = [
+  'claude.ai',
+  'api.anthropic.com',
+  'anthropic.com',
+  'claude.com',
+  'claudeusercontent.com',
+  'assets-proxy.anthropic.com',
+  'console.anthropic.com',
+  'platform.claude.com',
+];
 
 /**
  * Parse `scutil --proxy` output on macOS, including ExceptionsList.
@@ -605,6 +614,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
   const loopbackSources = proxyConfig?.loopbackRisk?.sources || [];
   const loopbackMissingItems = proxyConfig?.loopbackRisk?.missingItems || [];
   const envConflicts = proxyConfig?.env?.conflicts || [];
+  const pacIgnoredByCli = Boolean(proxyConfig?.system?.pacEnabled && !envOn && !tunActive);
   const missingTunWarning = Boolean((sysOn || envOn) && !tunActive);
 
   const direct = egress?.direct;
@@ -615,6 +625,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
     tunActive,
     tunIface: proxyConfig?.tun?.iface || null,
     missingTunWarning,
+    pacIgnoredByCli,
     loopbackMissing,
     loopbackSources,
     loopbackMissingItems,
@@ -637,6 +648,9 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
       ? (egress.envProxyFailed ? 'both_proxies_unreachable' : 'system_proxy_unreachable')
       : 'env_proxy_unreachable';
     return { status: 'fail', code, sysOn, envOn, ...extra };
+  }
+  if (pacIgnoredByCli) {
+    return { status: 'warn', code: 'pac_ignored_by_cli', sysOn, envOn, ...extra };
   }
   if (proxyConfig?.system?.pacEnabled || egress?.offline || egress?.activeSource === 'unverified') {
     return { status: 'info', code: 'unverified', sysOn, envOn, ...extra };

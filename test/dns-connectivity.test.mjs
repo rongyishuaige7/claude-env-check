@@ -234,3 +234,60 @@ test('full mode keeps leakStatus clean when Fake-IP + domestic OS DNS still reso
   assert.equal(res.leakStatus, 'clean');
   assert.equal(res.status, 'pass');
 });
+
+test('v0.6.0 probes auxiliary Anthropic hosts, detects Fake-IP bypass and Stripe route split without double-penalizing primary failures or slow aux RTT', async () => {
+  // 1) Primary healthy + Fake-IP, aux host bypassed Fake-IP + Stripe bypassed Fake-IP
+  const splitRes = await runDnsConnectivityCheck(
+    { full: true, proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
+    {
+      skipSystemDns: true,
+      skipDnsEgress: true,
+      dnsLookup: async (host) => {
+        if (host === 'assets-proxy.anthropic.com' || host === 'checkout.stripe.com') {
+          return [{ address: '104.18.22.10', family: 4 }];
+        }
+        return [{ address: '198.18.0.42', family: 4 }];
+      },
+      httpClient: async (url) => ({
+        statusCode: 200,
+        timingMs: url.includes('claude.com') ? 2600 : 120,
+        tlsAuthorized: true,
+        body: '',
+      }),
+    }
+  );
+  assert.equal(splitRes.status, 'warn');
+  assert.equal(splitRes.maxRttMs, 120, 'Aux host >2000ms RTT must NOT inflate primary maxRttMs');
+  assert.ok(splitRes.auxIssues.some((i) => i.host === 'assets-proxy.anthropic.com' && i.reason === 'fakeip_bypass'));
+  assert.equal(splitRes.stripeCheck.split, true);
+
+  // 2) Primary host unreachable must NOT emit auxIssues (no double penalty)
+  const primFail = await runDnsConnectivityCheck(
+    { full: false, proxyUrl: 'http://127.0.0.1:7890', timeoutMs: 1000 },
+    {
+      skipSystemDns: true,
+      skipDnsEgress: true,
+      httpClient: async () => ({ statusCode: 503, timingMs: 80, tlsAuthorized: true, body: '' }),
+    }
+  );
+  assert.equal(primFail.status, 'fail');
+  assert.deepEqual(primFail.auxIssues, []);
+  assert.equal(primFail.stripeCheck.split, false);
+
+  // 3) Primary reachable + aux host returns 503 -> auxIssues records unreachable
+  const auxFail = await runDnsConnectivityCheck(
+    { full: false, proxyUrl: 'http://127.0.0.1:7890', timeoutMs: 1000 },
+    {
+      skipSystemDns: true,
+      skipDnsEgress: true,
+      httpClient: async (url) => ({
+        statusCode: url.includes('console.anthropic.com') ? 503 : 403,
+        timingMs: 100,
+        tlsAuthorized: true,
+        body: '',
+      }),
+    }
+  );
+  assert.equal(auxFail.status, 'warn');
+  assert.ok(auxFail.auxIssues.some((i) => i.host === 'console.anthropic.com' && i.reason === 'unreachable'));
+});

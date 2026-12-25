@@ -165,3 +165,79 @@ test('runWatchMode refreshes OS system proxy per tick so quitting proxy exposes 
   assert.equal(res.stats.leaks, 1);
   assert.equal(res.stats.errors, 0);
 });
+
+test('v0.6.0 distinguishes cross-country JUMP from same-country IP DRIFT and triggers 2 rapid wake re-checks on wall-clock gap', async () => {
+  const responses = [
+    { statusCode: 200, timingMs: 60, body: 'ip=73.15.20.44\nloc=US\ncolo=SJC\n' },
+    { statusCode: 200, timingMs: 70, body: 'ip=73.15.20.99\nloc=US\ncolo=SJC\n' }, // same-country IP shift
+    { statusCode: 200, timingMs: 85, body: 'ip=45.76.10.20\nloc=JP\ncolo=NRT\n' }, // cross-country jump (post-wake 1)
+    { statusCode: 200, timingMs: 80, body: 'ip=45.76.10.20\nloc=JP\ncolo=NRT\n' }, // post-wake 2
+  ];
+
+  // Simulate wall-clock jump (30s sleep gap) between tick 2 and tick 3
+  let fakeNowMs = 1_760_000_000_000;
+  let sleepIdx = 0;
+  const sleepDurations = [];
+  let idx = 0;
+  const jsonLines = [];
+  const res = await runWatchMode(
+    { full: true, count: 4, intervalSec: 3, json: true, maskIp: true },
+    {
+      platform: 'darwin',
+      env: {},
+      execFile: async () => ({ stdout: '' }),
+      registerSignals: false,
+      nowMs: () => fakeNowMs,
+      sleep: async (ms) => {
+        sleepDurations.push(ms);
+        sleepIdx += 1;
+        // Inject 30s sleep gap after tick 2 (> 3 * 2.5 + 2 = 9.5s)
+        fakeNowMs += sleepIdx === 2 ? 30_000 : ms;
+      },
+      log: (line) => jsonLines.push(line),
+      httpClient: async () => responses[idx++],
+    }
+  );
+
+  const events = jsonLines.map((l) => JSON.parse(l));
+  assert.equal(events.length, 4);
+  assert.equal(events[0].state, 'ok');
+  assert.equal(events[1].state, 'drift');
+  assert.equal(events[1].driftKind, 'ip');
+  assert.equal(events[2].state, 'drift');
+  assert.equal(events[2].driftKind, 'country');
+  assert.equal(events[2].fromCountry, 'US');
+  assert.equal(events[2].wakeCheck, true);
+  assert.equal(events[3].wakeCheck, true);
+  assert.equal(res.stats.countryDrifts, 2);
+  assert.equal(res.stats.ipDrifts, 1);
+  assert.equal(res.stats.wakeEvents, 1);
+  // Sleep after wake-detected tick 3 must be rapid 1000ms instead of 3000ms
+  assert.equal(sleepDurations[2], 1000);
+
+  // Verify text output renders JUMP, DRIFT, and WAKE labels
+  fakeNowMs = 1_760_000_000_000;
+  sleepIdx = 0;
+  idx = 0;
+  const textLines = [];
+  await runWatchMode(
+    { full: true, count: 4, intervalSec: 3, lang: 'en', noColor: true, json: false, maskIp: true },
+    {
+      platform: 'darwin',
+      env: {},
+      execFile: async () => ({ stdout: '' }),
+      registerSignals: false,
+      nowMs: () => fakeNowMs,
+      sleep: async (ms) => {
+        sleepIdx += 1;
+        fakeNowMs += sleepIdx === 2 ? 30_000 : ms;
+      },
+      log: (line) => textLines.push(line),
+      httpClient: async () => responses[idx++],
+    }
+  );
+  const fullText = textLines.join('\n');
+  assert.ok(fullText.includes('▲ DRIFT'), `Expected DRIFT label:\n${fullText}`);
+  assert.ok(fullText.includes('✖ JUMP'), `Expected JUMP label:\n${fullText}`);
+  assert.ok(fullText.includes('⚡ WAKE'), `Expected WAKE notice:\n${fullText}`);
+});

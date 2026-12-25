@@ -11,7 +11,9 @@ const execFileAsync = promisify(execFileCb);
 const require = createRequire(import.meta.url);
 const rules = require('../data/rules.json');
 
-export const TARGET_HOSTS = ['claude.ai', 'api.anthropic.com'];
+export const PRIMARY_HOSTS = ['claude.ai', 'api.anthropic.com'];
+export const AUX_HOSTS = ['assets-proxy.anthropic.com', 'console.anthropic.com', 'claude.com'];
+export const TARGET_HOSTS = [...PRIMARY_HOSTS, ...AUX_HOSTS];
 
 export const DOMESTIC_CN_DNS = new Set(rules.domesticCnDns);
 
@@ -258,7 +260,7 @@ export async function probeDnsEgress({ proxyUrl = null, timeoutMs = 5000 } = {},
   };
 }
 
-async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
+async function probeEndpoint({ host, proxyUrl, timeoutMs, full, isAux = false }, deps) {
   const dnsLookup = deps.dnsLookup || dns.lookup;
   const httpClient = deps.httpClient || requestUrl;
 
@@ -343,13 +345,14 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
   } else if (!reachable) {
     status = 'fail';
     issue = httpError === 'tls_error' ? 'tls_error' : 'unreachable';
-  } else if (timingMs !== null && timingMs > 2000) {
+  } else if (!isAux && timingMs !== null && timingMs > 2000) {
     status = 'warn';
     issue = 'high_latency';
   }
 
   return {
     host,
+    isAux,
     dnsChecked: full,
     dnsError,
     resolvedIps,
@@ -364,6 +367,28 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
     status,
     issue,
   };
+}
+
+async function probeStripeFakeIp({ timeoutMs }, deps) {
+  const dnsLookup = deps.dnsLookup || dns.lookup;
+  let timer;
+  try {
+    const records = await Promise.race([
+      dnsLookup('checkout.stripe.com', { all: true }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), Math.min(timeoutMs, 2500));
+      }),
+    ]);
+    const ips = (records || []).map((r) => classifyResolvedIp(r.address));
+    if (ips.length === 0) return { checked: true, hasFakeIp: null, split: false };
+    const hasFakeIp = ips.some((c) => c === 'fake_ip');
+    const hasPublic = ips.some((c) => c === 'public');
+    return { checked: true, hasFakeIp, split: !hasFakeIp && hasPublic };
+  } catch {
+    return { checked: false, hasFakeIp: null, split: false };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -382,6 +407,8 @@ export async function runDnsConnectivityCheck(
     return {
       offline,
       endpoints: [],
+      auxIssues: [],
+      stripeCheck: { checked: false, hasFakeIp: null, split: false },
       status: offlineDomestic ? 'warn' : 'info',
       hasFakeIp: false,
       hasHijack: false,
@@ -392,18 +419,49 @@ export async function runDnsConnectivityCheck(
     };
   }
 
+  const auxSet = new Set(AUX_HOSTS);
   const [endpoints, dnsEgress] = await Promise.all([
-    Promise.all(TARGET_HOSTS.map((host) => probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps))),
+    Promise.all(
+      TARGET_HOSTS.map((host) =>
+        probeEndpoint({ host, proxyUrl, timeoutMs, full, isAux: auxSet.has(host) }, deps)
+      )
+    ),
     full ? probeDnsEgress({ proxyUrl, timeoutMs }, deps) : null,
   ]);
 
-  const hasHijack = endpoints.some((e) => e.hasHijack);
-  const hasFakeIp = endpoints.some((e) => e.hasFakeIp);
-  const allFakeIp = endpoints.every(e => e.resolvedIps.length && e.resolvedIps.every(ip => ip.classification === 'fake_ip'));
-  const anyFail = endpoints.some((e) => e.status === 'fail');
-  const anyWarn = endpoints.some((e) => e.status === 'warn');
+  const primaryEndpoints = endpoints.filter((e) => !e.isAux);
+  const auxEndpoints = endpoints.filter((e) => e.isAux);
 
-  const rtts = endpoints.map((e) => e.timingMs).filter((v) => typeof v === 'number');
+  const hasHijack = primaryEndpoints.some((e) => e.hasHijack);
+  const hasFakeIp = primaryEndpoints.some((e) => e.hasFakeIp);
+  const allFakeIp =
+    primaryEndpoints.length > 0 &&
+    primaryEndpoints.every((e) => e.resolvedIps.length > 0 && e.resolvedIps.every((ip) => ip.classification === 'fake_ip'));
+  const primaryAllReachable =
+    primaryEndpoints.length === PRIMARY_HOSTS.length &&
+    primaryEndpoints.every((e) => e.reachable && !e.hasHijack);
+
+  const auxIssues = [];
+  if (primaryAllReachable) {
+    for (const ep of auxEndpoints) {
+      if (ep.hasHijack) {
+        auxIssues.push({ host: ep.host, reason: 'dns_hijack' });
+      } else if (!ep.reachable) {
+        auxIssues.push({ host: ep.host, reason: ep.issue || 'unreachable' });
+      } else if (full && allFakeIp && ep.resolvedIps.length > 0 && !ep.hasFakeIp) {
+        auxIssues.push({ host: ep.host, reason: 'fakeip_bypass' });
+      }
+    }
+  }
+
+  const stripeCheck = full && allFakeIp
+    ? await probeStripeFakeIp({ timeoutMs }, deps)
+    : { checked: false, hasFakeIp: null, split: false };
+
+  const anyFail = primaryEndpoints.some((e) => e.status === 'fail');
+  const anyWarn = primaryEndpoints.some((e) => e.status === 'warn') || auxIssues.length > 0;
+
+  const rtts = primaryEndpoints.map((e) => e.timingMs).filter((v) => typeof v === 'number');
   const maxRttMs = rtts.length > 0 ? Math.max(...rtts) : null;
 
   const hasDomesticOsDns = Boolean(systemDns.hasDomesticCn);
@@ -434,6 +492,8 @@ export async function runDnsConnectivityCheck(
   return {
     offline: false,
     endpoints,
+    auxIssues,
+    stripeCheck,
     status,
     hasFakeIp,
     hasHijack,

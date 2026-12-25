@@ -43,14 +43,17 @@ export async function probeWatchTick(
     const displayIp = maskIp ? maskIpAddr(rawIp) : rawIp;
 
     let state = 'ok';
+    let driftKind = null;
+    let fromCountry = null;
     if (regionStatus === 'unsupported') {
       state = 'leak';
-    } else if (
-      baseline &&
-      ((baseline.countryCode && countryCode && baseline.countryCode !== countryCode) ||
-        (baseline.rawIp && baseline.rawIp !== rawIp))
-    ) {
+    } else if (baseline && baseline.countryCode && countryCode && baseline.countryCode !== countryCode) {
       state = 'drift';
+      driftKind = 'country';
+      fromCountry = baseline.countryCode;
+    } else if (baseline && baseline.rawIp && baseline.rawIp !== rawIp) {
+      state = 'drift';
+      driftKind = 'ip';
     }
 
     return {
@@ -58,6 +61,8 @@ export async function probeWatchTick(
       clock,
       reachable: true,
       state,
+      driftKind,
+      fromCountry,
       rawIp,
       ip: displayIp,
       countryCode,
@@ -91,10 +96,16 @@ function formatWatchLine(tick, { lang, styler }) {
 
   if (tick.state === 'ok') {
     const msStr = tick.timingMs !== null ? ` (${tick.timingMs}ms)` : '';
-    return `${styler.dim(tick.clock)}  ${styler.green('● OK     ')}  ${tick.ip} (${loc})  ${styler.dim(t.ok + msStr)}`;
+    const wakeTag = tick.wakeCheck ? ` ${styler.cyan('[wake]')}` : '';
+    return `${styler.dim(tick.clock)}  ${styler.green('● OK     ')}  ${tick.ip} (${loc})  ${styler.dim(t.ok + msStr)}${wakeTag}`;
   }
   if (tick.state === 'drift') {
-    return `${styler.dim(tick.clock)}  ${styler.yellow('▲ DRIFT  ')}  ${tick.ip} (${loc})  ${styler.yellow(t.drift)}`;
+    if (tick.driftKind === 'country') {
+      const jumpMsg = typeof t.jump === 'function' ? t.jump(tick.fromCountry, tick.countryCode) : t.drift;
+      return `${styler.dim(tick.clock)}  ${styler.red('✖ JUMP   ')}  ${tick.ip} (${loc})  ${styler.red(jumpMsg)}`;
+    }
+    const ipMsg = t.driftIp || t.drift;
+    return `${styler.dim(tick.clock)}  ${styler.yellow('▲ DRIFT  ')}  ${tick.ip} (${loc})  ${styler.yellow(ipMsg)}`;
   }
   if (tick.state === 'leak') {
     return `${styler.dim(tick.clock)}  ${styler.red('✖ LEAK   ')}  ${tick.ip} (${loc})  ${styler.red(t.leak)}`;
@@ -173,14 +184,32 @@ export async function runWatchMode(options = {}, deps = {}) {
     process.on('SIGTERM', onSignal);
   }
 
+  const getNowMs = deps.nowMs || (() => Date.now());
   let baseline = null;
-  const stats = { ticks: 0, ok: 0, drifts: 0, leaks: 0, errors: 0, proxy_down: 0, timeout: 0, http_error: 0, unknown: 0 };
+  let wakeBurstRemaining = 0;
+  const stats = {
+    ticks: 0,
+    ok: 0,
+    drifts: 0,
+    countryDrifts: 0,
+    ipDrifts: 0,
+    wakeEvents: 0,
+    leaks: 0,
+    errors: 0,
+    proxy_down: 0,
+    timeout: 0,
+    http_error: 0,
+    unknown: 0,
+  };
   const MAX_CONTINUOUS_EVENTS = 500;
   const events = [];
 
   try {
     while (!stopped) {
       if (count > 0 && stats.ticks >= count) break;
+
+      const isWakeCheck = wakeBurstRemaining > 0;
+      if (wakeBurstRemaining > 0) wakeBurstRemaining -= 1;
 
       // Refresh OS proxy and TUN route between ticks. Without explicit proxy or active TUN, only --full probes direct.
       if (!envPinnedProxy && stats.ticks > 0) {
@@ -193,6 +222,7 @@ export async function runWatchMode(options = {}, deps = {}) {
         { full, allowTunDirect: !activeProxyUrl && tunActive, proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
         deps
       );
+      if (isWakeCheck) tick.wakeCheck = true;
 
       if (!baseline && tick.reachable && tick.rawIp && tick.regionStatus !== 'unsupported') {
         baseline = { rawIp: tick.rawIp, countryCode: tick.countryCode };
@@ -200,8 +230,11 @@ export async function runWatchMode(options = {}, deps = {}) {
 
       stats.ticks += 1;
       if (tick.state === 'ok') stats.ok += 1;
-      else if (tick.state === 'drift') stats.drifts += 1;
-      else if (tick.state === 'leak') stats.leaks += 1;
+      else if (tick.state === 'drift') {
+        stats.drifts += 1;
+        if (tick.driftKind === 'country') stats.countryDrifts += 1;
+        else stats.ipDrifts += 1;
+      } else if (tick.state === 'leak') stats.leaks += 1;
       else {
         stats.errors += 1;
         stats[tick.state] += 1;
@@ -216,6 +249,9 @@ export async function runWatchMode(options = {}, deps = {}) {
         colo: tick.colo,
         regionStatus: tick.regionStatus,
         timingMs: tick.timingMs,
+        ...(tick.driftKind ? { driftKind: tick.driftKind } : {}),
+        ...(tick.fromCountry ? { fromCountry: tick.fromCountry } : {}),
+        ...(isWakeCheck ? { wakeCheck: true } : {}),
         ...(tick.error ? { error: tick.error } : {}),
       };
       if (count > 0 || events.length < MAX_CONTINUOUS_EVENTS) {
@@ -229,7 +265,8 @@ export async function runWatchMode(options = {}, deps = {}) {
         log(JSON.stringify(publicTick));
       } else {
         let line = formatWatchLine(tick, { lang, styler });
-        if (tick.state === 'leak' && !noColor && process.stdout?.isTTY) {
+        const alertBell = tick.state === 'leak' || (tick.state === 'drift' && tick.driftKind === 'country');
+        if (alertBell && !noColor && process.stdout?.isTTY) {
           line += '\x07';
         }
         log(line);
@@ -237,7 +274,25 @@ export async function runWatchMode(options = {}, deps = {}) {
 
       if (count > 0 && stats.ticks >= count) break;
       if (!stopped) {
-        await sleep(intervalSec * 1000);
+        const waitMs = wakeBurstRemaining > 0 ? 1000 : intervalSec * 1000;
+        const beforeSleepMs = getNowMs();
+        await sleep(waitMs);
+        const elapsedMs = getNowMs() - beforeSleepMs;
+        if (!stopped && elapsedMs > waitMs * 2.5 + 2000) {
+          stats.wakeEvents += 1;
+          wakeBurstRemaining = 2;
+          if (!json) {
+            const wakeNow = deps.now ? deps.now() : new Date();
+            const pad2 = (n) => String(n).padStart(2, '0');
+            const wClock = wakeNow instanceof Date
+              ? `${pad2(wakeNow.getHours())}:${pad2(wakeNow.getMinutes())}:${pad2(wakeNow.getSeconds())}`
+              : String(wakeNow).slice(11, 19);
+            const wakeMsg = typeof t.wakeBurst === 'function'
+              ? t.wakeBurst(Math.round(elapsedMs / 1000))
+              : 'System wake detected; probing immediately';
+            log(`${styler.dim(wClock)}  ${styler.yellow('⚡ WAKE  ')}  ${styler.yellow(wakeMsg)}`);
+          }
+        }
       }
     }
   } finally {
