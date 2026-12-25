@@ -4,11 +4,18 @@ export const en = {
   scoreLabel: 'Health Score',
   coverage: {
     offline: 'Local checks only', incomplete: 'Incomplete checks', skipped: 'Not tested',
-    proxy: 'Proxy only. Direct, IPv6 and local DNS skipped.', reference: 'Third-party estimate',
+    proxy: 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.', reference: 'Third-party estimate',
     missing: 'Unverified', web_trace: 'Web exit', api_trace: 'API exit',
     env_proxy: 'terminal proxy', system_proxy: 'system proxy', pac: 'PAC rules',
     connectivity: 'connectivity', dns: 'DNS', ipv6: 'IPv6', settings: 'settings',
     upstream: 'upstream route', settings_proxy: 'proxy in settings',
+    hint_tun: 'TUN proxy detected; add --full to probe real exit, IPv6 & Fake-IP.',
+    hint_no_proxy: 'No explicit proxy detected; direct probes skipped. Add --full for full audit.',
+    hint_proxy_dns: 'Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.',
+    hint_proxy: 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.',
+    verdict_high: 'Verdict: High-risk leak or split found; fix red items below first.',
+    verdict_medium: 'Verdict: Usable with caveats; review yellow warnings below.',
+    verdict_low: 'Verdict: Verified checks look clean for Claude Web and Claude Code.',
   },
   grades: {
     low_risk: 'Low Risk',
@@ -64,7 +71,7 @@ export const en = {
   antiMythSummary:
     'OS timezone/locale differences do NOT require changing your clock or "warming up" accounts; avoid anti-detect browsers (clean standard profile is safer) and never share Cookies/Org ID with 3rd-party checkers.',
   footer:
-    'Read-only · --zh | --show-ip | --watch | --cleanup-check | --json',
+    'Read-only · --full | --watch | --cleanup-check | --show-ip | --zh',
   findings: {
     egress_probe_failed: {
       title: 'Could not determine public egress IP',
@@ -152,10 +159,12 @@ export const en = {
     proxy_split_system_vs_terminal: {
       title: 'Proxy split: Browser proxied, terminal direct',
       detail: (m) => `System proxy is ON (${m.sysCountry || '?'}) while terminal proxy env is empty (direct ${m.directCountry || '?'}). Claude Web works, but Claude Code leaks direct.`,
-      fix: (_m, platform) =>
-        platform === 'win32'
-          ? '$env:HTTPS_PROXY="http://127.0.0.1:<PORT>"; $env:HTTP_PROXY="http://127.0.0.1:<PORT>"'
-          : 'export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>',
+      fix: (m, platform) => {
+        const u = m?.sysUrl || 'http://127.0.0.1:<PORT>';
+        return platform === 'win32'
+          ? `$env:HTTPS_PROXY="${u}"; $env:HTTP_PROXY="${u}"`
+          : `export HTTPS_PROXY=${u} HTTP_PROXY=${u}`;
+      },
     },
     proxy_env_missing_tun_masked: {
       title: 'System proxy ON, terminal env vars unset',

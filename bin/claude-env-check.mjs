@@ -202,12 +202,26 @@ async function main() {
     return;
   }
 
-  const report = await runEnvCheck({
-    full: opts.full,
-    offline: opts.offline,
-    maskIp: opts.maskIp,
-    timeoutMs: opts.timeoutMs,
-  });
+  const showProgress = !opts.json && !opts.offline && Boolean(process.stderr.isTTY);
+  if (showProgress) {
+    const msg = opts.lang === 'en'
+      ? 'Checking egress, proxies & Anthropic connectivity...'
+      : '正在检测出口、代理与 Anthropic 连通性...';
+    process.stderr.write(opts.noColor ? msg : `\x1b[2m${msg}\x1b[0m`);
+  }
+  let report;
+  try {
+    report = await runEnvCheck({
+      full: opts.full,
+      offline: opts.offline,
+      maskIp: opts.maskIp,
+      timeoutMs: opts.timeoutMs,
+    });
+  } finally {
+    if (showProgress) {
+      process.stderr.write(opts.noColor ? `\r${' '.repeat(60)}\r` : '\r\x1b[K');
+    }
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));

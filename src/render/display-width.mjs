@@ -123,6 +123,30 @@ export function wrapText(str, maxWidth) {
     }
     const cw = charWidth(ch);
     if (currentW + cw > maxWidth) {
+      // Preserve short ASCII words & IPv4 literals (e.g. Claude, 8.8.8.8) intact across wrap boundaries
+      const isAsciiAlnum = (c) => /^[A-Za-z0-9]$/.test(c);
+      const isWordTok = (c) => /^[A-Za-z0-9.]$/.test(c);
+      const prevChar = current.length > 0 ? current[current.length - 1] : '';
+      const midWordOrIp =
+        (isAsciiAlnum(ch) && isWordTok(prevChar)) ||
+        (ch === '.' && /^[0-9]$/.test(prevChar));
+      let wordHandled = false;
+      if (midWordOrIp) {
+        let idx = current.length - 1;
+        while (idx > 0 && isWordTok(current[idx - 1])) idx -= 1;
+        const tokLen = current.length - idx;
+        if (idx > 0 && tokLen <= Math.floor(maxWidth * 0.45)) {
+          const head = current.slice(0, idx).replace(/\s+$/, '');
+          if (head) {
+            lines.push(head);
+            current = current.slice(idx) + ch;
+            currentW = displayWidth(current);
+            wordHandled = true;
+          }
+        }
+      }
+      if (wordHandled) continue;
+
       // Break nicely at last ASCII space only if very close to line end (avoids huge gaps on mixed CJK+URL lines)
       const lastSpace = current.lastIndexOf(' ');
       if (lastSpace > Math.floor(current.length * 0.72) && ch !== ' ' && !NO_LINE_START_PUNCT.has(ch)) {

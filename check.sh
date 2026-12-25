@@ -977,7 +977,11 @@ function is_no_line_start(ch) {
   return (ch == "。" || ch == "，" || ch == "、" || ch == "；" || ch == "：" || ch == "！" || ch == "？" || ch == "）" || ch == "》" || ch == "】" || ch == "」" || ch == "』" || ch == "”" || ch == "’" || ch == "." || ch == "," || ch == ";" || ch == ":" || ch == "!" || ch == "?" || ch == ")")
 }
 
-function wrap_emit(text, max_w, prefix, color_open, color_close, cont_prefix,   n, i, b, cp, ch, cw, c_len, c_ch, c_cw, cur_w, ls_idx, k, pop_cnt, mv_len, mv_ch, mv_cw, rem_len, rem_ch, rem_cw, rem_w, hd_str, active_p, emitted) {
+function is_ascii_word(ch) {
+  return (ch ~ /^[A-Za-z0-9.]$/)
+}
+
+function wrap_emit(text, max_w, prefix, color_open, color_close, cont_prefix,   n, i, b, cp, ch, cw, c_len, c_ch, c_cw, cur_w, ls_idx, ws_idx, word_w, k, pop_cnt, mv_len, mv_ch, mv_cw, rem_len, rem_ch, rem_cw, rem_w, hd_str, active_p, emitted) {
   gsub(/^[[:space:]]+|[[:space:]]+$/, "", text)
   if (text == "") return
   if (cont_prefix == "") cont_prefix = prefix
@@ -1022,6 +1026,35 @@ function wrap_emit(text, max_w, prefix, color_open, color_close, cont_prefix,   
         rem_len++; rem_ch[rem_len] = ch; rem_cw[rem_len] = cw; rem_w += cw
         c_len = rem_len; cur_w = rem_w
         for (k = 1; k <= c_len; k++) { c_ch[k] = rem_ch[k]; c_cw[k] = rem_cw[k] }
+      } else if (is_ascii_word(ch) && c_len >= 2 && is_ascii_word(c_ch[c_len])) {
+        ws_idx = c_len
+        while (ws_idx > 1 && is_ascii_word(c_ch[ws_idx - 1])) ws_idx--
+        word_w = 0
+        for (k = ws_idx; k <= c_len; k++) word_w += c_cw[k]
+        if (ws_idx > 1 && word_w + cw <= int(max_w * 0.45)) {
+          hd_str = ""
+          for (k = 1; k < ws_idx; k++) hd_str = hd_str c_ch[k]
+          gsub(/[[:space:]]+$/, "", hd_str)
+          if (hd_str != "") {
+            active_p = (emitted ? cont_prefix : prefix)
+            push_line(active_p color_open hd_str color_close)
+            emitted = 1
+          }
+          rem_len = 0; rem_w = 0
+          for (k = ws_idx; k <= c_len; k++) {
+            rem_len++; rem_ch[rem_len] = c_ch[k]; rem_cw[rem_len] = c_cw[k]; rem_w += c_cw[k]
+          }
+          rem_len++; rem_ch[rem_len] = ch; rem_cw[rem_len] = cw; rem_w += cw
+          c_len = rem_len; cur_w = rem_w
+          for (k = 1; k <= c_len; k++) { c_ch[k] = rem_ch[k]; c_cw[k] = rem_cw[k] }
+        } else {
+          hd_str = ""
+          for (k = 1; k <= c_len; k++) hd_str = hd_str c_ch[k]
+          active_p = (emitted ? cont_prefix : prefix)
+          push_line(active_p color_open hd_str color_close)
+          emitted = 1
+          c_len = 1; c_ch[1] = ch; c_cw[1] = cw; cur_w = cw
+        }
       } else if (is_no_line_start(ch) && c_len >= 2) {
         pop_cnt = 0; mv_len = 0
         while (c_len > 1 && is_no_line_start(c_ch[c_len]) && pop_cnt < 4) {
@@ -1130,7 +1163,15 @@ function sev_badge(st) {
   } else if (kind == "GLYPH_LINE") {
     st = f[2]; msg = f[3]
     sc = sev_color(st); gl = sev_glyph(st)
-    wrap_emit(msg, INNER_W - 2, sc gl C_RST " ", "", "")
+    wrap_emit(msg, INNER_W - 2, sc gl C_RST " ", "", "", "  ")
+  } else if (kind == "WARN_WRAP") {
+    wrap_emit(f[2], INNER_W - 2, C_YLW "▲ " C_RST, C_YLW, C_RST, "  ")
+  } else if (kind == "WRAP_CYAN") {
+    wrap_emit(f[2], INNER_W - 2, C_CYN "▸ " C_RST, C_CYN, C_RST, "  ")
+  } else if (kind == "VERDICT") {
+    st = f[2]; msg = f[3]
+    sc = sev_color(st)
+    push_line(sc trunc_w(msg, INNER_W) C_RST)
   } else if (kind == "TAG_ROW") {
     st = f[2]; tag = "[" f[3] "]"; path_txt = f[4]
     sc = sev_color(st)
@@ -2081,9 +2122,33 @@ HAS_LOCAL_GLOBAL_V6=0
 HAS_CN_GLOBAL_V6=0
 
 TMP_PROBE_DIR=""
+PROGRESS_SHOWN=0
+clear_progress() {
+  if [ "${PROGRESS_SHOWN:-0}" -eq 1 ]; then
+    if [ "$NO_COLOR_MODE" -eq 0 ]; then
+      printf '\r\033[K' >&2
+    else
+      printf '\r%60s\r' '' >&2
+    fi
+    PROGRESS_SHOWN=0
+  fi
+}
 if [ "$PROBE_ENABLED" -eq 1 ]; then
   TMP_PROBE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cec-probe.XXXXXX")"
-  trap 'rm -rf "${TMP_PROBE_DIR:-}"' EXIT
+  trap 'clear_progress; rm -rf "${TMP_PROBE_DIR:-}"' EXIT
+  if [ "$JSON_MODE" -eq 0 ] && [ "$OFFLINE_MODE" -eq 0 ] && [ "$WATCH_MODE" -eq 0 ] && [ "$CLEANUP_MODE" -eq 0 ] && [ -t 2 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      p_msg="Checking egress, proxies & Anthropic connectivity..."
+    else
+      p_msg="正在检测出口、代理与 Anthropic 连通性..."
+    fi
+    if [ "$NO_COLOR_MODE" -eq 0 ]; then
+      printf '\033[2m%s\033[0m' "$p_msg" >&2
+    else
+      printf '%s' "$p_msg" >&2
+    fi
+    PROGRESS_SHOWN=1
+  fi
 
   # Phase 1: run direct, env proxy, system proxy, and IPv6 probes concurrently
   p1_pids=""
@@ -2544,7 +2609,7 @@ probe_api_trace_to_file() {
 }
 
 if [ "$PROBE_ENABLED" -eq 0 ]; then
-  if [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
+  if [ "$OFFLINE_MODE" -eq 1 ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
     DNS_LEAK_STATUS="domestic_resolver"
     DNS_STATUS="warn"
   fi
@@ -2645,7 +2710,7 @@ else
     DNS_LEAK_STATUS=leak_mismatch
   elif [ "$DNS_FAKE_ONLY_COUNT" -eq 2 ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
     DNS_LEAK_STATUS=fakeip_domestic_underlying
-  elif [ -z "$DNS_RESOLVER_CC" ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
+  elif [ "$FULL_MODE" -eq 1 ] && [ -z "$DNS_RESOLVER_CC" ] && [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
     DNS_LEAK_STATUS=domestic_resolver
   elif [ -n "$DNS_RESOLVER_CC" ]; then
     DNS_LEAK_STATUS=clean
@@ -3235,13 +3300,15 @@ case "$PROXY_CODE" in
     ;;
   system_on_env_empty_split)
     if [ "$LANG_MODE" = "en" ]; then
+      fix_proxy_url="${SYS_URL_SAFE:-http://127.0.0.1:<PORT>}"
       add_finding "proxy_split_system_vs_terminal" \
         "System proxy is ON (${SYS_CC:-?}) while terminal proxy env is empty (direct ${DIRECT_CC:-?}). Claude Web works, but Claude Code leaks direct." \
-        "export HTTPS_PROXY=http://127.0.0.1:<PORT> HTTP_PROXY=http://127.0.0.1:<PORT>"
+        "export HTTPS_PROXY=${fix_proxy_url} HTTP_PROXY=${fix_proxy_url}"
     else
+      fix_proxy_url="${SYS_URL_SAFE:-http://127.0.0.1:<端口>}"
       add_finding "proxy_split_system_vs_terminal" \
         "系统代理已开启（出口 ${SYS_CC:-?}），但终端未设置 HTTP(S)_PROXY（直连出口 ${DIRECT_CC:-?}）。Claude 网页版正常，终端连接存在直连风险。" \
-        "export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>"
+        "export HTTPS_PROXY=${fix_proxy_url} HTTP_PROXY=${fix_proxy_url}"
     fi
     ;;
   system_on_env_empty_tun_masked|system_on_env_empty_unverified)
@@ -3681,7 +3748,7 @@ if [ "$LANG_MODE" = "en" ]; then
   T_SEC_FINDINGS="Findings & Fixes"
   T_SEC_MYTH="Reality Check"
   T_ANTI_MYTH="OS timezone/locale differences are normal and do NOT require changing your clock or anti-detect browsers (they often break TLS/cookies). Focus on preventing region/IPv6/DNS leaks, keeping browser & terminal on the same proxy, and never sharing Cookies or Org IDs."
-  T_FOOTER="Read-only · --watch | --cleanup-check | --en | --json"
+  T_FOOTER="Read-only · --full | --watch | --cleanup-check | --show-ip | --zh"
   L_EGRESS="Egress IP & ASN"
   L_IPV6="IPv6 Leak Guard"
   L_PROXY="Proxy Split Check"
@@ -3720,7 +3787,7 @@ else
   T_SEC_FINDINGS="风险与建议"
   T_SEC_MYTH="客观说明"
   T_ANTI_MYTH="本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。"
-  T_FOOTER="只读检测 · --watch | --cleanup-check | --en | --show-ip | --json"
+  T_FOOTER="只读零采集 · --full 完整 | --watch 监控 | --cleanup-check 残留 | --en"
   L_EGRESS="出口地区与归属"
   L_IPV6="IPv6 裸连泄露"
   L_PROXY="代理分流一致性"
@@ -3774,19 +3841,34 @@ else
   fi
 fi
 
-if [ "$SYS_PROXY_ENABLED" -eq 1 ]; then
-  SYS_TAG="${L_ON} (${SYS_URL_SAFE:-PAC})"
+compact_proxy_disp() {
+  printf '%s' "$1" | sed -E 's#^[Hh][Tt][Tt][Pp]://##'
+}
+
+if [ "$LANG_MODE" = "en" ]; then
+  S_OFF="OFF"; S_ON="ON"
 else
-  SYS_TAG="$L_OFF"
+  S_OFF="关"; S_ON="开"
+fi
+if [ "$SYS_PROXY_ENABLED" -eq 1 ]; then
+  SYS_TAG="$(compact_proxy_disp "${SYS_URL_SAFE:-}")"
+  [ -z "$SYS_TAG" ] && SYS_TAG="PAC"
+else
+  SYS_TAG="$S_OFF"
 fi
 if [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
-  ENV_TAG="${L_ON} (${ENV_PRIMARY_SAFE})"
+  ENV_TAG="$(compact_proxy_disp "${ENV_PRIMARY_SAFE:-}")"
+  [ -z "$ENV_TAG" ] && ENV_TAG="$S_ON"
 else
-  ENV_TAG="$L_OFF"
+  ENV_TAG="$S_OFF"
+fi
+TUN_ON=0
+if [ "$ACTIVE_SOURCE" = "tun_proxy" ] || [ "$TUN_ACTIVE" -eq 1 ]; then
+  TUN_ON=1
 fi
 V_PROXY_LINE="${L_PROXY_MODE}: OS=${SYS_TAG} | ENV=${ENV_TAG}"
-if [ "$ACTIVE_SOURCE" = "tun_proxy" ] || [ "$TUN_ACTIVE" -eq 1 ]; then
-  [ "$LANG_MODE" = "en" ] && V_PROXY_LINE="${V_PROXY_LINE} (TUN Proxy)" || V_PROXY_LINE="${V_PROXY_LINE} (TUN 透明代理)"
+if [ "$TUN_ON" -eq 1 ]; then
+  V_PROXY_LINE="${V_PROXY_LINE} | TUN=${S_ON}"
 fi
 
 EFF_PROXY_STATUS="$PROXY_STATUS"
@@ -3818,7 +3900,7 @@ else
     system_on_env_empty_split) [ "$LANG_MODE" = "en" ] && V_PROXY="Proxy split: Browser proxied, terminal direct" || V_PROXY="浏览器走了代理，但终端直连（分流分裂）" ;;
     system_on_env_empty_tun_masked|system_on_env_empty_unverified) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy ON, terminal env vars unset" || V_PROXY="系统代理已开但终端环境变量为空" ;;
     *unreachable) [ "$LANG_MODE" = en ] && V_PROXY="Proxy probe failed" || V_PROXY="代理探测失败" ;;
-    unverified) [ "$LANG_MODE" = en ] && V_PROXY="Not verified" || V_PROXY="未验证" ;;
+    unverified) [ "$LANG_MODE" = en ] && V_PROXY="Not tested" || V_PROXY="未检测" ;;
     system_env_region_mismatch) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy and terminal proxy exit in different countries" || V_PROXY="系统代理与终端代理出口地区不一致" ;;
     env_on_system_off_direct_unsupported) [ "$LANG_MODE" = "en" ] && V_PROXY="Terminal proxy ON, OS system proxy OFF" || V_PROXY="仅终端设置了代理，系统代理未开启" ;;
     *) [ "$LANG_MODE" = "en" ] && V_PROXY="System proxy ON, terminal env vars unset" || V_PROXY="系统代理已开但终端环境变量为空" ;;
@@ -3831,9 +3913,9 @@ coverage_label() {
     offline) [ "$LANG_MODE" = en ] && printf %s 'Local checks only' || printf %s '仅本地检查' ;;
     incomplete) [ "$LANG_MODE" = en ] && printf %s 'Incomplete checks' || printf %s '检测不完整' ;;
     skipped) [ "$LANG_MODE" = en ] && printf %s 'Not tested' || printf %s '未检测' ;;
-    proxy) [ "$LANG_MODE" = en ] && printf %s 'Proxy only. Direct, IPv6 and local DNS skipped.' || printf %s '仅显式代理，已跳过直连、IPv6和本地DNS' ;;
+    proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.' || printf %s '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检' ;;
     reference) [ "$LANG_MODE" = en ] && printf %s 'Third-party estimate' || printf %s '第三方参考' ;;
-    missing) [ "$LANG_MODE" = en ] && printf %s 'Unverified' || printf %s '未验证' ;;
+    missing) [ "$LANG_MODE" = en ] && printf %s 'Unverified' || printf %s '未核验项' ;;
     web_trace) [ "$LANG_MODE" = en ] && printf %s 'Web exit' || printf %s '网页出口' ;;
     api_trace) [ "$LANG_MODE" = en ] && printf %s 'API exit' || printf %s 'API出口' ;;
     env_proxy) [ "$LANG_MODE" = en ] && printf %s 'terminal proxy' || printf %s '终端代理' ;;
@@ -3845,6 +3927,13 @@ coverage_label() {
     settings) [ "$LANG_MODE" = en ] && printf %s 'settings' || printf %s '配置文件' ;;
     upstream) [ "$LANG_MODE" = en ] && printf %s 'upstream route' || printf %s '上游链路' ;;
     settings_proxy) [ "$LANG_MODE" = en ] && printf %s 'proxy in settings' || printf %s '配置文件中的代理' ;;
+    hint_tun) [ "$LANG_MODE" = en ] && printf %s 'TUN proxy detected; add --full to probe real exit, IPv6 & Fake-IP.' || printf %s '检测到 TUN 透明代理，默认跳过直连；加 --full 测真实出口/IPv6/Fake-IP' ;;
+    hint_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No explicit proxy detected; direct probes skipped. Add --full for full audit.' || printf %s '未检测到显式代理，默认跳过直连防泄露；代理就绪后加 --full 完整体检' ;;
+    hint_proxy_dns) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.' || printf %s '安全代理模式（跳过直连/IPv6/Fake-IP）；加 --full 核实国内 DNS 接管' ;;
+    hint_proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.' || printf %s '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检' ;;
+    verdict_high) [ "$LANG_MODE" = en ] && printf %s 'Verdict: High-risk leak or split found; fix red items below first.' || printf %s '结论: 存在高危泄露或分流雷区，建议先修复下方红色项再登录。' ;;
+    verdict_medium) [ "$LANG_MODE" = en ] && printf %s 'Verdict: Usable with caveats; review yellow warnings below.' || printf %s '结论: 可用但存在扣分风险，建议优先处理下方黄色注意项。' ;;
+    verdict_low) [ "$LANG_MODE" = en ] && printf %s 'Verdict: Verified checks look clean for Claude Web and Claude Code.' || printf %s '结论: 已测项健康，可放心使用 Claude 网页版与 Claude Code。' ;;
     *) printf %s "$1" ;;
   esac
   # END GENERATED coverage
@@ -3859,10 +3948,13 @@ if [ -n "$MISSING" ]; then
   else
     [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
     for key in ${MISSING//,/ }; do
+      if [ "$MODE" = proxy ] && [ "$ACTIVE_OK" -eq 0 ]; then
+        case "$key" in web_trace|api_trace|connectivity) continue ;; esac
+      fi
       MISSING_LABELS="${MISSING_LABELS:+$MISSING_LABELS$joiner}$(coverage_label "$key")"
     done
   fi
-  if [ "$GRADE" = low_risk ]; then
+  if [ "$GRADE" != high_risk ]; then
     DISPLAY_GRADE=incomplete
     T_GRADE="$COVERAGE_NOTE"
     COVERAGE_NOTE=""
@@ -3875,17 +3967,61 @@ fi
 [ "$ACTIVE_EVIDENCE" = reference ] && V_ACTIVE="$(coverage_label reference) · $V_ACTIVE"
 V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
 
+VERDICT_ST=""
+VERDICT_TXT=""
+if [ "$GRADE" = "high_risk" ]; then
+  VERDICT_ST="fail"; VERDICT_TXT="$(coverage_label verdict_high)"
+elif [ "$GRADE" = "medium_risk" ]; then
+  VERDICT_ST="warn"; VERDICT_TXT="$(coverage_label verdict_medium)"
+elif [ -z "$MISSING" ]; then
+  VERDICT_ST="pass"; VERDICT_TXT="$(coverage_label verdict_low)"
+fi
+
+HINT_KEY=""
+if [ "$MODE" = proxy ]; then
+  if [ "$ACTIVE_OK" -eq 0 ]; then
+    [ "$TUN_ON" -eq 1 ] && HINT_KEY="hint_tun" || HINT_KEY="hint_no_proxy"
+  elif [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
+    HINT_KEY="hint_proxy_dns"
+  else
+    HINT_KEY="hint_proxy"
+  fi
+fi
+
+SORTED_FINDINGS=""
+if [ -n "$FINDINGS_RAW" ]; then
+  SORTED_FINDINGS="$(printf '%s\n' "$FINDINGS_RAW" | LC_ALL=C awk -F'\037' '
+    NF > 0 {
+      rank = ($2 == "fail" ? 0 : ($2 == "warn" ? 1 : ($2 == "info" ? 2 : 3)))
+      pts = ($3 + 0)
+      printf "%d\t%04d\t%06d\t%s\n", rank, 9999 - pts, NR, $0
+    }
+  ' | LC_ALL=C sort -t "$(printf '\t')" -k1,1n -k2,2n -k3,3n | cut -f4-)"
+fi
+
+clear_progress
+
 # Feed structured lines to reusable 74-column CJK-accurate Unicode box renderer
 {
   printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$T_TITLE" "$US_SEP" "$VERSION"
   printf 'DIM%s%s\n' "$US_SEP" "$T_SUBTITLE"
   printf 'SEP\n'
   printf 'SCORE%s%s%s%d%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE" "$US_SEP" "$DISPLAY_GRADE" "$US_SEP" "$T_GRADE"
-  [ -n "$COVERAGE_NOTE" ] && printf 'STATUS_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$COVERAGE_NOTE"
-  [ -n "$MISSING_LABELS" ] && printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$(coverage_label missing) · $MISSING_LABELS"
-  [ "$MODE" = proxy ] && printf 'DIM%s%s\n' "$US_SEP" "$(coverage_label proxy)"
+  [ -n "$VERDICT_TXT" ] && printf 'VERDICT%s%s%s%s\n' "$US_SEP" "$VERDICT_ST" "$US_SEP" "$VERDICT_TXT"
   printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
   printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
+  [ -n "$HINT_KEY" ] && printf 'WRAP_CYAN%s%s\n' "$US_SEP" "$(coverage_label "$HINT_KEY")"
+  if [ -n "$MISSING" ] && [ "$OFFLINE_MODE" -eq 0 ]; then
+    if [ "$GRADE" = "high_risk" ]; then
+      if [ -n "$MISSING_LABELS" ]; then
+        printf 'WARN_WRAP%s%s\n' "$US_SEP" "$(coverage_label incomplete) · $(coverage_label missing): ${MISSING_LABELS}"
+      else
+        printf 'WARN_WRAP%s%s\n' "$US_SEP" "$(coverage_label incomplete)"
+      fi
+    elif [ -n "$MISSING_LABELS" ]; then
+      printf 'WRAP_DIM%s%s\n' "$US_SEP" "$(coverage_label missing): ${MISSING_LABELS}"
+    fi
+  fi
   printf 'SEP\n'
   printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_CHECKS"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EGRESS_STATUS" "$US_SEP" "$L_EGRESS" "$US_SEP" "$V_EGRESS"
@@ -3893,14 +4029,14 @@ V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$EFF_PROXY_STATUS" "$US_SEP" "$L_PROXY" "$US_SEP" "$V_PROXY"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$DNS_STATUS" "$US_SEP" "$L_DNS" "$US_SEP" "$V_DNS"
   printf 'ROW%s%s%s%s%s%s\n' "$US_SEP" "$ENV_STATUS" "$US_SEP" "$L_ENV" "$US_SEP" "$V_ENV"
-  if [ -n "$FINDINGS_RAW" ]; then
+  if [ -n "$SORTED_FINDINGS" ]; then
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$T_SEC_FINDINGS"
     while IFS= read -r row; do
       [ -z "$row" ] && continue
       printf 'FINDING%s%s\n' "$US_SEP" "$row"
     done <<EOF_FINDINGS_TXT
-$FINDINGS_RAW
+$SORTED_FINDINGS
 EOF_FINDINGS_TXT
   fi
   if [ "$TZ_MISMATCH" -eq 1 ] || [ "$HAS_WARN_OR_FAIL" -eq 1 ]; then

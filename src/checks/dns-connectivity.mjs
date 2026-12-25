@@ -378,16 +378,17 @@ export async function runDnsConnectivityCheck(
   const systemDns = await detectSystemDnsServers(deps);
 
   if (offline || (!full && !proxyUrl)) {
+    const offlineDomestic = offline && systemDns.hasDomesticCn;
     return {
       offline,
       endpoints: [],
-      status: systemDns.hasDomesticCn ? 'warn' : 'info',
+      status: offlineDomestic ? 'warn' : 'info',
       hasFakeIp: false,
       hasHijack: false,
       maxRttMs: null,
       systemDns,
       dnsEgress: null,
-      leakStatus: systemDns.hasDomesticCn ? 'domestic_resolver' : 'unverified',
+      leakStatus: offlineDomestic ? 'domestic_resolver' : 'unverified',
     };
   }
 
@@ -417,7 +418,7 @@ export async function runDnsConnectivityCheck(
     hasDomesticOsDns
   ) {
     leakStatus = 'leak_mismatch';
-  } else if (!allFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
+  } else if (full && !allFakeIp && hasDomesticOsDns && !dnsEgress?.countryCode) {
     leakStatus = 'domestic_resolver';
   } else if (allFakeIp && hasDomesticOsDns) {
     leakStatus = 'fakeip_domestic_underlying';

@@ -4,11 +4,18 @@ export const zh = {
   scoreLabel: '健康评分',
   coverage: {
     offline: '仅本地检查', incomplete: '检测不完整', skipped: '未检测',
-    proxy: '仅显式代理，已跳过直连、IPv6和本地DNS', reference: '第三方参考',
-    missing: '未验证', web_trace: '网页出口', api_trace: 'API出口',
+    proxy: '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检', reference: '第三方参考',
+    missing: '未核验项', web_trace: '网页出口', api_trace: 'API出口',
     env_proxy: '终端代理', system_proxy: '系统代理', pac: 'PAC规则',
     connectivity: '站点连通性', dns: 'DNS', ipv6: 'IPv6', settings: '配置文件',
     upstream: '上游链路', settings_proxy: '配置文件中的代理',
+    hint_tun: '检测到 TUN 透明代理，默认跳过直连；加 --full 测真实出口/IPv6/Fake-IP',
+    hint_no_proxy: '未检测到显式代理，默认跳过直连防泄露；代理就绪后加 --full 完整体检',
+    hint_proxy_dns: '安全代理模式（跳过直连/IPv6/Fake-IP）；加 --full 核实国内 DNS 接管',
+    hint_proxy: '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检',
+    verdict_high: '结论: 存在高危泄露或分流雷区，建议先修复下方红色项再登录。',
+    verdict_medium: '结论: 可用但存在扣分风险，建议优先处理下方黄色注意项。',
+    verdict_low: '结论: 已测项健康，可放心使用 Claude 网页版与 Claude Code。',
   },
   grades: {
     low_risk: '低风险（已检测项）',
@@ -64,7 +71,7 @@ export const zh = {
   antiMythSummary:
     '本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。',
   footer:
-    '只读·默认遮罩IP · --en | --watch 出口监测 | --cleanup-check 残留',
+    '只读零采集 · --full 完整 | --watch 监控 | --cleanup-check 残留 | --en',
   findings: {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',
@@ -154,10 +161,12 @@ export const zh = {
     proxy_split_system_vs_terminal: {
       title: '浏览器走了代理，但终端直连（分流分裂）',
       detail: (m) => `系统代理已开启（出口 ${m.sysCountry || '?'}），但终端未设置 HTTP(S)_PROXY（直连出口 ${m.directCountry || '?'}）。Claude 网页版正常，终端连接存在直连风险。`,
-      fix: (_m, platform) =>
-        platform === 'win32'
-          ? '$env:HTTPS_PROXY="http://127.0.0.1:<端口>"; $env:HTTP_PROXY="http://127.0.0.1:<端口>"'
-          : 'export HTTPS_PROXY=http://127.0.0.1:<端口> HTTP_PROXY=http://127.0.0.1:<端口>',
+      fix: (m, platform) => {
+        const u = m?.sysUrl || 'http://127.0.0.1:<端口>';
+        return platform === 'win32'
+          ? `$env:HTTPS_PROXY="${u}"; $env:HTTP_PROXY="${u}"`
+          : `export HTTPS_PROXY=${u} HTTP_PROXY=${u}`;
+      },
     },
     proxy_env_missing_tun_masked: {
       title: '系统代理已开但终端环境变量为空',

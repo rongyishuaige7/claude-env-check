@@ -80,25 +80,33 @@ export function renderTerminalReport(report, options = {}) {
   pushLine(s.dim(truncateToWidth(t.subtitle, INNER_WIDTH)));
   lines.push(midBorder);
 
-  // Score Summary
-  const gColor = gradeColor(report.grade, s);
-  const scoreStr = gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
-  const barStr = buildProgressBar(report.score, s, report.grade);
-  const verdictStr = gColor(s.bold(t.grades[report.grade] || report.grade));
+  // Score Summary (always keep 16-block progress bar; preserve red on high_risk)
   const incomplete = report.coverage?.complete === false;
+  const barGrade = incomplete && report.grade !== 'high_risk' ? 'medium_risk' : report.grade;
+  const gColor = gradeColor(barGrade, s);
+  const scoreStr = gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
+  const barStr = buildProgressBar(report.score, s, barGrade);
   const label = report.offline ? t.coverage.offline : t.coverage.incomplete;
-  if (incomplete && report.grade === 'low_risk') {
-    pushLine(s.yellow(label + ' · ' + report.score + ' / 100'));
-  } else {
-    pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
-    if (incomplete) pushLine(s.yellow(label));
+  const verdictLabel = incomplete && report.grade !== 'high_risk'
+    ? label
+    : (t.grades[report.grade] || report.grade);
+  const verdictStr = gColor(s.bold(verdictLabel));
+  pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
+
+  // One-line actionable TL;DR verdict
+  const tldrText =
+    report.grade === 'high_risk'
+      ? t.coverage.verdict_high
+      : report.grade === 'medium_risk'
+        ? t.coverage.verdict_medium
+        : !incomplete
+          ? t.coverage.verdict_low
+          : null;
+  if (tldrText) {
+    const tldrCol = report.grade === 'high_risk' ? s.red : report.grade === 'medium_risk' ? s.yellow : s.green;
+    pushLine(tldrCol(truncateToWidth(tldrText, INNER_WIDTH)));
   }
-  if (incomplete && !report.offline) {
-    const names = report.coverage.missing.map(key => t.coverage[key] || key);
-    const detail = t.coverage.missing + ' · ' + names.join(lang === 'en' ? ', ' : '、');
-    for (const line of wrapText(detail, INNER_WIDTH)) pushLine(s.yellow(line));
-  }
-  if (report.mode === 'proxy') pushLine(s.dim(t.coverage.proxy));
+
   // Metadata summary lines
   const egress = report.checks.egress;
   const proxy = report.checks.proxy;
@@ -120,16 +128,54 @@ export function renderTerminalReport(report, options = {}) {
     `${s.dim(t.labels.activePath + ':')} ${truncateToWidth(activeDesc, INNER_WIDTH - displayWidth(t.labels.activePath) - 2)}`
   );
 
+  const compactUrl = (u) => (u ? String(u).replace(/^http:\/\//i, '') : '');
+  const offShort = lang === 'en' ? 'OFF' : '关';
+  const onShort = lang === 'en' ? 'ON' : '开';
   const sysTag = proxy.config.system.enabled
-    ? `${t.labels.on} (${proxy.config.system.url || 'PAC'})`
-    : t.labels.off;
+    ? (compactUrl(proxy.config.system.url) || 'PAC')
+    : offShort;
   const envTag = proxy.config.env.enabled
-    ? `${t.labels.on} (${proxy.config.env.primary})`
-    : t.labels.off;
-  const tunSuffix =
-    egress.activeSource === 'tun_proxy' || proxy.tunActive ? ` (${t.egressSources.tun_proxy})` : '';
-  const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunSuffix}`;
+    ? (compactUrl(proxy.config.env.primary) || onShort)
+    : offShort;
+  const tunOn = Boolean(egress.activeSource === 'tun_proxy' || proxy.tunActive);
+  const tunPart = tunOn ? ` | TUN=${onShort}` : '';
+  const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunPart}`;
   pushLine(s.dim(truncateToWidth(proxyLine, INNER_WIDTH)));
+
+  // Actionable mode / coverage guidance (localized, never raw internal keys)
+  if (report.mode === 'proxy') {
+    const hintKey = !active?.ok
+      ? (tunOn ? 'hint_tun' : 'hint_no_proxy')
+      : report.checks.dns?.systemDns?.hasDomesticCn
+        ? 'hint_proxy_dns'
+        : 'hint_proxy';
+    const hintText = t.coverage[hintKey] || t.coverage.proxy;
+    const hintLines = wrapText(hintText, INNER_WIDTH - 2);
+    for (let i = 0; i < hintLines.length; i++) {
+      pushLine(s.cyan(`${i === 0 ? '▸ ' : '  '}${hintLines[i]}`));
+    }
+  }
+  if (incomplete && !report.offline) {
+    const rawMissing = Array.isArray(report.coverage?.missing) ? report.coverage.missing : [];
+    const filteredMissing =
+      report.mode === 'proxy' && !active?.ok
+        ? rawMissing.filter((k) => !['web_trace', 'api_trace', 'connectivity'].includes(k))
+        : rawMissing;
+    const names = filteredMissing.map((key) => t.coverage[key] || key);
+    if (report.grade === 'high_risk') {
+      const prefix = `${statusGlyph('warn')} `;
+      const text = names.length > 0
+        ? `${t.coverage.incomplete} · ${t.coverage.missing}: ${names.join(lang === 'en' ? ', ' : '、')}`
+        : t.coverage.incomplete;
+      const wrapped = wrapText(text, INNER_WIDTH - 2);
+      for (let i = 0; i < wrapped.length; i++) {
+        pushLine(s.yellow(`${i === 0 ? prefix : '  '}${wrapped[i]}`));
+      }
+    } else if (names.length > 0) {
+      const detail = `${t.coverage.missing}: ${names.join(lang === 'en' ? ', ' : '、')}`;
+      for (const line of wrapText(detail, INNER_WIDTH)) pushLine(s.dim(line));
+    }
+  }
 
   lines.push(midBorder);
 
@@ -173,7 +219,9 @@ export function renderTerminalReport(report, options = {}) {
       ? 'fail'
       : webApiSplit?.status === 'warn' || proxy.status === 'warn' || hasProxySubWarn
         ? 'warn'
-        : 'pass';
+        : proxy.status === 'info'
+          ? 'info'
+          : 'pass';
   const proxyOkText =
     egress.activeSource === 'tun_proxy' || proxy.tunActive ? t.labels.tunActive : `${t.labels.proxyMode} OK`;
 
@@ -206,8 +254,11 @@ export function renderTerminalReport(report, options = {}) {
     proxyWarnTitle = t.findings.tun_not_active.title;
   }
 
-  const proxySummary = effectiveProxyStatus === 'pass'
-    ? (proxy.code === 'unverified' ? t.coverage.skipped : proxyOkText) : proxyWarnTitle;
+  const proxySummary = effectiveProxyStatus === 'info'
+    ? t.coverage.skipped
+    : effectiveProxyStatus === 'pass'
+      ? (proxy.code === 'unverified' ? t.coverage.skipped : proxyOkText)
+      : proxyWarnTitle;
   pushLine(formatRow({ status: effectiveProxyStatus, label: t.labels.proxy, value: proxySummary, s, t }));
 
   // 4. DNS & Connectivity
@@ -231,12 +282,20 @@ export function renderTerminalReport(report, options = {}) {
   const envVal = `${envCheck.localTimezone} (${envCheck.localLocale})`;
   pushLine(formatRow({ status: envCheck.status, label: t.labels.env, value: envVal, s, t }));
 
-  // Findings & Fixes
+  // Findings & Fixes (sorted by severity: fail -> warn -> info, then descending deduction)
   if (report.findings.length > 0) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.findings));
 
-    for (const f of report.findings) {
+    const sevRank = { fail: 0, warn: 1, info: 2, pass: 3 };
+    const sortedFindings = [...report.findings].sort((a, b) => {
+      const ra = sevRank[a.severity] ?? 9;
+      const rb = sevRank[b.severity] ?? 9;
+      if (ra !== rb) return ra - rb;
+      return (b.deduction || 0) - (a.deduction || 0);
+    });
+
+    for (const f of sortedFindings) {
       const copy = t.findings[f.id];
       if (!copy) continue;
 

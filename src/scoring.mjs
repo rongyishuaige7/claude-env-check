@@ -125,6 +125,7 @@ export function computeScoreAndFindings({
       deduct('proxy_split_system_vs_terminal', {
         directCountry: proxySplit.directCountry,
         sysCountry: proxySplit.sysCountry,
+        sysUrl: proxySplit.sysUrl || null,
       });
     } else if (
       proxySplit.code === 'system_on_env_empty_tun_masked' ||

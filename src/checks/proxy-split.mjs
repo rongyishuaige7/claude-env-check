@@ -657,6 +657,7 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
         envOn,
         directCountry,
         sysCountry,
+        sysUrl: proxyConfig?.system?.url || null,
         ...extra,
       };
     }
