@@ -8,7 +8,7 @@ import { getMessages } from './i18n/index.mjs';
 import { parseCloudflareTrace } from './checks/egress-ip.mjs';
 
 export async function probeWatchTick(
-  { full = false, proxyUrl = null, timeoutMs = 4000, maskIp = true, baseline = null } = {},
+  { full = false, allowTunDirect = false, proxyUrl = null, timeoutMs = 4000, maskIp = true, baseline = null } = {},
   deps = {}
 ) {
   const httpClient = deps.httpClient || requestUrl;
@@ -22,7 +22,7 @@ export async function probeWatchTick(
 
   let failure = 'unknown';
   try {
-    if (!proxyUrl && !full) {
+    if (!proxyUrl && !full && !allowTunDirect) {
       failure = 'proxy_down';
       throw new Error('No explicit proxy');
     }
@@ -127,13 +127,16 @@ export async function runWatchMode(options = {}, deps = {}) {
   const initialProxyConfig = await detectProxyConfig(deps);
   const envPinnedProxy = initialProxyConfig.env?.rawPrimary || null;
   let activeProxyUrl = envPinnedProxy || initialProxyConfig.system?.rawUrl || null;
+  let tunActive = Boolean(initialProxyConfig.tun?.active);
   const modeLabel = initialProxyConfig.env?.enabled
     ? 'ENV Proxy'
     : activeProxyUrl
       ? 'System Proxy'
-      : !full ? t.proxy_down : initialProxyConfig.tun?.active
+      : tunActive
         ? `TUN (${initialProxyConfig.tun.iface})`
-        : 'Direct / TUN';
+        : !full
+          ? t.proxy_down
+          : 'Direct / TUN';
 
   if (!json) {
     log(styler.bold(t.banner));
@@ -179,14 +182,15 @@ export async function runWatchMode(options = {}, deps = {}) {
     while (!stopped) {
       if (count > 0 && stats.ticks >= count) break;
 
-      // Refresh system proxy settings between ticks. Only full mode permits a direct probe.
+      // Refresh OS proxy and TUN route between ticks. Without explicit proxy or active TUN, only --full probes direct.
       if (!envPinnedProxy && stats.ticks > 0) {
         const refreshed = await detectProxyConfig(deps);
         activeProxyUrl = refreshed.system?.rawUrl || null;
+        tunActive = Boolean(refreshed.tun?.active);
       }
 
       const tick = await probeWatchTick(
-        { full, proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
+        { full, allowTunDirect: !activeProxyUrl && tunActive, proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
         deps
       );
 

@@ -80,14 +80,27 @@ export function renderTerminalReport(report, options = {}) {
   pushLine(s.dim(truncateToWidth(t.subtitle, INNER_WIDTH)));
   lines.push(midBorder);
 
-  // Score Summary (always keep 16-block progress bar; only replace low_risk label when incomplete)
+  // Metadata refs needed for unscored network-skipped detection
+  const egress = report.checks.egress;
+  const proxy = report.checks.proxy;
+  const active = egress.active;
+
+  // Score Summary: never display a misleading 100/100 full solid bar when zero network checks ran
   const incomplete = report.coverage?.complete === false;
+  const noNetworkProbe = Boolean(report.offline || egress.activeSource === 'unverified');
+  const unscored = noNetworkProbe && report.grade === 'low_risk' && report.score === 100;
   const barGrade = incomplete && report.grade === 'low_risk' ? 'medium_risk' : report.grade;
-  const gColor = gradeColor(barGrade, s);
-  const scoreStr = gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
-  const barStr = buildProgressBar(report.score, s, barGrade);
-  const label = report.offline ? t.coverage.offline : t.coverage.incomplete;
-  const verdictLabel = incomplete && report.grade === 'low_risk'
+  const gColor = unscored ? s.yellow : gradeColor(barGrade, s);
+  const scoreStr = unscored
+    ? s.dim(s.bold(' -- / 100'))
+    : gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
+  const barStr = unscored
+    ? s.gray('░'.repeat(16))
+    : buildProgressBar(report.score, s, barGrade);
+  const label = report.offline
+    ? (unscored ? t.coverage.offline_unscored : t.coverage.offline)
+    : (unscored ? t.coverage.unscored : t.coverage.incomplete);
+  const verdictLabel = unscored || (incomplete && report.grade === 'low_risk')
     ? label
     : (t.grades[report.grade] || report.grade);
   const verdictStr = gColor(s.bold(verdictLabel));
@@ -106,11 +119,6 @@ export function renderTerminalReport(report, options = {}) {
     const tldrCol = report.grade === 'high_risk' ? s.red : report.grade === 'medium_risk' ? s.yellow : s.green;
     pushLine(tldrCol(truncateToWidth(tldrText, INNER_WIDTH)));
   }
-
-  // Metadata summary lines
-  const egress = report.checks.egress;
-  const proxy = report.checks.proxy;
-  const active = egress.active;
 
   let activeDesc = t.labels.offlineTag;
   if (!report.offline) {
@@ -146,9 +154,11 @@ export function renderTerminalReport(report, options = {}) {
   if (report.mode === 'proxy') {
     const hintKey = !active?.ok
       ? (tunOn ? 'hint_tun' : 'hint_no_proxy')
-      : report.checks.dns?.systemDns?.hasDomesticCn
-        ? 'hint_proxy_dns'
-        : 'hint_proxy';
+      : egress.activeSource === 'tun_proxy'
+        ? 'hint_tun_probed'
+        : report.checks.dns?.systemDns?.hasDomesticCn
+          ? 'hint_proxy_dns'
+          : 'hint_proxy';
     const hintText = t.coverage[hintKey] || t.coverage.proxy;
     const hintLines = wrapText(hintText, INNER_WIDTH - 2);
     for (let i = 0; i < hintLines.length; i++) {
@@ -156,17 +166,24 @@ export function renderTerminalReport(report, options = {}) {
     }
   }
   if (incomplete) {
-    if (report.offline) {
+    const rawMissing = Array.isArray(report.coverage?.missing) ? report.coverage.missing : [];
+    if (noNetworkProbe) {
+      const localNames = rawMissing.filter((k) => k === 'settings').map((k) => t.coverage[k] || k);
       if (report.grade !== 'low_risk') {
-        pushLine(s.yellow(`${statusGlyph('warn')} ${t.coverage.offline}`));
+        const base = report.offline ? t.coverage.offline : t.coverage.unscored;
+        const text = localNames.length > 0
+          ? `${base} · ${t.coverage.missing}: ${localNames.join(lang === 'en' ? ', ' : '、')}`
+          : base;
+        const wrapped = wrapText(text, INNER_WIDTH - 2);
+        for (let i = 0; i < wrapped.length; i++) {
+          pushLine(s.yellow(`${i === 0 ? `${statusGlyph('warn')} ` : '  '}${wrapped[i]}`));
+        }
+      } else if (localNames.length > 0) {
+        const detail = `${t.coverage.missing}: ${localNames.join(lang === 'en' ? ', ' : '、')}`;
+        for (const line of wrapText(detail, INNER_WIDTH)) pushLine(s.dim(line));
       }
     } else {
-      const rawMissing = Array.isArray(report.coverage?.missing) ? report.coverage.missing : [];
-      const filteredMissing =
-        report.mode === 'proxy' && !active?.ok
-          ? rawMissing.filter((k) => !['web_trace', 'api_trace', 'connectivity'].includes(k))
-          : rawMissing;
-      const names = filteredMissing.map((key) => t.coverage[key] || key);
+      const names = rawMissing.map((key) => t.coverage[key] || key);
       if (report.grade !== 'low_risk') {
         const prefix = `${statusGlyph('warn')} `;
         const text = names.length > 0

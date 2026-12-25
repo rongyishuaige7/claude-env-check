@@ -462,8 +462,13 @@ export function evaluateWebApiSplit(active, apiTrace) {
  * @param {{ proxyConfig: any, timeoutMs?: number, offline?: boolean }} input
  * @param {{ httpClient?: typeof requestUrl }} [deps]
  */
-export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline = false, full = false }, deps = {}) {
-  if (offline || (!full && !proxyConfig?.env?.rawPrimary && !proxyConfig?.system?.rawUrl)) {
+export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline = false, full = false, allowTunDirect = false }, deps = {}) {
+  const envRawUrl = proxyConfig?.env?.rawPrimary || null;
+  const sysRawUrl = proxyConfig?.system?.rawUrl || null;
+  const hasExplicitProxy = Boolean(envRawUrl || sysRawUrl);
+  const tunDefaultRoute = Boolean(allowTunDirect && !full && !hasExplicitProxy);
+
+  if (offline || (!full && !hasExplicitProxy && !tunDefaultRoute)) {
     return {
       offline,
       direct: null,
@@ -480,11 +485,7 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
     };
   }
 
-  const envRawUrl = proxyConfig?.env?.rawPrimary || null;
-  const sysRawUrl = proxyConfig?.system?.rawUrl || null;
-  const hasExplicitProxy = Boolean(envRawUrl || sysRawUrl);
-
-  const directPromise = !full ? null : probeEgressIp(
+  const directPromise = (!full && !tunDefaultRoute) ? null : probeEgressIp(
     {
       proxyUrl: null,
       family: 4,
@@ -514,7 +515,7 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
 
   let systemProxy = rawSystemProxy;
   let active = direct;
-  let activeSource = 'direct';
+  let activeSource = tunDefaultRoute ? 'tun_proxy' : 'direct';
   let activeProxyUrl = null;
 
   if (envRawUrl && envProxy?.ok) {
@@ -563,7 +564,7 @@ export async function runEgressChecks({ proxyConfig, timeoutMs = 5000, offline =
 
   return {
     offline: false,
-    direct: stripInternalFlags(direct),
+    direct: full ? stripInternalFlags(direct) : null,
     envProxy: stripInternalFlags(envProxy),
     systemProxy: stripInternalFlags(systemProxy),
     active: stripInternalFlags(active),

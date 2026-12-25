@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.4.0 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.4.1 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.4.0"
+VERSION="0.4.1"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -277,7 +277,7 @@ probe_curl() {
   fi
   if [ "$proxied" -eq 1 ]; then
     command curl -q --noproxy '' "$@"
-  elif [ "$FULL_MODE" -eq 1 ]; then
+  elif [ "$FULL_MODE" -eq 1 ] || [ "${ALLOW_TUN_DIRECT:-0}" -eq 1 ]; then
     command curl -q "$@"
   else
     return 7
@@ -757,23 +757,29 @@ detect_system_proxy() {
 detect_system_proxy
 
 # Read-only TUN route table detection ($4 is always Netif on macOS even when optional column 5 Expire is present)
-if [ "$PLATFORM" = "darwin" ] && command -v netstat >/dev/null 2>&1; then
-  TUN_IFACE="$(netstat -rn -f inet 2>/dev/null | awk '
-    NF >= 4 && ($1 == "default" || $1 == "0/1" || $1 == "128.0/1" || $1 == "1" || $1 ~ /^198\.18[\.\/]/) {
-      if ($4 ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) { print $4; exit }
-    }
-  ' || true)"
-  [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
-elif [ "$PLATFORM" = "linux" ] && command -v ip >/dev/null 2>&1; then
-  TUN_IFACE="$(ip -4 route show 2>/dev/null | awk '
-    ($1 == "default" || $1 == "0.0.0.0/1" || $1 == "128.0.0.0/1" || $1 == "198.18.0.0/15") {
-      for (i = 1; i < NF; i++) {
-        if ($i == "dev" && $(i+1) ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) { print $(i+1); exit }
+detect_tun_route() {
+  TUN_ROUTE_ACTIVE=0
+  TUN_IFACE=""
+  if [ "$PLATFORM" = "darwin" ] && command -v netstat >/dev/null 2>&1; then
+    TUN_IFACE="$(netstat -rn -f inet 2>/dev/null | awk '
+      NF >= 4 && ($1 == "default" || $1 == "0/1" || $1 == "128.0/1" || $1 == "1" || $1 ~ /^198\.18[\.\/]/) {
+        if ($4 ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) { print $4; exit }
       }
-    }
-  ' || true)"
-  [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
-fi
+    ' || true)"
+    [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
+  elif [ "$PLATFORM" = "linux" ] && command -v ip >/dev/null 2>&1; then
+    TUN_IFACE="$(ip -4 route show 2>/dev/null | awk '
+      ($1 == "default" || $1 == "0.0.0.0/1" || $1 == "128.0.0.0/1" || $1 == "198.18.0.0/15") {
+        for (i = 1; i < NF; i++) {
+          if ($i == "dev" && $(i+1) ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) { print $(i+1); exit }
+        }
+      }
+    ' || true)"
+    [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
+  fi
+}
+
+detect_tun_route
 
 ENV_HTTPS_PROXY="${HTTPS_PROXY:-${https_proxy:-}}"
 ENV_HTTP_PROXY="${HTTP_PROXY:-${http_proxy:-}}"
@@ -1188,14 +1194,20 @@ function sev_badge(st) {
     sc_val = f[3] + 0
     sc_grade = f[4]
     sc_verdict = f[5]
-    gc = (sc_grade == "low_risk" ? C_GRN : (sc_grade == "high_risk" ? C_RED : C_YLW))
-    filled = int((sc_val / 100) * 16 + 0.5)
-    empty = 16 - filled
-    bar_f = ""; bar_e = ""
-    for (k = 0; k < filled; k++) bar_f = bar_f "█"
-    for (k = 0; k < empty; k++) bar_e = bar_e "░"
-    score_txt = pad_l(sc_val "", 3) " / 100"
-    push_line(C_BOLD sc_label C_RST ": " gc C_BOLD score_txt C_RST "  " gc bar_f C_RST C_GRY bar_e C_RST "  " gc C_BOLD sc_verdict C_RST)
+    if (sc_grade == "unscored") {
+      bar_e = ""
+      for (k = 0; k < 16; k++) bar_e = bar_e "░"
+      push_line(C_BOLD sc_label C_RST ": " C_DIM C_BOLD " -- / 100" C_RST "  " C_GRY bar_e C_RST "  " C_YLW C_BOLD sc_verdict C_RST)
+    } else {
+      gc = (sc_grade == "low_risk" ? C_GRN : (sc_grade == "high_risk" ? C_RED : C_YLW))
+      filled = int((sc_val / 100) * 16 + 0.5)
+      empty = 16 - filled
+      bar_f = ""; bar_e = ""
+      for (k = 0; k < filled; k++) bar_f = bar_f "█"
+      for (k = 0; k < empty; k++) bar_e = bar_e "░"
+      score_txt = pad_l(sc_val "", 3) " / 100"
+      push_line(C_BOLD sc_label C_RST ": " gc C_BOLD score_txt C_RST "  " gc bar_f C_RST C_GRY bar_e C_RST "  " gc C_BOLD sc_verdict C_RST)
+    }
   } else if (kind == "ROW") {
     st = f[2]; lbl = f[3]; val = f[4]
     sc = sev_color(st)
@@ -1528,8 +1540,13 @@ run_watch_mode() {
     w_mode="TUN (${TUN_IFACE})"
   fi
 
+  ALLOW_TUN_DIRECT=0
   if [ -z "$w_proxy" ] && [ "$FULL_MODE" -eq 0 ]; then
-    [ "$LANG_MODE" = "en" ] && w_mode="Proxy unavailable" || w_mode="无可用代理"
+    if [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+      ALLOW_TUN_DIRECT=1
+    else
+      [ "$LANG_MODE" = "en" ] && w_mode="Proxy unavailable" || w_mode="无可用代理"
+    fi
   fi
   local w_timeout
   if [ "$TIMEOUT_EXPLICIT" -eq 1 ]; then
@@ -1582,10 +1599,15 @@ run_watch_mode() {
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")"
     clk="$(date +%H:%M:%S 2>/dev/null || echo "--:--:--")"
 
-    # Refresh OS system proxy per tick when not pinned by shell env proxy so quitting proxy reveals direct leaks
+    # Refresh OS proxy and TUN route per tick when not pinned by shell env proxy
     if [ "$w_env_pinned" -ne 1 ] && [ "$ticks" -gt 0 ]; then
       detect_system_proxy
+      detect_tun_route
       w_proxy="$SYS_PROXY_URL"
+      ALLOW_TUN_DIRECT=0
+      if [ -z "$w_proxy" ] && [ "$FULL_MODE" -eq 0 ] && [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+        ALLOW_TUN_DIRECT=1
+      fi
     fi
 
     local curl_w_proxy=""
@@ -1621,7 +1643,7 @@ run_watch_mode() {
       case "$t_rc" in
         28) st=timeout ;;
         22) st=http_error ;;
-        5|7|97) st=proxy_down; [ "$FULL_MODE" -eq 1 ] && [ -z "$w_proxy" ] && st=unknown ;;
+        5|7|97) st=proxy_down; [ -z "$w_proxy" ] && { [ "$FULL_MODE" -eq 1 ] || [ "$ALLOW_TUN_DIRECT" -eq 1 ]; } && st=unknown ;;
         *) st=unknown ;;
       esac
     fi
@@ -2110,9 +2132,15 @@ ACTIVE_META_CC=""
 ACTIVE_EVIDENCE=unavailable
 ACTIVE_SOURCE="offline"
 PROBE_ENABLED=0
+ALLOW_TUN_DIRECT=0
 if [ "$OFFLINE_MODE" -eq 0 ]; then
   ACTIVE_SOURCE=unverified
-  if [ "$FULL_MODE" -eq 1 ] || [ -n "$ENV_RAW_PRIMARY$SYS_PROXY_URL" ]; then PROBE_ENABLED=1; fi
+  if [ "$FULL_MODE" -eq 1 ] || [ -n "$ENV_RAW_PRIMARY$SYS_PROXY_URL" ]; then
+    PROBE_ENABLED=1
+  elif [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+    PROBE_ENABLED=1
+    ALLOW_TUN_DIRECT=1
+  fi
 fi
 ACTIVE_PROXY_URL=""
 ACTIVE_PROXY_DOWN=0
@@ -2170,7 +2198,7 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
   if [ -n "$ENV_RAW_PRIMARY" ] || [ -n "$SYS_PROXY_URL" ]; then
     direct_enrich=0
   fi
-  if [ "$FULL_MODE" -eq 1 ]; then
+  if [ "$FULL_MODE" -eq 1 ] || [ "$ALLOW_TUN_DIRECT" -eq 1 ]; then
     (
       probe_egress_v4 "" "$direct_enrich"
       write_egress_file "${TMP_PROBE_DIR}/direct.out"
@@ -2250,9 +2278,17 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
     ACTIVE_SOURCE="system_proxy"; ACTIVE_PROXY_URL="$SYS_PROXY_URL"; ACTIVE_PROXY_DOWN=$SYS_PROXY_DOWN
     ACTIVE_OK=$SYS_OK
   else
-    ACTIVE_SOURCE="direct"; ACTIVE_PROXY_URL=""
+    if [ "$ALLOW_TUN_DIRECT" -eq 1 ]; then
+      ACTIVE_SOURCE="tun_proxy"
+    else
+      ACTIVE_SOURCE="direct"
+    fi
+    ACTIVE_PROXY_URL=""
     ACTIVE_META_CC=$DIRECT_META_CC; ACTIVE_EVIDENCE=$DIRECT_EVIDENCE; ACTIVE_OK=$DIRECT_OK; ACTIVE_IP="$DIRECT_IP"; ACTIVE_CC="$DIRECT_CC"; ACTIVE_COLO="$DIRECT_COLO"; ACTIVE_WARP="$DIRECT_WARP"; ACTIVE_ASN="$DIRECT_ASN"; ACTIVE_ORG="$DIRECT_ORG"; ACTIVE_ISP="$DIRECT_ISP"; ACTIVE_REGION_STATUS="$DIRECT_REGION_STATUS"; ACTIVE_ASN_TYPE="$DIRECT_ASN_TYPE"
     [ "$direct_enrich" -eq 0 ] && active_was_light=1
+    if [ "$ALLOW_TUN_DIRECT" -eq 1 ]; then
+      DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_WARP=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_ISP=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"
+    fi
   fi
 
   if [ "$active_was_light" -eq 1 ] && [ "$ACTIVE_OK" -eq 1 ]; then
@@ -3955,7 +3991,9 @@ coverage_label() {
   # BEGIN GENERATED coverage
   case "$1" in
     offline) [ "$LANG_MODE" = en ] && printf %s 'Local checks only' || printf %s '仅本地检查' ;;
+    offline_unscored) [ "$LANG_MODE" = en ] && printf %s 'Local only (no net)' || printf %s '仅本地检查（未测网络）' ;;
     incomplete) [ "$LANG_MODE" = en ] && printf %s 'Incomplete checks' || printf %s '检测不完整' ;;
+    unscored) [ "$LANG_MODE" = en ] && printf %s 'Network skipped' || printf %s '未做网络检测' ;;
     skipped) [ "$LANG_MODE" = en ] && printf %s 'Not tested' || printf %s '未检测' ;;
     proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.' || printf %s '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检' ;;
     reference) [ "$LANG_MODE" = en ] && printf %s 'Third-party estimate' || printf %s '第三方参考' ;;
@@ -3971,8 +4009,9 @@ coverage_label() {
     settings) [ "$LANG_MODE" = en ] && printf %s 'settings' || printf %s '配置文件' ;;
     upstream) [ "$LANG_MODE" = en ] && printf %s 'upstream route' || printf %s '上游链路' ;;
     settings_proxy) [ "$LANG_MODE" = en ] && printf %s 'proxy in settings' || printf %s '配置文件中的代理' ;;
-    hint_tun) [ "$LANG_MODE" = en ] && printf %s 'TUN proxy detected; add --full to probe real exit, IPv6 & Fake-IP.' || printf %s '检测到 TUN 透明代理，默认跳过直连；加 --full 测真实出口/IPv6/Fake-IP' ;;
-    hint_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No explicit proxy detected; direct probes skipped. Add --full for full audit.' || printf %s '未检测到显式代理，默认跳过直连防泄露；代理就绪后加 --full 完整体检' ;;
+    hint_tun) [ "$LANG_MODE" = en ] && printf %s 'TUN proxy detected; add --full to audit IPv6 & Fake-IP.' || printf %s '检测到 TUN 透明代理；加 --full 排查 IPv6 与 Fake-IP 接管' ;;
+    hint_tun_probed) [ "$LANG_MODE" = en ] && printf %s 'Probed exit & reachability via TUN; add --full for IPv6 & DNS leak audit.' || printf %s '已通过 TUN 检测出口与连通性；加 --full 额外排查 IPv6 与 DNS 泄露' ;;
+    hint_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No proxy or TUN detected; network checks skipped to prevent leaks. Enable proxy/TUN or add --full.' || printf %s '未检测到代理或 TUN，已跳过联网防裸连；开启代理/TUN 或加 --full 完整体检' ;;
     hint_proxy_dns) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.' || printf %s '安全代理模式（跳过直连/IPv6/Fake-IP）；加 --full 核实国内 DNS 接管' ;;
     hint_proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.' || printf %s '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检' ;;
     verdict_high) [ "$LANG_MODE" = en ] && printf %s 'Verdict: High-risk leak or split found; fix red items below first.' || printf %s '结论: 存在高危泄露或分流雷区，建议先修复下方红色项再登录。' ;;
@@ -3984,21 +4023,34 @@ coverage_label() {
 }
 COVERAGE_NOTE=""
 MISSING_LABELS=""
+LOCAL_MISSING_LABELS=""
 DISPLAY_GRADE="$GRADE"
+NO_NET_PROBE=0
+if [ "$OFFLINE_MODE" -eq 1 ] || [ "$ACTIVE_SOURCE" = "unverified" ]; then
+  NO_NET_PROBE=1
+fi
+UNSCORED=0
+if [ "$NO_NET_PROBE" -eq 1 ] && [ "$GRADE" = "low_risk" ] && [ "$SCORE" -eq 100 ]; then
+  UNSCORED=1
+fi
 if [ -n "$MISSING" ]; then
-  COVERAGE_NOTE="$(coverage_label incomplete)"
-  if [ "$MODE" = offline ]; then
-    COVERAGE_NOTE="$(coverage_label offline)"
-  else
-    [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
-    for key in ${MISSING//,/ }; do
-      if [ "$MODE" = proxy ] && [ "$ACTIVE_OK" -eq 0 ]; then
-        case "$key" in web_trace|api_trace|connectivity) continue ;; esac
-      fi
-      MISSING_LABELS="${MISSING_LABELS:+$MISSING_LABELS$joiner}$(coverage_label "$key")"
-    done
-  fi
-  if [ "$GRADE" = low_risk ]; then
+  [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
+  for key in ${MISSING//,/ }; do
+    if [ "$key" = "settings" ]; then
+      LOCAL_MISSING_LABELS="${LOCAL_MISSING_LABELS:+$LOCAL_MISSING_LABELS$joiner}$(coverage_label "$key")"
+    fi
+    MISSING_LABELS="${MISSING_LABELS:+$MISSING_LABELS$joiner}$(coverage_label "$key")"
+  done
+  if [ "$UNSCORED" -eq 1 ]; then
+    DISPLAY_GRADE=unscored
+    if [ "$OFFLINE_MODE" -eq 1 ]; then
+      T_GRADE="$(coverage_label offline_unscored)"
+    else
+      T_GRADE="$(coverage_label unscored)"
+    fi
+  elif [ "$GRADE" = low_risk ]; then
+    COVERAGE_NOTE="$(coverage_label incomplete)"
+    [ "$MODE" = offline ] && COVERAGE_NOTE="$(coverage_label offline)"
     DISPLAY_GRADE=incomplete
     T_GRADE="$COVERAGE_NOTE"
     COVERAGE_NOTE=""
@@ -4025,6 +4077,8 @@ HINT_KEY=""
 if [ "$MODE" = proxy ]; then
   if [ "$ACTIVE_OK" -eq 0 ]; then
     [ "$TUN_ON" -eq 1 ] && HINT_KEY="hint_tun" || HINT_KEY="hint_no_proxy"
+  elif [ "$ACTIVE_SOURCE" = "tun_proxy" ]; then
+    HINT_KEY="hint_tun_probed"
   elif [ "$OS_DNS_HAS_DOMESTIC" -eq 1 ]; then
     HINT_KEY="hint_proxy_dns"
   else
@@ -4056,9 +4110,17 @@ clear_progress
   printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
   [ -n "$HINT_KEY" ] && printf 'WRAP_CYAN%s%s\n' "$US_SEP" "$(coverage_label "$HINT_KEY")"
   if [ -n "$MISSING" ]; then
-    if [ "$OFFLINE_MODE" -eq 1 ]; then
+    if [ "$NO_NET_PROBE" -eq 1 ]; then
       if [ "$GRADE" != "low_risk" ]; then
-        printf 'WARN_WRAP%s%s\n' "$US_SEP" "$(coverage_label offline)"
+        no_net_base="$(coverage_label unscored)"
+        [ "$OFFLINE_MODE" -eq 1 ] && no_net_base="$(coverage_label offline)"
+        if [ -n "$LOCAL_MISSING_LABELS" ]; then
+          printf 'WARN_WRAP%s%s\n' "$US_SEP" "${no_net_base} · $(coverage_label missing): ${LOCAL_MISSING_LABELS}"
+        else
+          printf 'WARN_WRAP%s%s\n' "$US_SEP" "$no_net_base"
+        fi
+      elif [ -n "$LOCAL_MISSING_LABELS" ]; then
+        printf 'WRAP_DIM%s%s\n' "$US_SEP" "$(coverage_label missing): ${LOCAL_MISSING_LABELS}"
       fi
     elif [ "$GRADE" != "low_risk" ]; then
       if [ -n "$MISSING_LABELS" ]; then

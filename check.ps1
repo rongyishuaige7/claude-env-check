@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  claude-env-check v0.4.0 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.4.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   Reads settings locally. Reports presence flags for nonempty auth fields.
 
 .EXAMPLE
@@ -20,7 +20,7 @@ function Invoke-ClaudeEnvCheck {
     return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
   }
 
-  $Version = '0.4.0'
+  $Version = '0.4.1'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -368,9 +368,10 @@ function Invoke-ClaudeEnvCheck {
   $CurlCmd = Get-Command curl.exe -ErrorAction SilentlyContinue
 
   $refused = [Collections.Generic.Dictionary[string,bool]]::new([StringComparer]::Ordinal)
+  $script:allowTunDirect = $false
   function Invoke-HttpProbe([string]$Url, [string]$ProxyUrl, [string]$Method = 'GET', [int]$ReqTimeoutMs = 5000, [int]$Family = 0) {
     if ($ProxyUrl -and $refused[$ProxyUrl] -and -not $WatchMode) { return @{ ok = $false; error = 'proxy_down' } }
-    if ($Offline -or (-not $Full -and [string]::IsNullOrWhiteSpace($ProxyUrl))) {
+    if ($Offline -or (-not $Full -and -not $script:allowTunDirect -and [string]::IsNullOrWhiteSpace($ProxyUrl))) {
       return @{ ok = $false; statusCode = 0; error = 'proxy_down' }
     }
     if ($ProxyUrl -match '://' -and $ProxyUrl -notmatch '^(https?|socks5?h?)://') {
@@ -667,16 +668,21 @@ function Invoke-ClaudeEnvCheck {
   $sysPac = $sysState.pacEnabled
   $sysOverride = $sysState.override
 
-  $tunRouteActive = $false; $tunIface = $null
-  try {
-    $tunRoute = Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
-      $_.InterfaceAlias -match 'Clash|Mihomo|Surge|Wintun|TUN|Shadowrocket|sing-box|utun' -or ($_.DestinationPrefix -eq '198.18.0.0/15')
-    } | Select-Object -First 1
-    if ($tunRoute) {
-      $tunRouteActive = $true
-      $tunIface = [string]$tunRoute.InterfaceAlias
-    }
-  } catch {}
+  function Get-TunRouteState {
+    $active = $false; $iface = $null
+    try {
+      $tunRoute = Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object {
+        $_.InterfaceAlias -match 'Clash|Mihomo|Surge|Wintun|TUN|Shadowrocket|sing-box|utun' -or ($_.DestinationPrefix -eq '198.18.0.0/15')
+      } | Select-Object -First 1
+      if ($tunRoute) {
+        $active = $true
+        $iface = [string]$tunRoute.InterfaceAlias
+      }
+    } catch {}
+    return @{ active = $active; iface = $iface }
+  }
+  $tunInit = Get-TunRouteState
+  $tunRouteActive = $tunInit.active; $tunIface = $tunInit.iface
 
   $envHttpsU = [Environment]::GetEnvironmentVariable('HTTPS_PROXY'); $envHttpsL = [Environment]::GetEnvironmentVariable('https_proxy')
   $envHttpU  = [Environment]::GetEnvironmentVariable('HTTP_PROXY');  $envHttpL  = [Environment]::GetEnvironmentVariable('http_proxy')
@@ -900,8 +906,8 @@ function Invoke-ClaudeEnvCheck {
     $isEn = ($Lang -eq 'en')
     $wEnvPinned = [bool]$envRawPrimary
     $watchProxy = if ($envRawPrimary) { $envRawPrimary } elseif ($sysRawUrl) { $sysRawUrl } else { $null }
-    $wMode = if ($envRawPrimary) { 'ENV Proxy' } elseif ($sysRawUrl) { 'System Proxy' } elseif ($tunRouteActive) { "TUN ($tunIface)" } else { 'Direct / TUN' }
-    if (-not $Full -and -not $watchProxy) { $wMode = if ($isEn) { 'Proxy unavailable' } else { (_U '\u65e0\u53ef\u7528\u4ee3\u7406') } }
+    $script:allowTunDirect = (-not $Full) -and (-not $watchProxy) -and $tunRouteActive
+    $wMode = if ($envRawPrimary) { 'ENV Proxy' } elseif ($sysRawUrl) { 'System Proxy' } elseif ($tunRouteActive) { "TUN ($tunIface)" } elseif (-not $Full) { if ($isEn) { 'Proxy unavailable' } else { (_U '\u65e0\u53ef\u7528\u4ee3\u7406') } } else { 'Direct / TUN' }
     $wTimeoutMs = if ($TimeoutExplicit) { $TimeoutMs } else { [math]::Min($TimeoutMs, 4000) }
 
     if (-not $JsonMode) {
@@ -914,10 +920,13 @@ function Invoke-ClaudeEnvCheck {
     $baseIp = ''; $baseCc = ''
     $ticks = 0; $drifts = 0; $leaks = 0; $errors = 0
     while ($WatchCount -eq 0 -or $ticks -lt $WatchCount) {
-      # Refresh OS system proxy per tick when not pinned by shell env proxy so quitting proxy reveals direct leaks
+      # Refresh OS proxy and TUN route per tick when not pinned by shell env proxy
       if (-not $wEnvPinned -and $ticks -gt 0) {
         $freshSys = Get-SystemProxyState
+        $freshTun = Get-TunRouteState
         $watchProxy = $freshSys.rawUrl
+        $tunRouteActive = $freshTun.active
+        $script:allowTunDirect = (-not $Full) -and (-not $watchProxy) -and $tunRouteActive
       }
 
       $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $watchProxy 'GET' $wTimeoutMs 4
@@ -1017,7 +1026,9 @@ function Invoke-ClaudeEnvCheck {
   $activeSource = 'offline'; $activeProxyUrl = $null; $egressStatus = 'info'
   $envProxyFailed = $false; $sysProxyFailed = $false
   $apiIp = ''; $apiCc = ''
-  $probeEnabled = -not $Offline -and ($Full -or $envRawPrimary -or $sysRawUrl)
+  $allowTunDirect = (-not $Offline) -and (-not $Full) -and (-not $envRawPrimary) -and (-not $sysRawUrl) -and $tunRouteActive
+  $script:allowTunDirect = $allowTunDirect
+  $probeEnabled = -not $Offline -and ($Full -or $envRawPrimary -or $sysRawUrl -or $allowTunDirect)
   if (-not $probeEnabled -and -not $Offline) { $activeSource = 'unverified' }
   $webApiSplit = @{ status = 'info'; code = $(if ($Offline) {'offline'} else {'unavailable'}); webCountry = $null; apiCountry = $null }
 
@@ -1040,7 +1051,7 @@ function Invoke-ClaudeEnvCheck {
       }
     } catch {}
     $directEnrich = (-not $envRawPrimary) -and (-not $sysRawUrl)
-    if ($Full) { $directEgress = Probe-EgressV4 $null $directEnrich }
+    if ($Full -or $allowTunDirect) { $directEgress = Probe-EgressV4 $null $directEnrich }
     if ($envRawPrimary) {
       $envEgress = Probe-EgressV4 $envRawPrimary $true
       if (-not $envEgress.ok) { $envProxyFailed = $true }
@@ -1055,7 +1066,12 @@ function Invoke-ClaudeEnvCheck {
     elseif ($sysRawUrl -and $sysEgress.ok) { $activeEgress = $sysEgress; $activeSource = 'system_proxy'; $activeProxyUrl = $sysRawUrl }
     elseif ($envRawPrimary) { $activeEgress = $envEgress; $activeSource = 'env_proxy'; $activeProxyUrl = $envRawPrimary }
     elseif ($sysRawUrl) { $activeEgress = $sysEgress; $activeSource = 'system_proxy'; $activeProxyUrl = $sysRawUrl }
-    else { $activeEgress = $directEgress; $activeSource = 'direct'; $activeProxyUrl = $null }
+    else {
+      $activeEgress = $directEgress
+      $activeSource = if ($allowTunDirect) { 'tun_proxy' } else { 'direct' }
+      $activeProxyUrl = $null
+      if ($allowTunDirect) { $directEgress = $null }
+    }
 
     if ($activeEgress -and $activeEgress.ok -and -not $activeEgress.enriched) {
       $activeEgress = Ensure-ActiveEnriched $activeEgress $activeProxyUrl
@@ -1754,7 +1770,9 @@ function Invoke-ClaudeEnvCheck {
   # BEGIN GENERATED coverage
   $coverageLabels = @{
     offline = @('Local checks only', '\u4ec5\u672c\u5730\u68c0\u67e5')
+    offline_unscored = @('Local only (no net)', '\u4ec5\u672c\u5730\u68c0\u67e5\uff08\u672a\u6d4b\u7f51\u7edc\uff09')
     incomplete = @('Incomplete checks', '\u68c0\u6d4b\u4e0d\u5b8c\u6574')
+    unscored = @('Network skipped', '\u672a\u505a\u7f51\u7edc\u68c0\u6d4b')
     skipped = @('Not tested', '\u672a\u68c0\u6d4b')
     proxy = @('Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\uff08\u8df3\u8fc7\u76f4\u8fde/IPv6/\u672c\u5730 DNS\uff09\uff1b\u52a0 --full \u53ef\u505a\u5b8c\u6574\u9632\u5c01\u4f53\u68c0')
     reference = @('Third-party estimate', '\u7b2c\u4e09\u65b9\u53c2\u8003')
@@ -1770,8 +1788,9 @@ function Invoke-ClaudeEnvCheck {
     settings = @('settings', '\u914d\u7f6e\u6587\u4ef6')
     upstream = @('upstream route', '\u4e0a\u6e38\u94fe\u8def')
     settings_proxy = @('proxy in settings', '\u914d\u7f6e\u6587\u4ef6\u4e2d\u7684\u4ee3\u7406')
-    hint_tun = @('TUN proxy detected; add --full to probe real exit, IPv6 & Fake-IP.', '\u68c0\u6d4b\u5230 TUN \u900f\u660e\u4ee3\u7406\uff0c\u9ed8\u8ba4\u8df3\u8fc7\u76f4\u8fde\uff1b\u52a0 --full \u6d4b\u771f\u5b9e\u51fa\u53e3/IPv6/Fake-IP')
-    hint_no_proxy = @('No explicit proxy detected; direct probes skipped. Add --full for full audit.', '\u672a\u68c0\u6d4b\u5230\u663e\u5f0f\u4ee3\u7406\uff0c\u9ed8\u8ba4\u8df3\u8fc7\u76f4\u8fde\u9632\u6cc4\u9732\uff1b\u4ee3\u7406\u5c31\u7eea\u540e\u52a0 --full \u5b8c\u6574\u4f53\u68c0')
+    hint_tun = @('TUN proxy detected; add --full to audit IPv6 & Fake-IP.', '\u68c0\u6d4b\u5230 TUN \u900f\u660e\u4ee3\u7406\uff1b\u52a0 --full \u6392\u67e5 IPv6 \u4e0e Fake-IP \u63a5\u7ba1')
+    hint_tun_probed = @('Probed exit & reachability via TUN; add --full for IPv6 & DNS leak audit.', '\u5df2\u901a\u8fc7 TUN \u68c0\u6d4b\u51fa\u53e3\u4e0e\u8fde\u901a\u6027\uff1b\u52a0 --full \u989d\u5916\u6392\u67e5 IPv6 \u4e0e DNS \u6cc4\u9732')
+    hint_no_proxy = @('No proxy or TUN detected; network checks skipped to prevent leaks. Enable proxy/TUN or add --full.', '\u672a\u68c0\u6d4b\u5230\u4ee3\u7406\u6216 TUN\uff0c\u5df2\u8df3\u8fc7\u8054\u7f51\u9632\u88f8\u8fde\uff1b\u5f00\u542f\u4ee3\u7406/TUN \u6216\u52a0 --full \u5b8c\u6574\u4f53\u68c0')
     hint_proxy_dns = @('Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\uff08\u8df3\u8fc7\u76f4\u8fde/IPv6/Fake-IP\uff09\uff1b\u52a0 --full \u6838\u5b9e\u56fd\u5185 DNS \u63a5\u7ba1')
     hint_proxy = @('Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\uff08\u8df3\u8fc7\u76f4\u8fde/IPv6/\u672c\u5730 DNS\uff09\uff1b\u52a0 --full \u53ef\u505a\u5b8c\u6574\u9632\u5c01\u4f53\u68c0')
     verdict_high = @('Verdict: High-risk leak or split found; fix red items below first.', '\u7ed3\u8bba: \u5b58\u5728\u9ad8\u5371\u6cc4\u9732\u6216\u5206\u6d41\u96f7\u533a\uff0c\u5efa\u8bae\u5148\u4fee\u590d\u4e0b\u65b9\u7ea2\u8272\u9879\u518d\u767b\u5f55\u3002')
@@ -1784,8 +1803,13 @@ function Invoke-ClaudeEnvCheck {
     if ($isEn) { return $coverageLabels[$key][0] }
     return (_U $coverageLabels[$key][1])
   }
+  $noNetProbe = ($Offline -or $activeSource -eq 'unverified')
+  $unscored = ($noNetProbe -and $grade -eq 'low_risk' -and $finalScore -eq 100)
   $coverageNote = ''
-  if (-not $coverage.complete) {
+  if ($unscored) {
+    $gColor = '33'
+    $gText = if ($Offline) { Coverage-Label offline_unscored } else { Coverage-Label unscored }
+  } elseif (-not $coverage.complete) {
     $coverageNote = if ($Offline) { Coverage-Label offline } else { Coverage-Label incomplete }
     if ($grade -eq 'low_risk') {
       $gColor = '33'
@@ -1794,7 +1818,12 @@ function Invoke-ClaudeEnvCheck {
     }
   }
   Clear-Progress
-  Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap $gColor ($finalScore.ToString().PadLeft(3) + ' / 100'))  $(C-Wrap $gColor $bar)  $(C-Wrap $gColor $gText)")
+  if ($unscored) {
+    $emptyBar = ([string][char]0x2591) * 16
+    Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap '2' ' -- / 100')  $(C-Wrap '90' $emptyBar)  $(C-Wrap '33' $gText)")
+  } else {
+    Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap $gColor ($finalScore.ToString().PadLeft(3) + ' / 100'))  $(C-Wrap $gColor $bar)  $(C-Wrap $gColor $gText)")
+  }
   $tldrTxt = if ($grade -eq 'high_risk') { Coverage-Label verdict_high } elseif ($grade -eq 'medium_risk') { Coverage-Label verdict_medium } elseif ($coverage.complete) { Coverage-Label verdict_low } else { '' }
   if ($tldrTxt) {
     $tldrCol = if ($grade -eq 'high_risk') { '31' } elseif ($grade -eq 'medium_risk') { '33' } else { '32' }
@@ -1829,18 +1858,22 @@ function Invoke-ClaudeEnvCheck {
   $tunPart = if ($tunOn) { " | TUN=$onShort" } else { '' }
   Box-Line (C-Wrap '2' ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$osDisp | ENV=$envDisp$tunPart"))
   if ($modeName -eq 'proxy') {
-    $hintKey = if (-not $activeEgress.ok) { if ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' } } elseif ($osDnsHasDomestic) { 'hint_proxy_dns' } else { 'hint_proxy' }
+    $hintKey = if (-not $activeEgress.ok) { if ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' } } elseif ($activeSource -eq 'tun_proxy') { 'hint_tun_probed' } elseif ($osDnsHasDomestic) { 'hint_proxy_dns' } else { 'hint_proxy' }
     Wrap-Emit (Coverage-Label $hintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
   }
   if (-not $coverage.complete) {
-    if ($Offline) {
+    $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }
+    if ($noNetProbe) {
+      $localMissing = @($missing | Where-Object { $_ -eq 'settings' } | ForEach-Object { Coverage-Label $_ }) -join $joiner
       if ($grade -ne 'low_risk') {
-        Wrap-Emit (Coverage-Label offline) ($INNER - 2) ((_U '\u25b2 ')) '  ' '33'
+        $baseLbl = if ($Offline) { Coverage-Label offline } else { Coverage-Label unscored }
+        $warnTxt = if ($localMissing) { $baseLbl + (_U ' \u00b7 ') + (Coverage-Label missing) + ': ' + $localMissing } else { $baseLbl }
+        Wrap-Emit $warnTxt ($INNER - 2) ((_U '\u25b2 ')) '  ' '33'
+      } elseif ($localMissing) {
+        Wrap-Emit ((Coverage-Label missing) + ': ' + $localMissing) $INNER '' '' '2'
       }
     } else {
-      $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }
-      $filteredMissing = @($missing | Where-Object { -not ($modeName -eq 'proxy' -and -not $activeEgress.ok -and $_ -in @('web_trace','api_trace','connectivity')) })
-      $missingLabels = @($filteredMissing | ForEach-Object { Coverage-Label $_ }) -join $joiner
+      $missingLabels = @($missing | ForEach-Object { Coverage-Label $_ }) -join $joiner
       if ($grade -ne 'low_risk') {
         $warnTxt = if ($missingLabels) { (Coverage-Label incomplete) + (_U ' \u00b7 ') + (Coverage-Label missing) + ': ' + $missingLabels } else { Coverage-Label incomplete }
         Wrap-Emit $warnTxt ($INNER - 2) ((_U '\u25b2 ')) '  ' '33'

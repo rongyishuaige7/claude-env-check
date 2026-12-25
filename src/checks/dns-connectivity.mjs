@@ -372,12 +372,12 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full }, deps) {
  * @param {{ dnsLookup?: Function, dnsResolveTxt?: Function, httpClient?: typeof requestUrl, execFile?: Function, readFile?: Function, platform?: string }} [deps]
  */
 export async function runDnsConnectivityCheck(
-  { proxyUrl = null, activeEgressCountry = null, timeoutMs = 5000, offline = false, full = false },
+  { proxyUrl = null, activeEgressCountry = null, timeoutMs = 5000, offline = false, full = false, allowTunDirect = false },
   deps = {}
 ) {
   const systemDns = await detectSystemDnsServers(deps);
 
-  if (offline || (!full && !proxyUrl)) {
+  if (offline || (!full && !proxyUrl && !allowTunDirect)) {
     const offlineDomestic = offline && systemDns.hasDomesticCn;
     return {
       offline,

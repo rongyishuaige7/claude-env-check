@@ -70,11 +70,13 @@ export async function runEnvCheck(options = {}, deps = {}) {
 
   if (offline && full) throw new Error('--offline conflicts with --full');
   const mode = offline ? 'offline' : full ? 'full' : 'proxy';
-  deps = { ...deps, httpClient: createProbeSession({ full, offline, timeoutMs }, deps.httpClient) };
   const proxyConfig = await detectProxyConfig(deps);
+  const hasExplicitProxy = Boolean(proxyConfig.env.rawPrimary || proxyConfig.system.rawUrl);
+  const allowTunDirect = !offline && !full && !hasExplicitProxy && Boolean(proxyConfig.tun?.active);
+  deps = { ...deps, httpClient: createProbeSession({ full, offline, allowTunDirect, timeoutMs }, deps.httpClient) };
   const localCheck = runEnvConsistencyCheck({ shellProxyPrimary: proxyConfig.env.primary, offline }, deps);
 
-  const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline, full }, deps);
+  const egress = await runEgressChecks({ proxyConfig, timeoutMs, offline, full, allowTunDirect }, deps);
 
   const [ipv6, dns, localResult] = await Promise.all([
     runIpv6LeakCheck(
@@ -87,6 +89,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
         activeEgressCountry: egress.active?.countryCode || null,
         timeoutMs,
         full,
+        allowTunDirect,
         offline,
       },
       deps
