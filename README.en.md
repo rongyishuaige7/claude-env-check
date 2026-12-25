@@ -15,7 +15,7 @@ English | [简体中文](./README.md)
 
 | Mode | What it checks |
 | --- | --- |
-| Default `proxy` | Contacts external sites only through explicit shell or system proxies. Without one, external probes are skipped. Proxy failures, a PAC file or a TUN route alone never authorize direct requests. |
+| Default `proxy` | Probes external sites through explicit shell/system proxies, or follows an active OS TUN route (`TUN=ON`) when no explicit proxy is set. When neither explicit proxy nor TUN is active, external probes are skipped (rendering `-- / 100` instead of a misleading `100 / 100`). Proxy failures or PAC alone never fall back to direct requests. |
 | `--offline` | Reads local settings, routes and interface state. Sends no probe requests, including to local gateways. Incompatible with `--watch` and `--full`. |
 | `--full` | Also allows IPv4 and IPv6 requests outside explicit proxies, local target lookups and a DNS resolver check. **This may expose your public IP and DNS resolver.** |
 
@@ -38,15 +38,17 @@ $script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/cla
 & ([scriptblock]::Create($script)) --offline --en
 ```
 
-If you run a **TUN-only transparent proxy** (Clash / Mihomo / Surge with OS proxy and shell env vars both OFF), the default `proxy` mode intentionally skips direct probes to avoid leaks. Once TUN is active, add `--full` to audit your real exit, IPv6, and Fake-IP DNS:
+If you run an explicit proxy or a **TUN transparent proxy** (Clash / Mihomo / Surge), the default command probes your active exit, ASN and reachability out of the box. Add `--full` to also audit IPv6 and Fake-IP/DNS leaks:
 
 ```bash
-# macOS / Linux
+# macOS / Linux (default / full audit)
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --full --en
 ```
 
 ```powershell
-# Windows PowerShell
+# Windows PowerShell (default / full audit)
+$env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 $env:CLAUDE_ENV_CHECK_ARGS="--full --en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 

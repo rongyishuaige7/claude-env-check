@@ -15,9 +15,9 @@
 
 | 模式 | 检测范围 |
 | --- | --- |
-| 默认`proxy` | 只通过终端或系统显式代理访问外部站点。没有可用代理时跳过外部探测，代理失败不会触发直连。仅读到PAC或TUN路由也不会授权直连。 |
+| 默认`proxy` | 通过终端/系统显式代理，或在检测到活动TUN透明代理（`TUN=开`）时顺着当前TUN路由探测出口地区、ASN与站点连通性；既无显式代理也无TUN时自动跳过联网防裸连（评分显示`-- / 100`，绝不误导满分），代理失效或仅有PAC也不会回退直连。 |
 | `--offline` | 只读本地配置、路由和网卡状态。不发探测请求，也不连接本地网关。不能与`--watch`或`--full`合用。 |
-| `--full` | 额外允许绕过显式代理探测IPv4、IPv6，使用本地DNS解析目标域名并查询递归解析器。**可能暴露真实公网IP和DNS出口。** |
+| `--full` | 额外允许绕过显式代理探测直连IPv4、IPv6裸连，使用本地DNS解析目标域名并查询递归解析器。**可能暴露真实公网IP和DNS出口。** |
 
 默认模式会跳过直连、IPv6外网探测和目标域名的本地DNS检查。代理地址使用域名时，连接这个代理本身可能需要本地解析。实际流量还受系统路由、代理分流规则和上游服务影响。
 
@@ -38,15 +38,17 @@ $script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/cla
 & ([scriptblock]::Create($script)) --offline
 ```
 
-如果你使用Clash / Surge / Mihomo的**仅TUN透明代理模式**（系统代理和终端环境变量均为关闭），默认`proxy`模式会跳过直连以免泄露；确认TUN已接管全局路由后，可加`--full`做完整防封体检：
+如果你已开启系统代理、终端代理或Clash / Surge / Mihomo的**TUN透明代理模式**，直接运行默认命令即可检测真实出口、ASN与连通性；如需额外排查IPv6裸连与Fake-IP/DNS泄露，可加`--full`：
 
 ```bash
-# macOS / Linux
+# macOS / Linux（默认安全模式 / 加 --full 深度排查）
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --full
 ```
 
 ```powershell
-# Windows PowerShell
+# Windows PowerShell（默认安全模式 / 加 --full 深度排查）
+irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 $env:CLAUDE_ENV_CHECK_ARGS="--full"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 

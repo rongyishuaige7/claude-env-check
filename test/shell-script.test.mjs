@@ -705,11 +705,18 @@ test('Bash settings parsing, loopback, proxy redaction and incomplete process au
   }
 });
 
-test('check.sh UX polish: proxy mode skips false domestic DNS penalty, renders compact TUN hint & 74-col box, preserves IPv4 wraps', { skip: process.platform === 'win32' }, async () => {
+test('check.sh UX polish: TUN probes by default without domestic DNS false penalty, and no-proxy mode renders -- / 100 without fake full bar', { skip: process.platform === 'win32' }, async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-ux-'));
   const fakeBin = path.join(tmpDir, 'bin');
+  const curlLog = path.join(tmpDir, 'curl.log');
   try {
     await fs.mkdir(fakeBin, { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude'), { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, '.claude', 'settings.json'),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:15721' } }),
+      'utf8'
+    );
     await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
     await fs.writeFile(
       path.join(fakeBin, 'scutil'),
@@ -728,6 +735,19 @@ fi
       { mode: 0o755 }
     );
     await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+echo "$*" >> "${curlLog}"
+case "$*" in
+  *" -I "*) printf '403 0.120'; exit 0 ;;
+  *claude.ai/cdn-cgi/trace*|*api.anthropic.com/cdn-cgi/trace*) printf 'ip=107.148.216.65\\nloc=US\\ncolo=SJC\\n'; exit 0 ;;
+  *ipwho.is/107.148.216.65*) printf '{"success":true,"ip":"107.148.216.65","country_code":"US","connection":{"asn":54600,"org":"PEG TECH INC"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
 
     const cleanEnv = {
       PATH: `${fakeBin}:/usr/bin:/bin`,
@@ -743,7 +763,7 @@ fi
       no_proxy: '',
     };
 
-    // 1) Default proxy mode on TUN-only + domestic OS DNS: no false -10 domestic_resolver penalty
+    // 1) Default proxy mode with TUN=ON + domestic OS DNS: probes exit/API/reachability via TUN without domestic DNS false penalty
     const { stdout: jsonOut, stderr: jsonErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
       cwd: tmpDir,
       env: cleanEnv,
@@ -751,23 +771,45 @@ fi
     assert.equal(jsonErr, '');
     const parsed = JSON.parse(jsonOut);
     assert.equal(parsed.mode, 'proxy');
+    assert.equal(parsed.checks.egress.activeSource, 'tun_proxy');
+    assert.equal(parsed.checks.egress.active.evidence, 'verified');
+    assert.equal(parsed.checks.proxy.status, 'pass');
     assert.equal(parsed.checks.dns.leakStatus, 'unverified');
-    assert.equal(parsed.checks.dns.status, 'info');
-    assert.equal(parsed.score, 100);
+    assert.equal(parsed.checks.dns.status, 'pass');
+    assert.equal(parsed.score, 80);
     assert.ok(!parsed.findings.some((f) => f.id === 'dns_domestic_resolver'));
 
-    // 2) Terminal card: 74-col alignment, TUN hint, compact Proxy State, ○ 提示 on unverified proxy, no raw keys
-    const { stdout: cardOut, stderr: cardErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
+    const { stdout: tunCard, stderr: tunErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
       cwd: tmpDir,
       env: cleanEnv,
     });
-    assert.equal(cardErr, '');
-    assert.ok(cardOut.includes('OS=关 | ENV=关 | TUN=开'), `Expected compact TUN proxy line:\n${cardOut}`);
-    assert.ok(cardOut.includes('▸ 检测到 TUN 透明代理'), `Expected TUN --full hint:\n${cardOut}`);
-    assert.ok(cardOut.includes('○ 提示  代理分流一致性'), `Expected INFO badge on unverified proxy:\n${cardOut}`);
-    assert.ok(!cardOut.includes('web_trace') && !cardOut.includes('api_trace'));
-    for (const [idx, line] of cardOut.trimEnd().split('\n').entries()) {
-      assert.equal(displayWidth(line), 74, `Line ${idx + 1} width mismatch: ${line}`);
+    assert.equal(tunErr, '');
+    assert.ok(tunCard.includes(' 80 / 100'), `Expected real 80/100 score on TUN VPS:\n${tunCard}`);
+    assert.ok(tunCard.includes('OS=关 | ENV=关 | TUN=开'), `Expected compact TUN proxy line:\n${tunCard}`);
+    assert.ok(tunCard.includes('▸ 已通过 TUN 检测出口与连通性'), `Expected TUN probed hint:\n${tunCard}`);
+    assert.ok(tunCard.includes('● 正常  代理分流一致性'), `Expected PASS badge on active TUN:\n${tunCard}`);
+    for (const [idx, line] of tunCard.trimEnd().split('\n').entries()) {
+      assert.equal(displayWidth(line), 74, `TUN line ${idx + 1} width mismatch: ${line}`);
+    }
+
+    // 2) No proxy & no TUN: zero curl calls, renders -- / 100 empty bar without fake 100/100 or lone upstream missing
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\nprintf "default 192.168.1.1 UGSc en0\\n"\n', { mode: 0o755 });
+    await fs.writeFile(curlLog, '', 'utf8');
+    const { stdout: noNetCard, stderr: noNetErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
+      cwd: tmpDir,
+      env: cleanEnv,
+    });
+    assert.equal(noNetErr, '');
+    const callsNoNet = (await fs.readFile(curlLog, 'utf8')).trim();
+    assert.equal(callsNoNet, '', `No-proxy/no-TUN mode must not invoke curl, got: ${callsNoNet}`);
+    assert.ok(noNetCard.includes(' -- / 100'), `Expected -- / 100 when network skipped:\n${noNetCard}`);
+    assert.ok(noNetCard.includes('░░░░░░░░░░░░░░░░'), `Expected empty progress bar:\n${noNetCard}`);
+    assert.ok(!noNetCard.includes('100 / 100') && !noNetCard.includes('████████████████'), `Must not show misleading 100/100 bar:\n${noNetCard}`);
+    assert.ok(noNetCard.includes('未做网络检测'), `Expected network skipped badge:\n${noNetCard}`);
+    assert.ok(noNetCard.includes('○ 提示  代理分流一致性'), `Expected INFO badge on unverified proxy:\n${noNetCard}`);
+    assert.ok(!noNetCard.includes('上游链路'), `Must not show dangling upstream missing label when network skipped:\n${noNetCard}`);
+    for (const [idx, line] of noNetCard.trimEnd().split('\n').entries()) {
+      assert.equal(displayWidth(line), 74, `No-net line ${idx + 1} width mismatch: ${line}`);
     }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });

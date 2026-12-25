@@ -228,34 +228,73 @@ test('wrapText preserves IPv4 literals and short ASCII words intact across wraps
   assert.ok(wordLines.some((l) => l.includes('Claude')), `Claude was split: ${JSON.stringify(wordLines)}`);
 });
 
-test('UX polish: progress bar, TUN --full hint, info proxy badge, real sysUrl fix, compact proxy line & severity sort', () => {
-  // 1. TUN-only default proxy mode: info badge on unverified proxy, progress bar visible, TUN hint shown, zero raw keys
-  const tunProxyReport = {
+test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy badge, real sysUrl fix, compact proxy line & severity sort', () => {
+  // 1a. No proxy & no TUN (network checks skipped): never show misleading 100/100 full solid bar or lone upstream missing
+  const noNetReport = {
     ...sampleRiskReport,
     mode: 'proxy',
     score: 100,
     grade: 'low_risk',
-    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
+    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity', 'upstream'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
     checks: {
       ...sampleRiskReport.checks,
       egress: { offline: false, status: 'info', activeSource: 'unverified', active: null, direct: null },
-      ipv6: { reachable: false, status: 'info', code: 'skipped', skipped: true },
+      ipv6: { reachable: false, status: 'info', code: 'unverified', skipped: true },
       proxy: {
         status: 'info',
         code: 'unverified',
-        tunActive: true,
+        tunActive: false,
         config: { system: { enabled: false, url: null }, env: { enabled: false, primary: null } },
       },
       dns: { status: 'info', endpoints: [], hasFakeIp: false, hasHijack: false, maxRttMs: 0, systemDns: { hasDomesticCn: true } },
     },
     findings: [],
   };
-  const zhTun = renderTerminalReport(tunProxyReport, { lang: 'zh', noColor: true });
-  assert.ok(zhTun.includes('████████████████'), 'Progress bar must still render on incomplete low_risk');
-  assert.ok(zhTun.includes('OS=关 | ENV=关 | TUN=开'), 'Compact proxy line must show TUN=开');
-  assert.ok(zhTun.includes('▸ 检测到 TUN 透明代理'), 'TUN-only proxy mode must show actionable --full hint');
-  assert.ok(zhTun.includes('○ 提示  代理分流一致性'), 'Unverified proxy must render ○ 提示 instead of green ● 正常');
-  assert.ok(!zhTun.includes('web_trace') && !zhTun.includes('api_trace'), 'Raw coverage keys must not leak to terminal UI');
+  const zhNoNet = renderTerminalReport(noNetReport, { lang: 'zh', noColor: true });
+  assert.ok(zhNoNet.includes(' -- / 100'), `Unverified network report must show -- / 100:\n${zhNoNet}`);
+  assert.ok(zhNoNet.includes('░░░░░░░░░░░░░░░░'), 'Unverified network report must render empty bar');
+  assert.ok(!zhNoNet.includes('100 / 100') && !zhNoNet.includes('████████████████'), 'Must not render misleading 100/100 solid bar');
+  assert.ok(zhNoNet.includes('未做网络检测'), 'Must label network skipped');
+  assert.ok(zhNoNet.includes('▸ 未检测到代理或 TUN'), 'No-proxy mode must show actionable guidance');
+  assert.ok(zhNoNet.includes('○ 提示  代理分流一致性'), 'Unverified proxy must render ○ 提示 instead of green ● 正常');
+  assert.ok(!zhNoNet.includes('上游链路'), 'Skipped network report must not show dangling upstream missing label');
+  assert.ok(!zhNoNet.includes('web_trace') && !zhNoNet.includes('api_trace'), 'Raw coverage keys must not leak to terminal UI');
+  for (const line of zhNoNet.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // 1b. Offline with zero local risks also renders -- / 100 instead of fake 100/100 full bar
+  const zhOffline = renderTerminalReport({ ...noNetReport, offline: true, mode: 'offline' }, { lang: 'zh', noColor: true });
+  assert.ok(zhOffline.includes(' -- / 100') && zhOffline.includes('仅本地检查（未测网络）'));
+  assert.ok(!zhOffline.includes('100 / 100'));
+  for (const line of zhOffline.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // 1c. TUN default probed report shows real score, TUN hint, and PASS proxy row
+  const tunProbed = {
+    ...sampleRiskReport,
+    mode: 'proxy',
+    score: 80,
+    grade: 'medium_risk',
+    coverage: { complete: true, missing: [], skipped: ['direct', 'ipv6', 'local_dns'] },
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: {
+        ...sampleRiskReport.checks.egress,
+        status: 'warn',
+        activeSource: 'tun_proxy',
+        active: { ...sampleRiskReport.checks.egress.active, ok: true, evidence: 'verified' },
+      },
+      proxy: {
+        status: 'pass',
+        code: 'direct_or_tun',
+        tunActive: true,
+        config: { system: { enabled: false, url: null }, env: { enabled: false, primary: null } },
+      },
+    },
+    findings: [{ id: 'egress_datacenter_asn', severity: 'warn', category: 'egress', deduction: 20, meta: { asn: 'AS54600', org: 'PEG TECH' } }],
+  };
+  const zhTun = renderTerminalReport(tunProbed, { lang: 'zh', noColor: true });
+  assert.ok(zhTun.includes(' 80 / 100') && zhTun.includes('OS=关 | ENV=关 | TUN=开'));
+  assert.ok(zhTun.includes('▸ 已通过 TUN 检测出口与连通性'), `Expected TUN probed hint:\n${zhTun}`);
+  assert.ok(zhTun.includes('● 正常  代理分流一致性'));
   for (const line of zhTun.split('\n')) assert.equal(displayWidth(line), 74);
 
   // 2. Severity sort + real sysUrl interpolation + compact http:// stripping

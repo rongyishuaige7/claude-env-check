@@ -105,3 +105,26 @@ $unsup = $apiOnly.findings | Where-Object { $_.id -eq 'egress_unsupported_region
 if ($apiOnly.grade -ne 'high_risk' -or $apiOnly.checks.egress.status -ne 'fail' -or -not $unsup -or -not $unsup.detail) {
   throw 'Windows API-only CN detection or finding detail check failed'
 }
+
+# No explicit proxy + no TUN: zero network probes and unscored -- / 100 card (never fake 100 / 100)
+$env:HTTPS_PROXY = ''
+$global:noNetCalls = 0
+function curl.exe { $global:noNetCalls++; $global:LASTEXITCODE = 7 }
+$noNetCard = (& $target --en --no-color 6>&1) -join [Environment]::NewLine
+if ($global:noNetCalls -ne 0 -or -not $noNetCard.Contains(' -- / 100') -or $noNetCard.Contains('100 / 100') -or -not $noNetCard.Contains('Network skipped')) {
+  throw "Windows unscored no-proxy check failed: calls=$global:noNetCalls`n$noNetCard"
+}
+
+# Active TUN route without explicit proxy: default mode probes active exit & reachability via TUN
+function Get-NetRoute { [pscustomobject]@{ InterfaceAlias = 'Clash'; DestinationPrefix = '0.0.0.0/0' } }
+function curl.exe {
+  $global:LASTEXITCODE = 0
+  if ($args -contains '-I') { return '403' }
+  if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=73.15.20.10'; 'loc=US'; 'colo=SJC'; '__CEC_CODE__:200' }
+  else { '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; '__CEC_CODE__:200' }
+}
+$tunReport = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($tunReport.checks.egress.activeSource -ne 'tun_proxy' -or $tunReport.checks.egress.active.evidence -ne 'verified' -or
+    $tunReport.checks.proxy.status -ne 'pass' -or $tunReport.checks.ipv6.code -ne 'unverified' -or $tunReport.score -ne 100) {
+  throw 'Windows TUN default probe check failed'
+}

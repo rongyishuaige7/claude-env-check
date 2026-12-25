@@ -216,3 +216,44 @@ test('direct CN reference exit stays fail and API CN trace is still probed when 
   assert.equal(apiOnlyCn.grade, 'high_risk');
   assert.ok(apiOnlyCn.findings.some((f) => f.id === 'egress_unsupported_region'));
 });
+
+test('default mode probes active egress, API, and watch via TUN when TUN route is active without bypassing IPv6/local DNS', async () => {
+  let tunUp = true;
+  const localDnsCalls = [];
+  const deps = {
+    ...local,
+    execFile: async (cmd) => {
+      if (cmd === 'netstat') return { stdout: tunUp ? 'default 198.18.0.1 UGSc utun1024\n' : 'default 192.168.1.1 UGSc en0\n' };
+      return { stdout: '' };
+    },
+    dnsLookup: async (h) => { localDnsCalls.push(h); return []; },
+    dnsResolveTxt: async () => { localDnsCalls.push('TXT'); return []; },
+    httpClient: async (url) => {
+      if (url.includes('/cdn-cgi/trace')) return { statusCode: 200, body: 'ip=73.15.20.10\nloc=US\ncolo=SJC\n', timingMs: 120 };
+      if (url.includes('ipwho.is/')) return { statusCode: 200, body: '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}', timingMs: 80 };
+      return { statusCode: 403, body: '', timingMs: 90, tlsAuthorized: true };
+    },
+  };
+
+  const report = await runEnvCheck({}, deps);
+  assert.equal(report.mode, 'proxy');
+  assert.equal(report.checks.egress.activeSource, 'tun_proxy');
+  assert.equal(report.checks.egress.active.evidence, 'verified');
+  assert.equal(report.checks.egress.direct, null);
+  assert.equal(report.checks.proxy.status, 'pass');
+  assert.equal(report.checks.dns.status, 'pass');
+  assert.equal(report.checks.ipv6.skipped, true);
+  assert.deepEqual(localDnsCalls, []);
+  assert.equal(report.score, 100);
+  assert.equal(report.coverage.complete, true);
+
+  // Watch probes via TUN on tick 1 and stops with proxy_down if TUN drops on tick 2
+  const watch = await runWatchMode({ count: 2, json: true }, {
+    ...deps,
+    httpClient: async (url) => {
+      tunUp = false;
+      return deps.httpClient(url);
+    },
+  });
+  assert.deepEqual(watch.events.map((e) => e.state), ['ok', 'proxy_down']);
+});
