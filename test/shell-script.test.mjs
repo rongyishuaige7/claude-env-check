@@ -772,3 +772,95 @@ fi
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('check.sh audit fixes: refused proxy short-circuits Phase 2, API CN probed on web 503 with details, Fake-IP+US resolver stays clean, localized watch errors', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-audit-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  const curlLog = path.join(tmpDir, 'curl.log');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      `#!/bin/sh
+if [ "$1" = "--dns" ]; then
+  printf 'resolver #1\\n  nameserver[0] : 223.5.5.5\\n'
+else
+  printf '<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n'
+fi
+`,
+      { mode: 0o755 }
+    );
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 192.168.1.1 UGSc en0"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'dscacheutil'), '#!/bin/sh\necho "ip_address: 198.18.0.10"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'dig'), '#!/bin/sh\necho "\\"ns\\" \\"1.1.1.1\\""\n', { mode: 0o755 });
+
+    const baseEnv = {
+      PATH: `${fakeBin}:/usr/bin:/bin`,
+      HOME: tmpDir,
+      TZ: 'UTC',
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      NO_PROXY: 'localhost,127.0.0.1',
+    };
+
+    // 1) Refused proxy (curl exit 7): Phase 2 must short-circuit with only 1 curl call & non-empty finding detail
+    await fs.writeFile(path.join(fakeBin, 'curl'), `#!/bin/sh\necho "$*" >> "${curlLog}"\nexit 7\n`, { mode: 0o755 });
+    const { stdout: refJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: tmpDir, env: baseEnv });
+    const refReport = JSON.parse(refJson);
+    const curlCalls = (await fs.readFile(curlLog, 'utf8')).trim().split('\n').filter(Boolean);
+    assert.equal(curlCalls.length, 1, `Expected refused proxy to stop after 1 curl call, got ${curlCalls.length}: ${curlCalls.join(' | ')}`);
+    const envUnreach = refReport.findings.find((f) => f.id === 'proxy_env_unreachable');
+    assert.ok(envUnreach && envUnreach.detail.length > 0, 'proxy_env_unreachable must have non-empty detail');
+
+    // 2) Web + fallbacks return HTTP 503 (exit 22, non-refused) while api.anthropic.com returns CN -> catch high_risk with detail
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+case "$*" in
+  *api.anthropic.com/cdn-cgi/trace*) printf 'ip=114.80.10.5\\nloc=CN\\ncolo=SHA\\n'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const { stdout: apiCnJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: tmpDir, env: baseEnv });
+    const apiCn = JSON.parse(apiCnJson);
+    assert.equal(apiCn.grade, 'high_risk');
+    assert.equal(apiCn.checks.egress.status, 'fail');
+    const unsup = apiCn.findings.find((f) => f.id === 'egress_unsupported_region');
+    assert.ok(unsup && unsup.detail.includes('CN') && unsup.fix.length > 0, `Expected detailed secondary egress_unsupported_region: ${JSON.stringify(unsup)}`);
+
+    // 3) Full mode: Fake-IP + domestic OS DNS + verified US resolver -> leakStatus must be clean
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+case "$*" in
+  *" -6 "*) exit 7 ;;
+  *" -I "*) printf '403 0.120'; exit 0 ;;
+  *claude.ai/cdn-cgi/trace*|*api.anthropic.com/cdn-cgi/trace*) printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n'; exit 0 ;;
+  *ipwho.is/73.15.20.10*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; exit 0 ;;
+  *ipwho.is/1.1.1.1*) printf '{"success":true,"ip":"1.1.1.1","country_code":"US","connection":{"asn":13335,"org":"Cloudflare"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    const { stdout: cleanDnsJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], { cwd: tmpDir, env: baseEnv });
+    const cleanDns = JSON.parse(cleanDnsJson);
+    assert.equal(cleanDns.checks.dns.leakStatus, 'clean');
+    assert.equal(cleanDns.checks.dns.status, 'pass');
+
+    // 4) Watch mode localized proxy_down output in zh (no hardcoded English "Proxy unavailable")
+    const { stdout: watchZh } = await execFile(
+      '/bin/bash',
+      [SCRIPT_PATH, '--watch', '--count', '1', '--no-color'],
+      { cwd: tmpDir, env: { ...baseEnv, HTTPS_PROXY: '', HTTP_PROXY: '', ALL_PROXY: '' } }
+    );
+    assert.ok(watchZh.includes('无可用代理'), `Expected localized 无可用代理 in watch output:\n${watchZh}`);
+    assert.ok(watchZh.includes('PROXY_DOWN'), `Expected uppercase PROXY_DOWN in watch output:\n${watchZh}`);
+    assert.ok(!watchZh.includes('Proxy unavailable'), `Watch zh output should not leak English label:\n${watchZh}`);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -85,3 +85,23 @@ try {
   Pop-Location
   Remove-Item -LiteralPath $tmpDir -Recurse -Force
 }
+
+# API CN trace is still probed when web + third-party fallbacks fail with HTTP 503 (non-refused)
+function curl.exe {
+  $global:LASTEXITCODE = 0
+  if ($args[-1] -like 'https://api.anthropic.com/cdn-cgi/trace*') {
+    'ip=114.80.10.5'
+    'loc=CN'
+    '__CEC_CODE__:200'
+  } elseif ($args -contains '-I') {
+    '503'
+  } else {
+    ''
+    '__CEC_CODE__:503'
+  }
+}
+$apiOnly = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
+$unsup = $apiOnly.findings | Where-Object { $_.id -eq 'egress_unsupported_region' } | Select-Object -First 1
+if ($apiOnly.grade -ne 'high_risk' -or $apiOnly.checks.egress.status -ne 'fail' -or -not $unsup -or -not $unsup.detail) {
+  throw 'Windows API-only CN detection or finding detail check failed'
+}

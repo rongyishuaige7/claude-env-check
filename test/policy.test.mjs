@@ -184,3 +184,35 @@ test('unknown resolver regions and failed IPv6 requests leave full checks incomp
     assert.deepEqual(report.coverage.missing, ['dns', 'ipv6']);
   }
 });
+
+test('direct CN reference exit stays fail and API CN trace is still probed when web lookups fail', async () => {
+  // 1) --full direct mode with no proxy: claude.ai fails, ipwho.is returns CN -> egress.status must be fail (not warn)
+  const directCn = await runEnvCheck({ full: true }, {
+    ...local,
+    dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+    dnsResolveTxt: async () => [],
+    httpClient: async (url, opts) => {
+      if (opts.family === 6) throw new Error('ENETUNREACH');
+      if (url.startsWith('https://ipwho.is')) return { statusCode: 200, body: '{"success":true,"ip":"114.80.10.5","country_code":"CN"}' };
+      return { statusCode: 503, body: '' };
+    },
+  });
+  assert.equal(directCn.checks.egress.active.evidence, 'reference');
+  assert.equal(directCn.checks.egress.status, 'fail');
+  assert.equal(directCn.grade, 'high_risk');
+
+  // 2) Web + all fallbacks return 503 (non-refused), api.anthropic.com returns CN -> must catch high_risk
+  const apiOnlyCn = await runEnvCheck({}, {
+    ...local,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: 'localhost,127.0.0.1' },
+    httpClient: async (url) => {
+      if (url.includes('api.anthropic.com/cdn-cgi/trace')) return { statusCode: 200, body: 'ip=114.80.10.5\nloc=CN\n' };
+      return { statusCode: 503, body: '' };
+    },
+  });
+  assert.equal(apiOnlyCn.checks.egress.active.ok, false);
+  assert.equal(apiOnlyCn.checks.egress.apiTrace.countryCode, 'CN');
+  assert.equal(apiOnlyCn.checks.egress.status, 'fail');
+  assert.equal(apiOnlyCn.grade, 'high_risk');
+  assert.ok(apiOnlyCn.findings.some((f) => f.id === 'egress_unsupported_region'));
+});

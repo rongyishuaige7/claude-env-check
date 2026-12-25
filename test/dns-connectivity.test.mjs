@@ -214,3 +214,23 @@ test('default proxy mode does not falsely penalize domestic OS DNS when Fake-IP 
   assert.equal(offlineRes.leakStatus, 'domestic_resolver');
   assert.equal(offlineRes.status, 'warn');
 });
+
+test('full mode keeps leakStatus clean when Fake-IP + domestic OS DNS still resolves via verified matching US resolver', async () => {
+  const res = await runDnsConnectivityCheck(
+    { full: true, proxyUrl: null, activeEgressCountry: 'US', timeoutMs: 1000 },
+    {
+      platform: 'darwin',
+      execFile: async () => ({ stdout: 'nameserver[0] : 223.5.5.5\n' }),
+      dnsLookup: async () => [{ address: '198.18.0.10', family: 4 }],
+      dnsResolveTxt: async () => [['ns', '1.1.1.1']],
+      httpClient: async (url) => {
+        if (url.includes('ipwho.is/1.1.1.1')) {
+          return { statusCode: 200, body: '{"success":true,"ip":"1.1.1.1","country_code":"US","connection":{"org":"Cloudflare"}}' };
+        }
+        return { statusCode: 403, timingMs: 110, tlsAuthorized: true, body: '' };
+      },
+    }
+  );
+  assert.equal(res.leakStatus, 'clean');
+  assert.equal(res.status, 'pass');
+});

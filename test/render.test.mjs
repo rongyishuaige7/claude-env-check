@@ -293,4 +293,19 @@ test('UX polish: progress bar, TUN --full hint, info proxy badge, real sysUrl fi
   const infoIdx = zhSplit.indexOf('○ 本地时区与出口地区不同');
   assert.ok(failIdx > 0 && warnIdx > failIdx && infoIdx > warnIdx, 'Findings must render in fail -> warn -> info severity order');
   for (const line of zhSplit.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // 3. Incomplete medium_risk keeps Medium Risk badge on score bar AND shows incomplete warning with missing items
+  const medIncomplete = {
+    ...splitReport,
+    score: 75,
+    grade: 'medium_risk',
+    coverage: { complete: false, missing: ['connectivity'], skipped: ['direct', 'ipv6', 'local_dns'] },
+    findings: [
+      { id: 'egress_datacenter_asn', severity: 'warn', category: 'egress', deduction: 20, meta: { asn: 'AS54600', org: 'PEG TECH' } },
+    ],
+  };
+  const zhMed = renderTerminalReport(medIncomplete, { lang: 'zh', noColor: true });
+  assert.ok(zhMed.includes('中风险（建议排查）'), 'Incomplete medium_risk must keep Medium Risk on score bar');
+  assert.ok(zhMed.includes('▲ 检测不完整 · 未核验项: 站点连通性'), 'Incomplete medium_risk must show incomplete warning line');
+  for (const line of zhMed.split('\n')) assert.equal(displayWidth(line), 74);
 });
