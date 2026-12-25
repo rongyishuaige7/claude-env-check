@@ -2,7 +2,14 @@ export const zh = {
   title: 'Claude 环境与网络健康体检',
   subtitle: '只读检测 · 评分仅反映已观察到的风险',
   scoreLabel: '健康评分',
-  coverage: { offline: '仅本地检查', incomplete: '检测不完整', skipped: '未检测', proxy: '仅显式代理，已跳过直连、IPv6和本地DNS' },
+  coverage: {
+    offline: '仅本地检查', incomplete: '检测不完整', skipped: '未检测',
+    proxy: '仅显式代理，已跳过直连、IPv6和本地DNS', reference: '第三方参考',
+    missing: '未验证', web_trace: '网页出口', api_trace: 'API出口',
+    env_proxy: '终端代理', system_proxy: '系统代理', pac: 'PAC规则',
+    connectivity: '站点连通性', dns: 'DNS', ipv6: 'IPv6', settings: '配置文件',
+    upstream: '上游链路', settings_proxy: '配置文件中的代理',
+  },
   grades: {
     low_risk: '低风险（已检测项）',
     medium_risk: '中风险（建议排查）',
@@ -228,8 +235,7 @@ export const zh = {
     },
     dns_leak_under_fakeip: {
       title: '检测到Fake-IP和国内系统DNS',
-      detail: (m) =>
-        `检测到Fake-IP，递归解析路径仍需单独确认；但系统底层 DNS 探测出口仍在 ${m.resolverCountry || '国内'}，关闭 TUN 后将立即回落直出。`,
+      detail: '两个域名均只返回Fake-IP，无法据此确认上游解析路径。',
       fix: null,
     },
     tls_reject_unauthorized_disabled: {

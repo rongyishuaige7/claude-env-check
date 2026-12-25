@@ -7,10 +7,19 @@ import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { runEnvCheck } from '../src/index.mjs';
 import { failsStrict } from '../src/scoring.mjs';
+import { renderTerminalReport } from '../src/render/terminal.mjs';
 
 const cases = JSON.parse(await fs.readFile(new URL('./scenarios.json', import.meta.url)));
 const env = { HTTPS_PROXY: 'socks5://127.0.0.1:7891', NO_PROXY: 'localhost,127.0.0.1' };
 const metadata = '{"success":true,"ip":"192.0.2.1","country_code":"US","connection":{"asn":7922}}';
+
+function checkIncompleteRisk(output, lang) {
+  const expected = lang === 'zh'
+    ? ['高风险', '检测不完整', '网页出口', '第三方参考']
+    : ['High Risk', 'Incomplete checks', 'Web exit', 'Third-party estimate'];
+  for (const label of expected) assert.ok(output.includes(label), 'Missing label ' + label);
+  assert.doesNotMatch(output, /web_trace|192\.0\.2\.1/);
+}
 
 function compare(report, code, fixture) {
   assert.equal(report.mode, 'proxy');
@@ -40,6 +49,11 @@ for (const fixture of cases) {
       },
     });
     compare(report, Number(failsStrict(report)), fixture);
+    if (!fixture.complete && fixture.grade === 'high_risk') {
+      for (const lang of ['zh', 'en']) {
+        checkIncompleteRisk(renderTerminalReport(report, { lang, noColor: true }), lang);
+      }
+    }
   });
 }
 
@@ -68,6 +82,15 @@ test('Bash policy · same response matrix and strict exit codes', { skip: proces
     compare(JSON.parse(result.stdout), result.code || 0, fixture);
   }
 
+  for (const lang of ['zh', 'en']) {
+    const result = await promisify(execFile)('/bin/bash', [
+      path.resolve(import.meta.dirname, '../check.sh'), '--no-color', '--lang', lang,
+    ], {
+      cwd: dir, env: { ...env, HOME: dir, PATH: dir + ':/usr/bin:/bin', TZ: 'UTC',
+        STATUS: 403, WEB: '', API: 'CN' },
+    });
+    checkIncompleteRisk(result.stdout, lang);
+  }
   await stub('scutil', 'if [ "$1" = --dns ]; then echo "nameserver[0] : 223.5.5.5"; fi');
   await stub('dscacheutil', 'echo "ip_address: 198.18.0.2"; if [ "$MIXED" = 1 ]; then echo "ip_address: 192.0.2.2"; fi');
   for (const mixed of [0, 1]) {

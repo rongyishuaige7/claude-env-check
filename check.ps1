@@ -1591,12 +1591,7 @@ function Invoke-ClaudeEnvCheck {
     } elseif ($dnsLeakStatus -in @('domestic_resolver', 'leak_mismatch')) {
       Add-Finding 'dns_domestic_resolver' "$dnsResolverCc ($maskedRes)" $(if($isEn){'Use TUN Fake-IP or 1.1.1.1 DoH over proxy.'}else{(_U '\u5efa\u8bae\u5f00\u542f TUN Fake-IP \u6216\u4f7f\u7528\u6d77\u5916 DoH\u3002')})
     } elseif ($dnsLeakStatus -eq 'fakeip_domestic_underlying') {
-      $resLoc = if ($dnsResolverCc) { $dnsResolverCc } else { if ($isEn) { 'domestic' } else { (_U '\u56fd\u5185') } }
-      $resDetail = if ($isEn) {
-        "Fake-IP was observed. Also check the underlying resolver in $resLoc ($maskedRes) if TUN stops."
-      } else {
-        (_U "\u68c0\u6d4b\u5230Fake-IP\uff0c\u9012\u5f52\u89e3\u6790\u8def\u5f84\u4ecd\u9700\u5355\u72ec\u786e\u8ba4\uff1b\u4f46\u7cfb\u7edf\u5e95\u5c42 DNS \u63a2\u6d4b\u51fa\u53e3\u4ecd\u5728 $resLoc ($maskedRes)\uff0c\u5173\u95ed TUN \u540e\u5c06\u7acb\u5373\u56de\u843d\u76f4\u51fa\u3002")
-      }
+      $resDetail = if ($isEn) { 'Both domains returned only Fake-IP addresses. These responses cannot identify the upstream resolver.' } else { (_U '\u4e24\u4e2a\u57df\u540d\u5747\u53ea\u8fd4\u56deFake-IP\uff0c\u65e0\u6cd5\u636e\u6b64\u786e\u8ba4\u4e0a\u6e38\u89e3\u6790\u8def\u5f84\u3002') }
       Add-Finding 'dns_leak_under_fakeip' $resDetail $null
     }
   } elseif ($dnsLeakStatus -eq 'domestic_resolver') {
@@ -1699,17 +1694,55 @@ function Invoke-ClaudeEnvCheck {
   $ver = "v$Version"
   Write-Host $top
   Box-Line ((C-Wrap '1' $title) + (' ' * [math]::Max(1, $INNER - (Get-DispW $title) - (Get-DispW $ver))) + (C-Wrap '2' $ver))
-  Box-Line (C-Wrap '2' $(if($isEn){(_U 'Read-only local check \u00b7 Zero credentials accessed')}else{(_U '\u4ec5\u672c\u5730\u53ea\u8bfb\u68c0\u6d4b \u00b7 \u4e0d\u8bfb\u5199\u51ed\u8bc1\u4e0e\u5386\u53f2\u8bb0\u5f55')}))
+  Box-Line (C-Wrap '2' $(if($isEn){(_U 'Read only \u00b7 Score reflects observed risks')}else{(_U '\u53ea\u8bfb\u68c0\u6d4b \u00b7 \u8bc4\u5206\u4ec5\u53cd\u6620\u5df2\u89c2\u5bdf\u5230\u7684\u98ce\u9669')}))
   Write-Host $mid
   $filled = [int][math]::Round(($finalScore / 100.0) * 16)
   $bar = (([string][char]0x2588) * $filled) + (([string][char]0x2591) * (16 - $filled))
   $gColor = switch ($grade) { 'low_risk' { '32' }; 'medium_risk' { '33' }; default { '31' } }
   $gText = switch ($grade) { 'low_risk' { if($isEn){'Low Risk'}else{(_U '\u4f4e\u98ce\u9669\uff08\u5df2\u68c0\u6d4b\u9879\uff09')} }; 'medium_risk' { if($isEn){'Medium Risk'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')} }; default { if($isEn){'High Risk'}else{(_U '\u9ad8\u98ce\u9669')} } }
+  # BEGIN GENERATED coverage
+  $coverageLabels = @{
+    offline = @('Local checks only', '\u4ec5\u672c\u5730\u68c0\u67e5')
+    incomplete = @('Incomplete checks', '\u68c0\u6d4b\u4e0d\u5b8c\u6574')
+    skipped = @('Not tested', '\u672a\u68c0\u6d4b')
+    proxy = @('Proxy only. Direct, IPv6 and local DNS skipped.', '\u4ec5\u663e\u5f0f\u4ee3\u7406\uff0c\u5df2\u8df3\u8fc7\u76f4\u8fde\u3001IPv6\u548c\u672c\u5730DNS')
+    reference = @('Third-party estimate', '\u7b2c\u4e09\u65b9\u53c2\u8003')
+    missing = @('Unverified', '\u672a\u9a8c\u8bc1')
+    web_trace = @('Web exit', '\u7f51\u9875\u51fa\u53e3')
+    api_trace = @('API exit', 'API\u51fa\u53e3')
+    env_proxy = @('terminal proxy', '\u7ec8\u7aef\u4ee3\u7406')
+    system_proxy = @('system proxy', '\u7cfb\u7edf\u4ee3\u7406')
+    pac = @('PAC rules', 'PAC\u89c4\u5219')
+    connectivity = @('connectivity', '\u7ad9\u70b9\u8fde\u901a\u6027')
+    dns = @('DNS', 'DNS')
+    ipv6 = @('IPv6', 'IPv6')
+    settings = @('settings', '\u914d\u7f6e\u6587\u4ef6')
+    upstream = @('upstream route', '\u4e0a\u6e38\u94fe\u8def')
+    settings_proxy = @('proxy in settings', '\u914d\u7f6e\u6587\u4ef6\u4e2d\u7684\u4ee3\u7406')
+  }
+  # END GENERATED coverage
+  function Coverage-Label([string]$key) {
+    if (-not $coverageLabels.ContainsKey($key)) { return $key }
+    if ($isEn) { return $coverageLabels[$key][0] }
+    return (_U $coverageLabels[$key][1])
+  }
+  $coverageNote = ''
   if (-not $coverage.complete) {
-    $gColor = '33'
-    $gText = if ($Offline) { if ($isEn) { 'Local checks only' } else { (_U '\u4ec5\u672c\u5730\u68c0\u67e5') } } else { if ($isEn) { 'Incomplete' } else { (_U '\u68c0\u6d4b\u4e0d\u5b8c\u6574') } }
+    $coverageNote = if ($Offline) { Coverage-Label offline } else { Coverage-Label incomplete }
+    if ($grade -eq 'low_risk') {
+      $gColor = '33'
+      $gText = $coverageNote
+      $coverageNote = ''
+    }
   }
   Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap $gColor ($finalScore.ToString().PadLeft(3) + ' / 100'))  $(C-Wrap $gColor $bar)  $(C-Wrap $gColor $gText)")
+  if ($coverageNote) { Box-Line (C-Wrap '33' $coverageNote) }
+  if (-not $Offline -and $missing.Count) {
+    $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }
+    $missingLabels = ($missing | ForEach-Object { Coverage-Label $_ }) -join $joiner
+    Wrap-Emit ((Coverage-Label missing) + (_U ' \u00b7 ') + $missingLabels) $INNER '' '' '33'
+  }
+  if ($modeName -eq 'proxy') { Box-Line (C-Wrap '2' (Coverage-Label proxy)) }
   function Fmt-AsnType([string]$t) {
     if ($isEn) {
       switch ($t) { 'residential'{'Residential ISP'}; 'datacenter'{'Datacenter / VPS'}; 'transit'{'Backbone / Transit'}; 'vpn'{'Commercial VPN / Proxy'}; default{'Unknown ASN'} }
@@ -1724,7 +1757,8 @@ function Invoke-ClaudeEnvCheck {
       switch ($src) { 'env_proxy'{(_U '\u73af\u5883\u53d8\u91cf\u4ee3\u7406')}; 'system_proxy'{(_U '\u7cfb\u7edf\u4ee3\u7406')}; 'tun_proxy'{(_U 'TUN \u900f\u660e\u4ee3\u7406')}; 'direct'{(_U '\u76f4\u8fde\u51fa\u53e3')}; default{(_U '\u79bb\u7ebf\u6a21\u5f0f')} }
     }
   }
-  $exitTxt = if ($activeSource -eq 'unverified') { 'Unverified' } elseif ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
+  $exitTxt = if ($activeSource -eq 'unverified') { Coverage-Label skipped } elseif ($Offline) { if($isEn){'Offline local checks only'}else{(_U '\u79bb\u7ebf\u4ec5\u672c\u5730\u68c0\u67e5')} } elseif ($activeEgress.ok) { $locTag = if($activeEgress.colo){(_U "$($activeEgress.cc)\u00b7$($activeEgress.colo)")}else{$activeEgress.cc}; (_U "$(Mask-Ip $activeEgress.ip) ($locTag) \u00b7 $(Fmt-AsnType $activeEgress.asnType) \u00b7 $(Fmt-Source $activeSource)") } else { Fmt-Source $activeSource }
+  if ($activeEgress.evidence -eq 'reference') { $exitTxt = (Coverage-Label reference) + (_U ' \u00b7 ') + $exitTxt }
   Box-Line ("$(if($isEn){'Active Exit'}else{(_U '\u5f53\u524d\u4e3b\u51fa\u53e3')}): $exitTxt")
   $tunTxt = if ($tunActive -or $activeSource -eq 'tun_proxy') { if($isEn){' (TUN Proxy)'}else{(_U ' (TUN \u900f\u660e\u4ee3\u7406)')} } else { '' }
   $sysTagVal = if ($sysUrlSafe) { $sysUrlSafe } elseif ($sysPac) { 'PAC' } else { '' }
@@ -1742,16 +1776,16 @@ function Invoke-ClaudeEnvCheck {
     return ($prefixCol + (Trunc-W $val ($INNER - (Get-DispW $prefixPlain))))
   }
   $offlineLbl = if($isEn){'Offline'}else{(_U '\u79bb\u7ebf')}
-  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $(Fmt-AsnType $activeEgress.asnType)")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
+  Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif(-not $probeEnabled){Coverage-Label skipped}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 $($activeEgress.asn) $(Fmt-AsnType $activeEgress.asnType)")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
   $v6Text = if ($modeName -eq 'proxy') { if ($isEn) { 'Not tested' } else { (_U '\u672a\u68c0\u6d4b') } } elseif($Offline){
     if($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Local global IPv6 enabled (offline)'}else{(_U '\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')}}else{$offlineLbl}
   }elseif($ipv6Reachable){
     $v6CcDisp = if($ipv6Cc){$ipv6Cc}else{'?'}
     "$(Mask-Ip $ipv6Ip) ($v6CcDisp)"
   }elseif($ipv6Code -eq 'ipv6_local_enabled'){
-    if($isEn){'Unreachable (local global IPv6 active)'}else{(_U '\u63a2\u6d4b\u8d85\u65f6\uff08\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff09')}
+    if($isEn){'Local IPv6 on, exit unverified'}else{(_U '\u7f51\u5361\u5df2\u542f\u7528IPv6\uff0c\u51fa\u53e3\u672a\u9a8c\u8bc1')}
   }else{
-    if($isEn){'Unreachable (Safe)'}else{(_U '\u672a\u63a2\u6d4b\u5230\u53ef\u7528\u51fa\u53e3')}
+    Coverage-Label missing
   }
   Box-Line (Row-Fmt $ipv6Status $(if($isEn){'IPv6 Leak Guard'}else{(_U 'IPv6 \u88f8\u8fde\u6cc4\u9732')}) $v6Text)
   $effProxyStatus = if ($webApiSplit -and $webApiSplit.status -eq 'fail') { 'fail' } elseif ($proxyStatus -eq 'fail') { 'fail' } elseif (($webApiSplit -and $webApiSplit.status -eq 'warn') -or $proxyStatus -eq 'warn' -or $missingTunWarn -or $loopbackMissing -or $envConflicts.Count -gt 0) { 'warn' } else { 'pass' }
@@ -1780,7 +1814,7 @@ function Invoke-ClaudeEnvCheck {
   }
   Box-Line (Row-Fmt $effProxyStatus $(if($isEn){'Proxy Split Check'}else{(_U '\u4ee3\u7406\u5206\u6d41\u4e00\u81f4\u6027')}) $proxyValText)
   $dnsLeakTag = if ($dnsLeakStatus -eq 'leak_unsupported') { if($isEn){' (DNS Leak)'}else{(_U ' (DNS\u6cc4\u9732)')} } elseif ($dnsLeakStatus -in @('domestic_resolver','leak_mismatch')) { if($isEn){' (Domestic DNS)'}else{(_U ' (\u56fd\u5185DNS)')} } elseif ($dnsFakeIp) { ' (Fake-IP)' } else { '' }
-  $dnsValText = if ($activeSource -eq 'unverified') { 'Unverified' } elseif ($Offline) {
+  $dnsValText = if ($activeSource -eq 'unverified') { Coverage-Label skipped } elseif ($Offline) {
     if ($dnsLeakStatus -eq 'domestic_resolver') { if($isEn){'Domestic OS DNS configured (offline)'}else{(_U '\u672c\u673a\u7cfb\u7edf DNS \u4e3a\u56fd\u5185\u89e3\u6790\u5668\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')} } else { $offlineLbl }
   } else {
     (_U "$($epSummaries['claude.ai']) \u00b7 $($epSummaries['api'])$dnsLeakTag")
@@ -1802,7 +1836,7 @@ function Invoke-ClaudeEnvCheck {
   Write-Host $mid
   Wrap-Emit $(if($isEn){'OS timezone/locale differences are normal; avoid anti-detect browsers and never share Cookies or Org IDs.'}else{(_U '\u65f6\u533a/\u8bed\u8a00\u5dee\u5f02\u5c5e\u6b63\u5e38\u73b0\u8c61\uff0c\u65e0\u9700\u517b\u53f7\u6216\u7528\u6307\u7eb9\u6d4f\u89c8\u5668\uff1b\u91cd\u70b9\u9632\u5730\u533a/IPv6/DNS \u6cc4\u9732\uff0c\u5207\u52ff\u628a Cookie \u6216 Org ID \u53d1\u7ed9\u7b2c\u4e09\u65b9\u3002')}) $INNER '' '' '2'
   Write-Host $mid
-  Box-Line (C-Wrap '2' $(if($isEn){(_U 'Read-only \u00b7 Masked IP \u00b7 --watch | --cleanup-check | --en | --json')}else{(_U '\u53ea\u8bfb\u96f6\u91c7\u96c6 \u00b7 --watch | --cleanup-check | --en | --show-ip | --json')}))
+  Box-Line (C-Wrap '2' $(if($isEn){(_U 'Read-only \u00b7 --watch | --cleanup-check | --en | --json')}else{(_U '\u53ea\u8bfb\u68c0\u6d4b \u00b7 --watch | --cleanup-check | --en | --show-ip | --json')}))
   Write-Host $bot
 
   if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail -or -not $coverage.complete)) { exit 1 }

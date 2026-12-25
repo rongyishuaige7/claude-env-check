@@ -1147,7 +1147,7 @@ function sev_badge(st) {
     sc_val = f[3] + 0
     sc_grade = f[4]
     sc_verdict = f[5]
-    gc = (sc_grade == "low_risk" ? C_GRN : (sc_grade == "medium_risk" ? C_YLW : C_RED))
+    gc = (sc_grade == "low_risk" ? C_GRN : (sc_grade == "high_risk" ? C_RED : C_YLW))
     filled = int((sc_val / 100) * 16 + 0.5)
     empty = 16 - filled
     bar_f = ""; bar_e = ""
@@ -3378,10 +3378,10 @@ if [ "$OFFLINE_MODE" -ne 1 ]; then
   elif [ "$DNS_LEAK_STATUS" = "fakeip_domestic_underlying" ]; then
     if [ "$LANG_MODE" = "en" ]; then
       add_finding "dns_leak_under_fakeip" \
-        "Fake-IP was observed. Also check the underlying resolver in ${DNS_RESOLVER_CC:-domestic} (${DNS_RESOLVER_IP_OUT:-local}) if TUN stops." ""
+        "Both domains returned only Fake-IP addresses. These responses cannot identify the upstream resolver." ""
     else
       add_finding "dns_leak_under_fakeip" \
-        "检测到Fake-IP，递归解析路径仍需单独确认；但系统底层 DNS 探测出口仍在 ${DNS_RESOLVER_CC:-国内}${DNS_RESOLVER_IP_OUT:+ ($DNS_RESOLVER_IP_OUT)}，关闭 TUN 后将立即回落直出。" ""
+        "两个域名均只返回Fake-IP，无法据此确认上游解析路径。" ""
     fi
   fi
 elif [ "$DNS_LEAK_STATUS" = "domestic_resolver" ]; then
@@ -3681,7 +3681,7 @@ if [ "$LANG_MODE" = "en" ]; then
   T_SEC_FINDINGS="Findings & Fixes"
   T_SEC_MYTH="Reality Check"
   T_ANTI_MYTH="OS timezone/locale differences are normal and do NOT require changing your clock or anti-detect browsers (they often break TLS/cookies). Focus on preventing region/IPv6/DNS leaks, keeping browser & terminal on the same proxy, and never sharing Cookies or Org IDs."
-  T_FOOTER="Read-only · Masked IP · --watch | --cleanup-check | --en | --json"
+  T_FOOTER="Read-only · --watch | --cleanup-check | --en | --json"
   L_EGRESS="Egress IP & ASN"
   L_IPV6="IPv6 Leak Guard"
   L_PROXY="Proxy Split Check"
@@ -3692,7 +3692,7 @@ if [ "$LANG_MODE" = "en" ]; then
   L_TUN_ACTIVE="TUN transparent proxy"
   L_OFFLINE="Offline local checks only"
   L_ON="ON"; L_OFF="OFF"
-  L_UNREACH="Unreachable (Safe)"
+  L_UNREACH="IPv6 exit unverified"
 else
   T_TITLE="Claude 环境与网络健康体检"
   T_SUBTITLE="只读检测 · 评分仅反映已观察到的风险"
@@ -3720,7 +3720,7 @@ else
   T_SEC_FINDINGS="风险与建议"
   T_SEC_MYTH="客观说明"
   T_ANTI_MYTH="本地系统时区/语言与出口不一致属正常现象，无需改系统时间或“养号 2-3 天”；反指纹浏览器反而更易触发风控，请用原版浏览器+独立 Profile，且勿向第三方网站提交 Cookie 或 Org ID。"
-  T_FOOTER="只读零采集 · --watch | --cleanup-check | --en | --show-ip | --json"
+  T_FOOTER="只读检测 · --watch | --cleanup-check | --en | --show-ip | --json"
   L_EGRESS="出口地区与归属"
   L_IPV6="IPv6 裸连泄露"
   L_PROXY="代理分流一致性"
@@ -3731,7 +3731,7 @@ else
   L_TUN_ACTIVE="TUN 透明代理接管"
   L_OFFLINE="离线仅本地检查"
   L_ON="已开启"; L_OFF="未设置"
-  L_UNREACH="未探测到可用出口"
+  L_UNREACH="IPv6出口未验证"
 fi
 
 if [ "$OFFLINE_MODE" -eq 1 ]; then
@@ -3760,7 +3760,7 @@ else
   if [ "$IPV6_REACHABLE" -eq 1 ]; then
     V_IPV6="${IPV6_IP_OUT} (${IPV6_CC:-?})"
   elif [ "$IPV6_CODE" = "ipv6_local_enabled" ]; then
-    [ "$LANG_MODE" = "en" ] && V_IPV6="Unreachable (local global IPv6 active)" || V_IPV6="探测超时（本地网卡仍启用全局 IPv6）"
+    [ "$LANG_MODE" = "en" ] && V_IPV6="Local IPv6 on, exit unverified" || V_IPV6="网卡已启用IPv6，出口未验证"
   else
     V_IPV6="$L_UNREACH"
   fi
@@ -3825,14 +3825,54 @@ else
   esac
 fi
 
+coverage_label() {
+  # BEGIN GENERATED coverage
+  case "$1" in
+    offline) [ "$LANG_MODE" = en ] && printf %s 'Local checks only' || printf %s '仅本地检查' ;;
+    incomplete) [ "$LANG_MODE" = en ] && printf %s 'Incomplete checks' || printf %s '检测不完整' ;;
+    skipped) [ "$LANG_MODE" = en ] && printf %s 'Not tested' || printf %s '未检测' ;;
+    proxy) [ "$LANG_MODE" = en ] && printf %s 'Proxy only. Direct, IPv6 and local DNS skipped.' || printf %s '仅显式代理，已跳过直连、IPv6和本地DNS' ;;
+    reference) [ "$LANG_MODE" = en ] && printf %s 'Third-party estimate' || printf %s '第三方参考' ;;
+    missing) [ "$LANG_MODE" = en ] && printf %s 'Unverified' || printf %s '未验证' ;;
+    web_trace) [ "$LANG_MODE" = en ] && printf %s 'Web exit' || printf %s '网页出口' ;;
+    api_trace) [ "$LANG_MODE" = en ] && printf %s 'API exit' || printf %s 'API出口' ;;
+    env_proxy) [ "$LANG_MODE" = en ] && printf %s 'terminal proxy' || printf %s '终端代理' ;;
+    system_proxy) [ "$LANG_MODE" = en ] && printf %s 'system proxy' || printf %s '系统代理' ;;
+    pac) [ "$LANG_MODE" = en ] && printf %s 'PAC rules' || printf %s 'PAC规则' ;;
+    connectivity) [ "$LANG_MODE" = en ] && printf %s 'connectivity' || printf %s '站点连通性' ;;
+    dns) [ "$LANG_MODE" = en ] && printf %s 'DNS' || printf %s 'DNS' ;;
+    ipv6) [ "$LANG_MODE" = en ] && printf %s 'IPv6' || printf %s 'IPv6' ;;
+    settings) [ "$LANG_MODE" = en ] && printf %s 'settings' || printf %s '配置文件' ;;
+    upstream) [ "$LANG_MODE" = en ] && printf %s 'upstream route' || printf %s '上游链路' ;;
+    settings_proxy) [ "$LANG_MODE" = en ] && printf %s 'proxy in settings' || printf %s '配置文件中的代理' ;;
+    *) printf %s "$1" ;;
+  esac
+  # END GENERATED coverage
+}
+COVERAGE_NOTE=""
+MISSING_LABELS=""
+DISPLAY_GRADE="$GRADE"
 if [ -n "$MISSING" ]; then
-  [ "$LANG_MODE" = en ] && T_GRADE="Incomplete" || T_GRADE="检测不完整"
-  [ "$MODE" = offline ] && T_GRADE="$L_OFFLINE"
+  COVERAGE_NOTE="$(coverage_label incomplete)"
+  if [ "$MODE" = offline ]; then
+    COVERAGE_NOTE="$(coverage_label offline)"
+  else
+    [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
+    for key in ${MISSING//,/ }; do
+      MISSING_LABELS="${MISSING_LABELS:+$MISSING_LABELS$joiner}$(coverage_label "$key")"
+    done
+  fi
+  if [ "$GRADE" = low_risk ]; then
+    DISPLAY_GRADE=incomplete
+    T_GRADE="$COVERAGE_NOTE"
+    COVERAGE_NOTE=""
+  fi
 fi
 if [ "$MODE" = proxy ]; then
-  [ "$LANG_MODE" = en ] && V_IPV6="Not tested" || V_IPV6="未检测"
+  V_IPV6="$(coverage_label skipped)"
   if [ "$PROBE_ENABLED" -eq 0 ]; then V_ACTIVE="$V_IPV6"; V_EGRESS="$V_IPV6"; V_DNS="$V_IPV6"; fi
 fi
+[ "$ACTIVE_EVIDENCE" = reference ] && V_ACTIVE="$(coverage_label reference) · $V_ACTIVE"
 V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
 
 # Feed structured lines to reusable 74-column CJK-accurate Unicode box renderer
@@ -3840,7 +3880,10 @@ V_ENV="${LOCAL_TZ} (${LOCAL_LOCALE})"
   printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$T_TITLE" "$US_SEP" "$VERSION"
   printf 'DIM%s%s\n' "$US_SEP" "$T_SUBTITLE"
   printf 'SEP\n'
-  printf 'SCORE%s%s%s%d%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE" "$US_SEP" "$GRADE" "$US_SEP" "$T_GRADE"
+  printf 'SCORE%s%s%s%d%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE" "$US_SEP" "$DISPLAY_GRADE" "$US_SEP" "$T_GRADE"
+  [ -n "$COVERAGE_NOTE" ] && printf 'STATUS_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$COVERAGE_NOTE"
+  [ -n "$MISSING_LABELS" ] && printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$(coverage_label missing) · $MISSING_LABELS"
+  [ "$MODE" = proxy ] && printf 'DIM%s%s\n' "$US_SEP" "$(coverage_label proxy)"
   printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
   printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
   printf 'SEP\n'

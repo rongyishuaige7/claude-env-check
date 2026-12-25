@@ -104,7 +104,7 @@ function formatWatchLine(tick, { lang, styler }) {
 }
 
 /**
- * Run continuous read-only Kill Switch & egress drift monitoring loop.
+ * Monitor Web egress changes and request failures without inferring firewall behavior.
  * Stops cleanly after `count` ticks (when > 0) or upon SIGINT / SIGTERM.
  */
 export async function runWatchMode(options = {}, deps = {}) {
@@ -179,9 +179,7 @@ export async function runWatchMode(options = {}, deps = {}) {
     while (!stopped) {
       if (count > 0 && stats.ticks >= count) break;
 
-      // Re-check OS system proxy on subsequent ticks when not pinned by shell ENV proxy,
-      // so quitting a proxy app (which disables OS system proxy) exposes direct-fallback leaks
-      // instead of falsely reporting "BLOCKED" against a stale port.
+      // Refresh system proxy settings between ticks. Only full mode permits a direct probe.
       if (!envPinnedProxy && stats.ticks > 0) {
         const refreshed = await detectProxyConfig(deps);
         activeProxyUrl = refreshed.system?.rawUrl || null;

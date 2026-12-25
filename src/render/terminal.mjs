@@ -85,12 +85,19 @@ export function renderTerminalReport(report, options = {}) {
   const scoreStr = gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
   const barStr = buildProgressBar(report.score, s, report.grade);
   const verdictStr = gColor(s.bold(t.grades[report.grade] || report.grade));
-  if (report.coverage?.complete === false) {
-    const label = report.offline ? t.coverage.offline : t.coverage.incomplete;
+  const incomplete = report.coverage?.complete === false;
+  const label = report.offline ? t.coverage.offline : t.coverage.incomplete;
+  if (incomplete && report.grade === 'low_risk') {
     pushLine(s.yellow(label + ' · ' + report.score + ' / 100'));
-    if (!report.offline) pushLine(truncateToWidth(report.coverage.missing.join(', '), INNER_WIDTH));
-  } else pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
-
+  } else {
+    pushLine(truncateToWidth(`${s.bold(t.scoreLabel)}: ${scoreStr}  ${barStr}  ${verdictStr}`, INNER_WIDTH));
+    if (incomplete) pushLine(s.yellow(label));
+  }
+  if (incomplete && !report.offline) {
+    const names = report.coverage.missing.map(key => t.coverage[key] || key);
+    const detail = t.coverage.missing + ' · ' + names.join(lang === 'en' ? ', ' : '、');
+    for (const line of wrapText(detail, INNER_WIDTH)) pushLine(s.yellow(line));
+  }
   if (report.mode === 'proxy') pushLine(s.dim(t.coverage.proxy));
   // Metadata summary lines
   const egress = report.checks.egress;
@@ -103,7 +110,8 @@ export function renderTerminalReport(report, options = {}) {
       const asnType = t.asnTypes[active.asnProfile?.type || 'unknown'];
       const srcLabel = t.egressSources[egress.activeSource] || egress.activeSource;
       const locTag = active.colo ? `${active.countryCode || '?'}·${active.colo}` : (active.countryCode || '?');
-      activeDesc = `${active.ip} (${locTag}) · ${asnType} · ${srcLabel}`;
+      const reference = active.evidence === 'reference' ? t.coverage.reference + ' · ' : '';
+      activeDesc = `${reference}${active.ip} (${locTag}) · ${asnType} · ${srcLabel}`;
     } else {
       activeDesc = egress.activeSource === 'unverified' ? t.coverage.skipped : t.labels.lookupFailed;
     }
@@ -150,7 +158,7 @@ export function renderTerminalReport(report, options = {}) {
     } else if (ipv6.code === 'ipv6_local_enabled') {
       ipv6Val = t.labels.ipv6LocalOn;
     } else {
-      ipv6Val = t.labels.unreachable;
+      ipv6Val = ipv6.code === 'ipv6_unverified' ? t.coverage.missing : t.labels.unreachable;
     }
   }
   pushLine(formatRow({ status: ipv6.status, label: t.labels.ipv6, value: ipv6Val, s, t }));

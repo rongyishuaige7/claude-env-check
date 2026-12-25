@@ -54,6 +54,12 @@ foreach ($item in $matrix) {
   $lines = & $target --json --strict
   $code = $LASTEXITCODE
   $report = ($lines -join [Environment]::NewLine) | ConvertFrom-Json
+  if (-not $item.complete -and $item.grade -eq 'high_risk') {
+    $output = (& $target --en --no-color 6>&1) -join [Environment]::NewLine
+    foreach ($label in @('High Risk','Incomplete checks','Web exit','Third-party estimate')) {
+      if (-not $output.Contains($label)) { throw "Missing label $label" }
+    }
+  }
   $evidence = if ($item.missing -contains 'web_trace') { 'reference' } else { 'verified' }
   if ($report.score -ne $item.score -or $report.grade -ne $item.grade -or
       $report.coverage.complete -ne $item.complete -or $report.mode -ne 'proxy' -or

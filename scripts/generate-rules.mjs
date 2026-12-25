@@ -43,6 +43,22 @@ function generateFindings(text, ps) {
     (_, start, end) => start + lines.join('\n') + '\n' + '  ' + end.trim());
 }
 
+function generateCoverage(text, ps) {
+  const labels = Object.entries(en.coverage);
+  const lines = [ps ? '  $coverageLabels = @{' : '  case "$1" in'];
+  for (const [key, english] of labels) {
+    const chinese = zh.coverage[key];
+    if (!chinese) throw new Error('Missing coverage label ' + key);
+    lines.push(ps
+      ? '    ' + key + ' = @(' + psQuote(english) + ', ' + psQuote(chinese) + ')'
+      : '    ' + key + ') [ "$LANG_MODE" = en ] && printf %s ' + quote(english) +
+        ' || printf %s ' + quote(chinese) + ' ;;');
+  }
+  lines.push(ps ? '  }' : '    *) printf %s "$1" ;;\n  esac');
+  return replace(text, /(  # BEGIN GENERATED coverage\n)[\s\S]*?(  # END GENERATED coverage)/,
+    (_, start, end) => start + lines.join('\n') + '\n' + end);
+}
+
 function generateBash(text) {
   for (const [key, values] of Object.entries({ ...regions, domestic: domesticCnDns })) {
     text = replace(text, new RegExp("    [A-Z0-9.|]+\\)\\n      printf '" + key + "'"),
@@ -59,7 +75,7 @@ function generateBash(text) {
   text = replace(text, /[0-9|]+\) ACTIVE_ASN_SUBTYPE=/, () => asns.cellular.join('|') + ') ACTIVE_ASN_SUBTYPE=');
   text = replace(text, /(\[ "\$CRITICAL" -eq 1 \] \|\| \[ "\$SCORE" -lt )\d+/, (_, prefix) => prefix + thresholds.medium);
   text = replace(text, /(elif \[ "\$SCORE" -lt )\d+/, (_, prefix) => prefix + thresholds.low);
-  return generateFindings(text, false);
+  return generateCoverage(generateFindings(text, false), false);
 }
 
 function generatePowerShell(text) {
@@ -79,7 +95,7 @@ function generatePowerShell(text) {
   }
   text = replace(text, /(\$script:critical -or \$finalScore -lt )\d+/, (_, prefix) => prefix + thresholds.medium);
   text = replace(text, /(elseif \(\$finalScore -lt )\d+/, (_, prefix) => prefix + thresholds.low);
-  return generateFindings(text, true);
+  return generateCoverage(generateFindings(text, true), true);
 }
 
 for (const [file, generate] of [['check.sh', generateBash], ['check.ps1', generatePowerShell]]) {

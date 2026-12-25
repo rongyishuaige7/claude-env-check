@@ -2,7 +2,14 @@ export const en = {
   title: 'Claude Environment & Network Check',
   subtitle: 'Read only · Score reflects observed risks',
   scoreLabel: 'Health Score',
-  coverage: { offline: 'Local checks only', incomplete: 'Incomplete checks', skipped: 'Not tested', proxy: 'Proxy only. Direct, IPv6 and local DNS skipped.' },
+  coverage: {
+    offline: 'Local checks only', incomplete: 'Incomplete checks', skipped: 'Not tested',
+    proxy: 'Proxy only. Direct, IPv6 and local DNS skipped.', reference: 'Third-party estimate',
+    missing: 'Unverified', web_trace: 'Web exit', api_trace: 'API exit',
+    env_proxy: 'terminal proxy', system_proxy: 'system proxy', pac: 'PAC rules',
+    connectivity: 'connectivity', dns: 'DNS', ipv6: 'IPv6', settings: 'settings',
+    upstream: 'upstream route', settings_proxy: 'proxy in settings',
+  },
   grades: {
     low_risk: 'Low Risk',
     medium_risk: 'Medium Risk (Review)',
@@ -42,8 +49,8 @@ export const en = {
     none: 'None',
     on: 'ON',
     off: 'OFF',
-    unreachable: 'Unreachable (Safe)',
-    ipv6LocalOn: 'No leak (NIC IPv6 ON)',
+    unreachable: 'No IPv6 route',
+    ipv6LocalOn: 'Local IPv6 on, exit unverified',
     lookupFailed: 'Lookup failed',
     reachable: 'Reachable',
     dnsLeakTag: '(DNS leak)',
@@ -226,8 +233,7 @@ export const en = {
     },
     dns_leak_under_fakeip: {
       title: 'Fake-IP and domestic system DNS detected',
-      detail: (m) =>
-        `Fake-IP was observed. Also check the underlying resolver in ${m.resolverCountry || 'domestic'} ISP if TUN stops.`,
+      detail: 'Both domains returned only Fake-IP addresses. These responses cannot identify the upstream resolver.',
       fix: null,
     },
     tls_reject_unauthorized_disabled: {
