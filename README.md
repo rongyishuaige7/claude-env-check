@@ -81,19 +81,20 @@ bash check.sh --cleanup-check
 - **出口、全域名与时钟检查**会分别请求`claude.ai`和`api.anthropic.com`的`/cdn-cgi/trace`，仅在两边均返回有效IP与可识别地区时比较出口，同时零额外请求校验本机UTC时钟偏差（超过±120秒预警）。主域名可达时会继续抽检`assets-proxy.anthropic.com`、`console.anthropic.com`、`claude.com`等附属域（`--full`且主域全走Fake-IP时额外提示`checkout.stripe.com`是否绕过代理）。站点首页返回403能说明链路可达，429、451和5xx会标记异常。
 - **代理和DNS检查**会比对系统代理、终端变量、8个Anthropic/Claude域名的`NO_PROXY`绕过、回环地址例外，以及仅开系统PAC而无终端代理/TUN时的CLI裸连风险（`pac_ignored_by_cli`）。分别记录两个主域名的Fake-IP结果，并在Fake-IP场景下提醒关闭浏览器自带安全DNS (DoH)。收到`198.18.0.0/15`地址无法证明TUN接管全部流量，也不能排除递归DNS异常。
 - **Claude Code配置检查**按用户配置、用户本地配置、当前目录配置、当前目录本地配置的顺序检查`.claude/settings.json`和`.claude/settings.local.json`。检查代理冲突、TLS校验、认证变量和云平台开关。配置文件里的代理只参与比对。在线模式对回环网关只做TCP握手，端口可达无法验证网关上游。
-- **账号与设备指纹残留检测（主检第6项 + `--cleanup-check` 深度清场审计）**全程100%只读，绝不输出任何密钥/UUID/邮箱或环境变量值，也不触发macOS钥匙串密码弹窗。自动排查退出登录后仍会残留的跨号关联痕迹：`~/.claude.json`持久追踪主键名（`userID`/`anonymousId`/`machineID`/`oauthAccount`/`firstStartTime`/`cachedStatsigGates`/`cachedGrowthBookFeatures`）、遥测/Statsig/历史会话/备份目录（含`history.jsonl`、`session-env`、`.claude.json.backup`、`~/.claude/backups`）、明文凭据文件、macOS钥匙串/Windows凭据管理器元数据、Claude Desktop新旧Electron存储库（含Chromium 96+ `Network/Cookies`、`Network/Trust Tokens`、`Network/TransportSecurity`等）、Shell RC/Windows注册表持久化变量名，以及仅凭目录名判断的浏览器单Profile与反检测浏览器提示。主检中以0扣分提醒正常在用账号，运行`--cleanup-check`可查看完整清单、建议备份项与对应平台的安全清场参考命令（仅展示，不自动删文件）。
+- **账号与设备指纹残留检测（主检第6项 + `--cleanup-check` 深度清场审计）**全程100%只读，绝不输出任何密钥/UUID/邮箱或环境变量值，也不触发macOS钥匙串密码弹窗。自动排查退出登录后仍会残留的跨号关联痕迹：`~/.claude.json`持久追踪主键名（`userID`/`anonymousId`/`machineID`/`oauthAccount`/`firstStartTime`/`cachedStatsigGates`/`cachedGrowthBookFeatures`）、遥测/Statsig/历史会话/备份目录（含`history.jsonl`、`session-env`、`.claude.json.backup`、`~/.claude/backups`）、明文凭据文件、macOS钥匙串/Windows凭据管理器元数据、Claude Desktop新旧Electron存储库（含Chromium 96+ `Network/Cookies`、`Network/Trust Tokens`、`Network/TransportSecurity`等）、Shell RC/Windows注册表持久化变量名，以及仅凭目录名判断的浏览器单Profile与反检测浏览器提示。单面轻度残留保持0扣分中性提示；若宿主机命中≥5项且跨≥3类多维痕迹（`local_account_residue_heavy`）则扣10分提醒隔离风险，运行`--cleanup-check`可查看完整清单、建议备份项与对应平台的安全清场参考命令（仅展示，不自动删文件）。
 
 ## 如何读报告
 
-先看`coverage`，再结合分数和风险项判断。`score`是基于已观察结果的0–100经验分，`grade`是风险等级。两者都无法预测账号是否会被封禁。地区表和网络归属分类可能过时，服务可用性以官方公告为准。
+先看`coverage`与`scoreCap`，再结合分数和风险项判断。`score`是基于已观察结果的0–100经验分，`grade`是风险等级：命中常见中转/共享机房或商业VPN时扣35分并封顶60；默认模式跳过IPv6/DNS或存在未核验项时上限封顶85（仅`--full`全项核验干净才可达100）。两者都无法预测账号是否会被封禁。地区表和网络归属分类可能过时，服务可用性以官方公告为准。
 
-下面摘自[模拟场景](./test/scenarios.json)中网页出口仅有第三方参考的结果。即使得分95，网页出口仍未验证，`--strict`会返回1。
+下面摘自[模拟场景](./test/scenarios.json)中网页出口仅有第三方参考的结果。因存在未核验项，得分被封顶在85，且`--strict`会返回1。
 
 ```json
 {
   "mode": "proxy",
-  "score": 95,
+  "score": 85,
   "grade": "low_risk",
+  "scoreCap": { "value": 85, "reason": "unverified" },
   "coverage": {
     "complete": false,
     "missing": ["web_trace"],

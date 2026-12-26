@@ -290,7 +290,7 @@ test(
       const n = JSON.parse(nodeOut);
       const b = JSON.parse(bashOut);
 
-      for (const k of ['version', 'timestamp', 'platform', 'offline', 'masked', 'score', 'grade', 'deductions', 'checks', 'findings']) {
+      for (const k of ['version', 'timestamp', 'platform', 'offline', 'masked', 'score', 'grade', 'scoreCap', 'deductions', 'checks', 'findings']) {
         assert.ok(k in n, `Node JSON missing top-level key: ${k}`);
         assert.ok(k in b, `Bash JSON missing top-level key: ${k}`);
       }

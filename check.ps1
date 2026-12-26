@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  claude-env-check v0.6.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.7.0 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   Reads settings locally. Reports presence flags for nonempty auth fields.
 
 .EXAMPLE
@@ -20,7 +20,7 @@ function Invoke-ClaudeEnvCheck {
     return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
   }
 
-  $Version = '0.6.1'
+  $Version = '0.7.0'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -327,7 +327,7 @@ function Invoke-ClaudeEnvCheck {
   $ResAsns = @(7922,33659,7015,7018,701,20115,10796,11351,11427,20001,22773,209,5650,6128,21928,20057,22394,6167,21949,16591,14593,4713,2516,17676,2518,17511,7473,4657,4773,2856,5089,5607,3320,3215,12322,3303,1221,812,577,852,3462,4766,9318,3786,4134,4837,9808,133357)
   $TransitAsns = @(3257,174,6939,1299,2914,6453,3356)
   $DcAsns = @(16509,14618,15169,396982,8075,14061,20473,63949,24940,16276,31898,45102,132203,136907,9009,212238,60068,25820,906,54574,60781,28753,51167,12876,36352,13335,209242,46562,53667,398101,3223,49505,49981,62240,54600,21859,40676,46844,35916,63473,917,3214,138997,397373,398493,141039,199524,202425,49544,396356,47583,210644,50673,202053,8560,19318,36007,46606,139341,140061,209588,204957,62563,213230,398324)
-  $RelayVpsAsns = @(25820,906,54574,54600,20473,14061,16509)
+  $RelayVpsAsns = @(25820,906,54574,54600,20473,14061,16509,14618,15169,396982,8075,63949,24940,16276,31898,45102,132203,9009,212238,60068,36352,53667,199524,917,3214,21859,60781,51167,49544)
   $DomesticDnsIps = @('114.114.114.114','114.114.115.115','223.5.5.5','223.6.6.6','119.29.29.29','119.28.28.28','182.254.116.116','180.76.76.76','1.2.4.8','210.2.4.8','101.226.4.6','218.30.118.6','123.125.81.6','140.207.198.6','180.184.1.1','180.184.2.2','117.50.10.10','117.50.20.20')
 
   function Get-AsnNum([string]$Asn) {
@@ -645,7 +645,11 @@ function Invoke-ClaudeEnvCheck {
   }
 
   function Invoke-CleanupAudit {
-    $isEn = ($Lang -eq 'en')
+    $CapRelayVps = 60
+  $CapVpn = 60
+  $CapUnverified = 85
+  $capCandidates = @()
+  $isEn = ($Lang -eq 'en')
     $deep = Get-ResidueQuickCheck
     $auditMissing = @()
     $procs = @()
@@ -1232,7 +1236,11 @@ function Invoke-ClaudeEnvCheck {
   }
 
   function Invoke-WatchMode {
-    $isEn = ($Lang -eq 'en')
+    $CapRelayVps = 60
+  $CapVpn = 60
+  $CapUnverified = 85
+  $capCandidates = @()
+  $isEn = ($Lang -eq 'en')
     $wEnvPinned = [bool]$envRawPrimary
     $watchProxy = if ($envRawPrimary) { $envRawPrimary } elseif ($sysRawUrl) { $sysRawUrl } else { $null }
     $script:allowTunDirect = (-not $Full) -and (-not $watchProxy) -and $tunRouteActive
@@ -1927,9 +1935,10 @@ function Invoke-ClaudeEnvCheck {
     proxy_env_unreachable = @('fail', 15, $false, 'Terminal proxy probe failed', '\u7ec8\u7aef\u4ee3\u7406\u63a2\u6d4b\u5931\u8d25')
     egress_probe_failed = @('warn', 25, $false, 'Could not determine public egress IP', '\u65e0\u6cd5\u63a2\u6d4b\u5f53\u524d\u51fa\u53e3 IP')
     egress_unknown_region = @('warn', 10, $false, 'Egress country could not be verified', '\u51fa\u53e3\u5730\u533a\u672a\u80fd\u660e\u786e\u8bc6\u522b')
+    egress_relay_vps_asn = @('warn', 35, $false, 'Exit IP belongs to a high-risk Relay / Cloud VPS ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u9ad8\u5371\u4e2d\u8f6c / \u5171\u4eab\u673a\u623f ASN')
     egress_datacenter_asn = @('warn', 25, $false, 'Exit IP belongs to a Datacenter / VPS ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5e38\u89c1\u673a\u623f / VPS ASN')
     egress_transit_asn = @('warn', 10, $false, 'Exit IP belongs to a Transit / Backbone ASN', '\u5f53\u524d\u51fa\u53e3\u5c5e\u4e8e\u9aa8\u5e72/\u8f6c\u63a5\u7f51\u7edc\uff08\u7591\u4f3c\u5546\u4e1a\u6258\u7ba1\u6216\u4f2a\u5bb6\u5bbd\uff09')
-    egress_vpn_asn = @('warn', 25, $false, 'Exit IP belongs to a commercial VPN ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')
+    egress_vpn_asn = @('warn', 35, $false, 'Exit IP belongs to a commercial VPN ASN', '\u5f53\u524d\u51fa\u53e3\u4e3a\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3')
     egress_unknown_asn = @('info', 5, $false, 'Egress ASN not yet verified as residential', '\u51fa\u53e3 ASN \u6682\u672a\u6536\u5f55\u4e8e\u5185\u7f6e\u89c4\u5219\u5e93')
     anthropic_web_api_region_split = @('fail', 25, $false, 'claude.ai and api.anthropic.com exit in different countries', 'claude.ai \u4e0e api.anthropic.com \u51fa\u53e3\u5730\u533a\u5206\u88c2')
     anthropic_web_api_ip_split = @('warn', 10, $false, 'claude.ai and api.anthropic.com use different exit IPs', 'claude.ai \u4e0e api.anthropic.com \u51fa\u53e3 IP \u4e0d\u4e00\u81f4')
@@ -1966,6 +1975,7 @@ function Invoke-ClaudeEnvCheck {
     claude_custom_base_url = @('info', 0, $false, 'Remote custom gateway configured (ANTHROPIC_BASE_URL)', '\u68c0\u6d4b\u5230\u8fdc\u7a0b\u81ea\u5b9a\u4e49 API \u7f51\u5173 (ANTHROPIC_BASE_URL)')
     claude_cloud_provider_override = @('info', 0, $false, 'Cloud provider routing override active', '\u68c0\u6d4b\u5230\u7b2c\u4e09\u65b9\u4e91\u6258\u7ba1\u6a21\u5f0f\u53d8\u91cf')
     timezone_mismatch_harmless = @('info', 0, $false, 'Local timezone differs from egress region (Harmless)', '\u672c\u5730\u65f6\u533a\u4e0e\u51fa\u53e3\u5730\u533a\u4e0d\u540c\uff08\u65e0\u9700\u5904\u7406\uff09')
+    local_account_residue_heavy = @('warn', 10, $false, 'Unisolated host has multi-surface account & device traces', '\u672a\u9694\u79bb\u5bbf\u4e3b\u673a\u5b58\u5728\u591a\u7ef4\u8d26\u53f7\u4e0e\u8bbe\u5907\u6b8b\u7559')
     local_account_residue = @('warn', 0, $false, 'Legacy Claude account & device fingerprint traces found', '\u68c0\u6d4b\u5230\u672c\u673a\u5386\u53f2\u8d26\u53f7\u4e0e\u8bbe\u5907\u6307\u7eb9\u75d5\u8ff9')
   }
   # END GENERATED findings
@@ -1983,6 +1993,10 @@ function Invoke-ClaudeEnvCheck {
     if ($sev -eq 'fail') { $script:hasFail = $true }
     $script:findings += @{ id = $id; severity = $sev; deduction = $pts; title = $title; detail = $detail; fix = $fix }
   }
+  $CapRelayVps = 60
+  $CapVpn = 60
+  $CapUnverified = 85
+  $capCandidates = @()
   $isEn = ($Lang -eq 'en')
 
   if ($probeEnabled) {
@@ -1997,22 +2011,25 @@ function Invoke-ClaudeEnvCheck {
       }
       $asnOwner = (@($activeEgress.asn, $activeEgress.org) | Where-Object { $_ }) -join ' '
       if ($activeEgress.asnType -eq 'datacenter') {
-        $dcDetail = if ($activeEgress.isRelayVps) {
-          if ($isEn) { "$asnOwner (common relay VPS). Use as an upstream hop rather than your direct Claude exit." }
-          else { $asnOwner + (_U '\uff08\u5e38\u89c1\u4e2d\u8f6c\u673a\u623f\uff09\u3002\u5efa\u8bae\u4ec5\u4f5c\u524d\u7f6e\u4e2d\u8f6c\uff0c\u5207\u52ff\u76f4\u51fa\u767b\u5f55\u6216\u6ce8\u518c Claude\u3002') }
+        if ($activeEgress.isRelayVps) {
+          $dcDetail = if ($isEn) { "$asnOwner (common relay/shared VPS, capped at $CapRelayVps). Use as an upstream hop rather than your direct Claude exit." }
+            else { $asnOwner + (_U "\uff08\u5e38\u89c1\u4e2d\u8f6c/\u5171\u4eab\u673a\u623f\uff0c\u5c01\u9876 $CapRelayVps\uff09\u3002\u5efa\u8bae\u4ec5\u4f5c\u524d\u7f6e\u4e2d\u8f6c\uff0c\u5207\u52ff\u76f4\u51fa\u767b\u5f55\u6216\u6ce8\u518c Claude\u3002") }
+          Add-Finding 'egress_relay_vps_asn' $dcDetail $null
+          $capCandidates += @{ value = $CapRelayVps; reason = 'relay_vps'; prio = 0 }
         } else {
-          if ($isEn) { "$asnOwner. Shared cloud/VPS IPs trigger extra verification more often than residential ISPs." }
-          else { $asnOwner + (_U '\u3002\u5171\u4eab\u673a\u623f IP \u6613\u89e6\u53d1\u9891\u7e41\u9a8c\u8bc1\uff0c\u5efa\u8bae\u4f18\u5148\u5207\u6362\u4f4f\u5b85\u5bbd\u5e26\u6216\u72ec\u4eab\u7ebf\u8def\u3002') }
+          $dcDetail = if ($isEn) { "$asnOwner. Shared cloud/VPS IPs trigger extra verification more often than residential ISPs." }
+            else { $asnOwner + (_U '\u3002\u5171\u4eab\u673a\u623f IP \u6613\u89e6\u53d1\u9891\u7e41\u9a8c\u8bc1\uff0c\u5efa\u8bae\u4f18\u5148\u5207\u6362\u4f4f\u5b85\u5bbd\u5e26\u6216\u72ec\u4eab\u7ebf\u8def\u3002') }
+          Add-Finding 'egress_datacenter_asn' $dcDetail $null
         }
-        Add-Finding 'egress_datacenter_asn' $dcDetail $null
       } elseif ($activeEgress.asnType -eq 'transit') {
         $trDetail = if ($isEn) { "Owner: $asnOwner. Backbone/transit carriers often back commercial proxies rather than native home broadband and face higher KYC rates." }
           else { (_U "\u5f52\u5c5e $asnOwner\u3002\u867d\u7136\u540d\u79f0\u7c7b\u4f3c\u8fd0\u8425\u5546\uff0c\u4f46\u5b9e\u9645\u5e38\u4e3a\u673a\u623f\u4e0a\u6e38\u6216\u5ec9\u4ef7\u5e7f\u64ad\u4f4f\u5b85\u6bb5\uff0c\u5f39 KYC \u6982\u7387\u9ad8\u4e8e\u539f\u751f\u6d88\u8d39\u8005\u5bb6\u5bbd\u3002") }
         Add-Finding 'egress_transit_asn' $trDetail $null
       } elseif ($activeEgress.asnType -eq 'vpn') {
-        $vpnDetail = if ($isEn) { "Owner: $asnOwner. Shared public VPN exits face higher abuse/risk scoring." }
-          else { (_U "\u5f52\u5c5e $asnOwner\u3002\u516c\u5171 VPN \u51fa\u53e3\u5e76\u53d1\u6df7\u6742\u5ea6\u9ad8\uff0c\u66f4\u5bb9\u6613\u9047\u5230\u98ce\u63a7\u6821\u9a8c\u3002") }
+        $vpnDetail = if ($isEn) { "Owner: $asnOwner (commercial VPN exit, capped at $CapVpn). High multi-tenant abuse scoring; avoid for main accounts." }
+          else { (_U "\u5f52\u5c5e $asnOwner\uff08\u5546\u4e1a VPN \u516c\u5171\u51fa\u53e3\uff0c\u5c01\u9876 $CapVpn\uff09\u3002\u5e76\u53d1\u6df7\u6742\u5ea6\u9ad8\uff0c\u5207\u52ff\u76f4\u51fa\u767b\u5f55\u4e3b\u529b\u6216\u65b0\u8d26\u53f7\u3002") }
         Add-Finding 'egress_vpn_asn' $vpnDetail $null
+        $capCandidates += @{ value = $CapVpn; reason = 'vpn'; prio = 1 }
       } elseif ($activeEgress.asnType -eq 'unknown') {
         $uDetail = if ($asnOwner) {
           if ($isEn) { "Reported owner: $asnOwner. Unverified ASN ownership (conservative -5); verify whether this is a residential ISP or VPS." }
@@ -2114,7 +2131,9 @@ function Invoke-ClaudeEnvCheck {
     Add-Finding 'system_clock_skew' $(if($isEn){"Local UTC clock differs from Cloudflare edge time by ${skewSign}s (threshold +/-120s). Excessive clock drift can break TLS validation, expire OAuth tokens, or trigger risk checks."}else{(_U "\u672c\u673a\u7cfb\u7edf UTC \u65f6\u95f4\u4e0e Cloudflare \u670d\u52a1\u7aef\u504f\u5dee\u7ea6 ${skewSign} \u79d2\uff08\u8d85\u8fc7 \u00b1120 \u79d2\u9608\u503c\uff09\u3002\u65f6\u95f4\u504f\u5dee\u8fc7\u5927\u4f1a\u5bfc\u81f4 TLS \u8bc1\u4e66\u6821\u9a8c\u5f02\u5e38\u3001OAuth Token \u5931\u6548\u6216\u98ce\u63a7\u8bef\u5224\u3002")}) $(if($isEn){'Enable Windows "Set time automatically" and run w32tm /resync.'}else{(_U '\u8bf7\u5f00\u542f Windows\u300c\u81ea\u52a8\u8bbe\u7f6e\u65f6\u95f4\u300d\u5e76\u540c\u6b65\u65f6\u95f4\u670d\u52a1\u5668\uff08w32tm /resync\uff09\u3002')})
   }
   if ($tzMismatch) { Add-Finding 'timezone_mismatch_harmless' $(if($isEn){'No need to change OS time or warm up account.'}else{(_U '\u65e0\u9700\u4fee\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u6240\u8c13\u201c\u517b\u53f7\u201d\u3002')}) $null }
+  $residueIsHeavy = $false
   if ($residue.hasResidue) {
+    $residueIsHeavy = [bool](([int]$residue.highRiskCount -ge 5) -and ($residue.summaryTags.Count -ge 3))
     $ftMapEn = @{ device_id = 'device ID'; oauth_account = 'oauthAccount'; telemetry = 'telemetry/Statsig'; sessions = 'sessions'; credentials = 'OS creds'; desktop_storage = 'Desktop storage' }
     $ftMapZh = @{
       device_id = (_U '\u8bbe\u5907ID')
@@ -2129,16 +2148,28 @@ function Invoke-ClaudeEnvCheck {
       $rTop = ($rAll | Select-Object -First 4) -join ', '
       if ($rAll.Count -gt 4) { $rTop += ', etc.' }
       $rExt = if ($rTop) { " ($rTop)" } else { '' }
-      "Found $($residue.highRiskCount) cross-account trace(s)$rExt. Safe while using current account; audit before switching accounts or recovering from a ban:"
+      if ($residueIsHeavy) {
+        "Found $($residue.highRiskCount) cross-surface trace(s)$rExt. Safe for current active session, but switching or registering accounts on an unisolated host risks ban linkage:"
+      } else {
+        "Found $($residue.highRiskCount) cross-account trace(s)$rExt. Safe while using current account; audit before switching accounts or recovering from a ban:"
+      }
     } else {
       $rAll = @($residue.summaryTags | ForEach-Object { if ($ftMapZh.ContainsKey($_)) { $ftMapZh[$_] } else { $_ } })
       $rTop = ($rAll | Select-Object -First 4) -join (_U '\u3001')
       if ($rAll.Count -gt 4) { $rTop += (_U '\u7b49') }
       $rExt = if ($rTop) { (_U '\uff08\u542b') + $rTop + (_U '\uff09') } else { '' }
-      (_U '\u547d\u4e2d ') + $residue.highRiskCount + (_U ' \u9879') + $rExt + (_U '\u3002\u5f53\u524d\u5728\u7528\u65e0\u9700\u5904\u7406\uff0c\u6362\u53f7\u6216\u5c01\u53f7\u540e\u8bf7\u5148\u6e05\u573a\uff1a')
+      if ($residueIsHeavy) {
+        (_U '\u547d\u4e2d ') + $residue.highRiskCount + (_U ' \u9879') + $rExt + (_U '\u3002\u5f53\u524d\u8001\u53f7\u7eed\u7528\u65e0\u9700\u6050\u614c\uff0c\u4f46\u672a\u9694\u79bb\u5bbf\u4e3b\u673a\u82e5\u6362\u53f7\u6216\u6ce8\u518c\u65b0\u53f7\u6781\u6613\u5173\u8054\u5c01\u53f7\uff0c\u5efa\u8bae\u9694\u79bb\u6216\u5148\u6e05\u573a\uff1a')
+      } else {
+        (_U '\u547d\u4e2d ') + $residue.highRiskCount + (_U ' \u9879') + $rExt + (_U '\u3002\u5f53\u524d\u5728\u7528\u65e0\u9700\u5904\u7406\uff0c\u6362\u53f7\u6216\u5c01\u53f7\u540e\u8bf7\u5148\u6e05\u573a\uff1a')
+      }
     }
     $rFix = if ($isEn) { 'Run with --cleanup-check (or $env:CLAUDE_ENV_CHECK_ARGS="--cleanup-check")' } else { (_U '\u7528 $env:CLAUDE_ENV_CHECK_ARGS="--cleanup-check" \u91cd\u8dd1\u67e5\u770b\u6e05\u573a\u6e05\u5355') }
-    Add-Finding 'local_account_residue' $rDetail $rFix
+    if ($residueIsHeavy) {
+      Add-Finding 'local_account_residue_heavy' $rDetail $rFix
+    } else {
+      Add-Finding 'local_account_residue' $rDetail $rFix
+    }
   }
 
   if ($envProxyFailed) {
@@ -2179,7 +2210,19 @@ function Invoke-ClaudeEnvCheck {
   if ($baseUrlKind -like '*_gateway' -or $cloudOverrides.Count) { $missing += 'upstream' }
   if ($sProxyConflict -or ($settingsProxy -and -not $envEnabled)) { $missing += 'settings_proxy' }
   $coverage = @{ complete = ($missing.Count -eq 0); missing = $missing; skipped = $skipped }
-  $finalScore = [math]::Max(0, [math]::Min(100, $script:score))
+  if ((-not $Offline) -and ($activeSource -ne 'unverified') -and ($skipped.Count -gt 0 -or $missing.Count -gt 0)) {
+    $capCandidates += @{ value = $CapUnverified; reason = 'unverified'; prio = 2 }
+  }
+  $rawScore = [math]::Max(0, [math]::Min(100, $script:score))
+  $scoreCap = $null
+  $finalScore = $rawScore
+  if ($capCandidates.Count -gt 0) {
+    $bestCap = @($capCandidates | Sort-Object @{ Expression = { [int]$_.value } }, @{ Expression = { [int]$_.prio } })[0]
+    if ($rawScore -gt [int]$bestCap.value) {
+      $finalScore = [int]$bestCap.value
+      $scoreCap = @{ value = [int]$bestCap.value; reason = [string]$bestCap.reason }
+    }
+  }
   $grade = if ($script:critical -or $finalScore -lt 60) { 'high_risk' } elseif ($finalScore -lt 85) { 'medium_risk' } else { 'low_risk' }
 
   if ($JsonMode) {
@@ -2207,7 +2250,7 @@ function Invoke-ClaudeEnvCheck {
     $payload = @{
       version = $Version; timestamp = (Get-Date).ToUniversalTime().ToString('o'); platform = 'win32'; runtime = 'powershell'
       mode = $modeName; coverage = $coverage
-      offline = $Offline; masked = $MaskIp; score = $finalScore; grade = $grade
+      offline = $Offline; masked = $MaskIp; score = $finalScore; grade = $grade; scoreCap = $scoreCap
       deductions = @($script:deductions)
       checks = @{
         egress = @{ offline = $Offline; activeSource = $activeSource; status = $egressStatus; active = $activeJson; direct = $directJson; webApiSplit = $webApiSplit }
@@ -2235,9 +2278,17 @@ function Invoke-ClaudeEnvCheck {
   $gColor = switch ($grade) { 'low_risk' { '32' }; 'medium_risk' { '33' }; default { '31' } }
   $issueNoun = if ($script:deductedCount -eq 1) { 'issue' } else { 'issues' }
   $gText = switch ($grade) {
-    'low_risk' { if($isEn){'Low Risk'}else{(_U '\u4f4e\u98ce\u9669\uff08\u5df2\u68c0\u6d4b\u9879\uff09')} }
+    'low_risk' {
+      if ($scoreCap -and $scoreCap.reason -eq 'unverified') {
+        if($isEn){"Low Risk (capped $($scoreCap.value))"}else{(_U "\u4f4e\u98ce\u9669\uff08\u672a\u5168\u68c0\u5c01\u9876 $($scoreCap.value)\uff09")}
+      } else {
+        if($isEn){'Low Risk'}else{(_U '\u4f4e\u98ce\u9669\uff08\u5df2\u68c0\u6d4b\u9879\uff09')}
+      }
+    }
     'medium_risk' {
-      if ($script:deductedCount -gt 0) {
+      if ($scoreCap -and ($scoreCap.reason -in @('relay_vps', 'vpn'))) {
+        if($isEn){"Medium Risk (capped $($scoreCap.value))"}else{(_U "\u4e2d\u98ce\u9669\uff08\u9ad8\u5371\u51fa\u53e3\u5c01\u9876 $($scoreCap.value)\uff09")}
+      } elseif ($script:deductedCount -gt 0) {
         if($isEn){"Medium Risk ($($script:deductedCount) $issueNoun)"}else{(_U "\u4e2d\u98ce\u9669\uff08$($script:deductedCount) \u9879\u6263\u5206\uff09")}
       } else {
         if($isEn){'Medium Risk (Review)'}else{(_U '\u4e2d\u98ce\u9669\uff08\u5efa\u8bae\u6392\u67e5\uff09')}
@@ -2277,9 +2328,12 @@ function Invoke-ClaudeEnvCheck {
     hint_no_proxy = @('No proxy or TUN detected; network checks skipped to prevent leaks. Enable proxy/TUN or add --full.', '\u672a\u68c0\u6d4b\u5230\u4ee3\u7406\u6216 TUN\uff0c\u5df2\u8df3\u8fc7\u8054\u7f51\u9632\u88f8\u8fde\uff1b\u5f00\u542f\u4ee3\u7406/TUN \u6216\u52a0 --full \u5b8c\u6574\u4f53\u68c0')
     hint_proxy_dns = @('Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\uff08\u8df3\u8fc7\u76f4\u8fde/IPv6/Fake-IP\uff09\uff1b\u52a0 --full \u6838\u5b9e\u56fd\u5185 DNS \u63a5\u7ba1')
     hint_proxy = @('Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\uff08\u8df3\u8fc7\u76f4\u8fde/IPv6/\u672c\u5730 DNS\uff09\uff1b\u52a0 --full \u53ef\u505a\u5b8c\u6574\u9632\u5c01\u4f53\u68c0')
-    verdict_high = @('Verdict: High-risk leak or split found; fix red items below first.', '\u7ed3\u8bba: \u5b58\u5728\u9ad8\u5371\u6cc4\u9732\u6216\u5206\u6d41\u96f7\u533a\uff0c\u5efa\u8bae\u5148\u4fee\u590d\u4e0b\u65b9\u7ea2\u8272\u9879\u518d\u767b\u5f55\u3002')
+    verdict_high = @('Verdict: High ban risk detected; fix issues below before logging in.', '\u7ed3\u8bba: \u5b58\u5728\u9ad8\u5371\u5c01\u53f7\u98ce\u9669\uff0c\u5efa\u8bae\u5148\u5904\u7406\u4e0b\u65b9\u6263\u5206\u9879\u518d\u767b\u5f55\u4e3b\u529b\u6216\u65b0\u8d26\u53f7\u3002')
     verdict_medium = @('Verdict: Usable with caveats; review yellow warnings below.', '\u7ed3\u8bba: \u53ef\u7528\u4f46\u5b58\u5728\u6263\u5206\u98ce\u9669\uff0c\u5efa\u8bae\u4f18\u5148\u5904\u7406\u4e0b\u65b9\u9ec4\u8272\u6ce8\u610f\u9879\u3002')
     verdict_low = @('Verdict: Verified checks look clean for Claude Web and Claude Code.', '\u7ed3\u8bba: \u5df2\u6d4b\u9879\u5065\u5eb7\uff0c\u53ef\u653e\u5fc3\u4f7f\u7528 Claude \u7f51\u9875\u7248\u4e0e Claude Code\u3002')
+    cap_unverified_proxy = @('Default mode skips IPv6/DNS leak checks; add --full for full score.', '\u9ed8\u8ba4\u6a21\u5f0f\u8df3\u8fc7 IPv6/DNS \u6cc4\u9732\u6838\u9a8c\uff0c\u52a0 --full \u6838\u9a8c\u540e\u89e3\u9501\u5b8c\u6574\u8bc4\u5206')
+    cap_unverified_upstream = @('Local gateway upstream is opaque; score capped at 85.', '\u672c\u5730\u7f51\u5173\u4e0a\u6e38\u94fe\u8def\u4e0d\u53ef\u89c1\uff0c\u603b\u5206\u5c01\u9876 85\uff08\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u7f51\u5173\u914d\u7f6e\uff09')
+    cap_unverified_generic = @('Some critical checks remain unverified; score capped at 85.', '\u90e8\u5206\u5173\u952e\u9879\u672a\u80fd\u6838\u9a8c\uff0c\u603b\u5206\u4e0a\u9650\u5c01\u9876 85\uff1b\u8bf7\u8865\u5168\u6838\u9a8c\u540e\u518d\u786e\u8ba4')
   }
   # END GENERATED coverage
   function Coverage-Label([string]$key) {
@@ -2287,11 +2341,11 @@ function Invoke-ClaudeEnvCheck {
     if ($isEn) { return $coverageLabels[$key][0] }
     return (_U $coverageLabels[$key][1])
   }
-  $onlyLocalGwUpstream = ($missing.Count -eq 1 -and $missing[0] -eq 'upstream' -and $baseUrlKind -eq 'local_gateway' -and $localGwReachable -ne $false -and $grade -ne 'high_risk')
+  $onlyLocalGwUpstream = ($missing.Count -eq 1 -and $missing[0] -eq 'upstream' -and $baseUrlKind -eq 'local_gateway' -and $localGwReachable -ne $false)
   $visMissing = if ($onlyLocalGwUpstream) { @() } else { @($missing) }
   $visIncomplete = (-not $coverage.complete) -and (-not $onlyLocalGwUpstream)
   $noNetProbe = ($Offline -or $activeSource -eq 'unverified')
-  $unscored = ($noNetProbe -and $grade -eq 'low_risk' -and $finalScore -eq 100)
+  $unscored = ($noNetProbe -and $grade -eq 'low_risk')
   $coverageNote = ''
   if ($unscored) {
     $gColor = '33'
@@ -2357,6 +2411,9 @@ function Invoke-ClaudeEnvCheck {
   if ($modeName -eq 'proxy' -and -not $activeEgress.ok) {
     $hintKey = if ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' }
     Wrap-Emit (Coverage-Label $hintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
+  } elseif ($scoreCap -and $scoreCap.reason -eq 'unverified' -and -not $noNetProbe -and -not $visIncomplete) {
+    $capHintKey = if ($modeName -eq 'proxy') { 'cap_unverified_proxy' } elseif ($onlyLocalGwUpstream) { 'cap_unverified_upstream' } else { 'cap_unverified_generic' }
+    Wrap-Emit (Coverage-Label $capHintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
   }
   if ($visIncomplete) {
     $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }
@@ -2457,12 +2514,15 @@ function Invoke-ClaudeEnvCheck {
     $envRowVal = if ($isEn) { "$localTz" + (_U ' \u00b7 UTC OK') } else { "$localTz" + (_U ' \u00b7 UTC \u65f6\u949f\u6b63\u5e38') }
   }
   Box-Line (Row-Fmt $envDispStatus $(if($isEn){'Env & Clock'}else{(_U '\u672c\u5730\u73af\u5883\u4e0e\u65f6\u949f')}) $envRowVal)
-  $resDispStatus = if ($residue.hasResidue) { 'info' } else { 'pass' }
-  $resRowVal = if ($residue.hasResidue) {
+  $resDispStatus = if (-not $residue.hasResidue) { 'pass' } elseif ($residueIsHeavy) { 'warn' } else { 'info' }
+  $resRowVal = if (-not $residue.hasResidue) {
+    if ($isEn) { 'No legacy account or device ID traces' } else { (_U '\u672a\u53d1\u73b0\u65e7\u8d26\u53f7\u6216\u8bbe\u5907\u6307\u7eb9\u6b8b\u7559') }
+  } elseif ($residueIsHeavy) {
+    if ($isEn) { "$($residue.highRiskCount) multi-surface traces (-10)" }
+    else { "$($residue.highRiskCount)" + (_U ' \u9879\u591a\u7ef4\u5bbf\u4e3b\u673a\u6b8b\u7559 (-10)') }
+  } else {
     if ($isEn) { "$($residue.highRiskCount) traces (active ok; audit to switch)" }
     else { "$($residue.highRiskCount)" + (_U ' \u9879\uff08\u5728\u7528\u65e0\u9700\u5904\u7406\uff0c\u6362\u53f7\u9700\u6e05\u573a\uff09') }
-  } else {
-    if ($isEn) { 'No legacy account or device ID traces' } else { (_U '\u672a\u53d1\u73b0\u65e7\u8d26\u53f7\u6216\u8bbe\u5907\u6307\u7eb9\u6b8b\u7559') }
   }
   Box-Line (Row-Fmt $resDispStatus $(if($isEn){'Account / Device ID'}else{(_U '\u8d26\u53f7\u4e0e\u8bbe\u5907\u6b8b\u7559')}) $resRowVal)
   if ($script:findings.Count -gt 0) {

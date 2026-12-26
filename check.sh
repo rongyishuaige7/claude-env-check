@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.6.1 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.7.0 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.6.1"
+VERSION="0.7.0"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -518,7 +518,7 @@ is_relay_vps_asn() {
   local asn_num
   asn_num="$(printf '%s' "$1" | sed -E 's/^[Aa][Ss]//; s/[^0-9].*$//')"
   case "$asn_num" in
-    25820|906|54574|54600|20473|14061|16509) return 0 ;;
+    25820|906|54574|54600|20473|14061|16509|14618|15169|396982|8075|63949|24940|16276|31898|45102|132203|9009|212238|60068|36352|53667|199524|917|3214|21859|60781|51167|49544) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -3847,6 +3847,18 @@ run_residue_quick_check
 # --- 7. Scoring & Findings Accumulation ---
 
 SCORE=100
+CAP_RELAY_VPS=60
+CAP_VPN=60
+CAP_UNVERIFIED=85
+CANDIDATE_CAP_VAL=101
+CANDIDATE_CAP_REASON=""
+apply_cap_candidate() {
+  local val="$1" reason="$2"
+  if [ "$val" -lt "$CANDIDATE_CAP_VAL" ]; then
+    CANDIDATE_CAP_VAL="$val"
+    CANDIDATE_CAP_REASON="$reason"
+  fi
+}
 HAS_FAIL=0
 HAS_WARN_OR_FAIL=0
 FINDINGS_RAW=""
@@ -3864,9 +3876,10 @@ add_finding() {
     proxy_env_unreachable) sev=fail; pts=15; [ "$LANG_MODE" = en ] && title='Terminal proxy probe failed' || title='终端代理探测失败' ;;
     egress_probe_failed) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Could not determine public egress IP' || title='无法探测当前出口 IP' ;;
     egress_unknown_region) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Egress country could not be verified' || title='出口地区未能明确识别' ;;
+    egress_relay_vps_asn) sev=warn; pts=35; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a high-risk Relay / Cloud VPS ASN' || title='当前出口为高危中转 / 共享机房 ASN' ;;
     egress_datacenter_asn) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Datacenter / VPS ASN' || title='当前出口为常见机房 / VPS ASN' ;;
     egress_transit_asn) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a Transit / Backbone ASN' || title='当前出口属于骨干/转接网络（疑似商业托管或伪家宽）' ;;
-    egress_vpn_asn) sev=warn; pts=25; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a commercial VPN ASN' || title='当前出口为商业 VPN 公共出口' ;;
+    egress_vpn_asn) sev=warn; pts=35; [ "$LANG_MODE" = en ] && title='Exit IP belongs to a commercial VPN ASN' || title='当前出口为商业 VPN 公共出口' ;;
     egress_unknown_asn) sev=info; pts=5; [ "$LANG_MODE" = en ] && title='Egress ASN not yet verified as residential' || title='出口 ASN 暂未收录于内置规则库' ;;
     anthropic_web_api_region_split) sev=fail; pts=25; [ "$LANG_MODE" = en ] && title='claude.ai and api.anthropic.com exit in different countries' || title='claude.ai 与 api.anthropic.com 出口地区分裂' ;;
     anthropic_web_api_ip_split) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='claude.ai and api.anthropic.com use different exit IPs' || title='claude.ai 与 api.anthropic.com 出口 IP 不一致' ;;
@@ -3903,6 +3916,7 @@ add_finding() {
     claude_custom_base_url) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Remote custom gateway configured (ANTHROPIC_BASE_URL)' || title='检测到远程自定义 API 网关 (ANTHROPIC_BASE_URL)' ;;
     claude_cloud_provider_override) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Cloud provider routing override active' || title='检测到第三方云托管模式变量' ;;
     timezone_mismatch_harmless) sev=info; pts=0; [ "$LANG_MODE" = en ] && title='Local timezone differs from egress region (Harmless)' || title='本地时区与出口地区不同（无需处理）' ;;
+    local_account_residue_heavy) sev=warn; pts=10; [ "$LANG_MODE" = en ] && title='Unisolated host has multi-surface account & device traces' || title='未隔离宿主机存在多维账号与设备残留' ;;
     local_account_residue) sev=warn; pts=0; [ "$LANG_MODE" = en ] && title='Legacy Claude account & device fingerprint traces found' || title='检测到本机历史账号与设备指纹痕迹' ;;
   esac
   # END GENERATED findings
@@ -3958,12 +3972,13 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
     if [ "$ACTIVE_ASN_TYPE" = "datacenter" ]; then
       if [ "$ACTIVE_IS_RELAY_VPS" -eq 1 ]; then
         if [ "$LANG_MODE" = "en" ]; then
-          add_finding "egress_datacenter_asn" \
-            "${ACTIVE_ASN} ${ACTIVE_ORG} (common relay VPS). Use as an upstream hop rather than your direct Claude exit." ""
+          add_finding "egress_relay_vps_asn" \
+            "${ACTIVE_ASN} ${ACTIVE_ORG} (common relay/shared VPS, capped at ${CAP_RELAY_VPS}). Use as an upstream hop rather than your direct Claude exit." ""
         else
-          add_finding "egress_datacenter_asn" \
-            "${ACTIVE_ASN} ${ACTIVE_ORG}（常见中转机房）。建议仅作前置中转，切勿直出登录或注册 Claude。" ""
+          add_finding "egress_relay_vps_asn" \
+            "${ACTIVE_ASN} ${ACTIVE_ORG}（常见中转/共享机房，封顶 ${CAP_RELAY_VPS}）。建议仅作前置中转，切勿直出登录或注册 Claude。" ""
         fi
+        apply_cap_candidate "$CAP_RELAY_VPS" "relay_vps"
       else
         if [ "$LANG_MODE" = "en" ]; then
           add_finding "egress_datacenter_asn" \
@@ -3984,11 +3999,12 @@ if [ "$PROBE_ENABLED" -eq 1 ]; then
     elif [ "$ACTIVE_ASN_TYPE" = "vpn" ]; then
       if [ "$LANG_MODE" = "en" ]; then
         add_finding "egress_vpn_asn" \
-          "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG}. Shared public VPN exits face higher abuse/risk scoring." ""
+          "Owner: ${ACTIVE_ASN} ${ACTIVE_ORG} (commercial VPN exit, capped at ${CAP_VPN}). High multi-tenant abuse scoring; avoid for main accounts." ""
       else
         add_finding "egress_vpn_asn" \
-          "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}。公共 VPN 出口并发混杂度高，更容易遇到风控校验。" ""
+          "归属 ${ACTIVE_ASN} ${ACTIVE_ORG}（商业 VPN 公共出口，封顶 ${CAP_VPN}）。并发混杂度高，切勿直出登录主力或新账号。" ""
       fi
+      apply_cap_candidate "$CAP_VPN" "vpn"
     elif [ "$ACTIVE_ASN_TYPE" = "unknown" ]; then
       if [ "$LANG_MODE" = "en" ]; then
         if [ -n "$ACTIVE_ASN" ] || [ -n "$ACTIVE_ORG" ]; then
@@ -4459,10 +4475,18 @@ if [ "$TZ_MISMATCH" -eq 1 ]; then
   fi
 fi
 
+RESIDUE_IS_HEAVY=0
 if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
   res_tags_display=""
   res_tag_cnt=0
+  res_tag_total=0
   res_tag_more=0
+  for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
+    [ -n "$rtag" ] && res_tag_total=$((res_tag_total + 1))
+  done
+  if [ "$RESIDUE_HIGH_RISK_COUNT" -ge 5 ] && [ "$res_tag_total" -ge 3 ]; then
+    RESIDUE_IS_HEAVY=1
+  fi
   if [ "$LANG_MODE" = "en" ]; then
     for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
       if [ "$res_tag_cnt" -ge 4 ]; then res_tag_more=1; break; fi
@@ -4481,9 +4505,15 @@ if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
     [ "$res_tag_more" -eq 1 ] && res_tags_display="${res_tags_display}, etc."
     res_extra=""
     [ -n "$res_tags_display" ] && res_extra=" (${res_tags_display})"
-    add_finding "local_account_residue" \
-      "Found ${RESIDUE_HIGH_RISK_COUNT} cross-account trace(s)${res_extra}. Safe while using current account; audit before switching accounts or recovering from a ban:" \
-      "Re-run with --cleanup-check for full audit (read-only)"
+    if [ "$RESIDUE_IS_HEAVY" -eq 1 ]; then
+      add_finding "local_account_residue_heavy" \
+        "Found ${RESIDUE_HIGH_RISK_COUNT} cross-surface trace(s)${res_extra}. Safe for current active session, but switching or registering accounts on an unisolated host risks ban linkage:" \
+        "Re-run with --cleanup-check for full audit (read-only)"
+    else
+      add_finding "local_account_residue" \
+        "Found ${RESIDUE_HIGH_RISK_COUNT} cross-account trace(s)${res_extra}. Safe while using current account; audit before switching accounts or recovering from a ban:" \
+        "Re-run with --cleanup-check for full audit (read-only)"
+    fi
   else
     for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
       if [ "$res_tag_cnt" -ge 4 ]; then res_tag_more=1; break; fi
@@ -4506,20 +4536,16 @@ if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
     [ "$res_tag_more" -eq 1 ] && res_tags_display="${res_tags_display}等"
     res_extra=""
     [ -n "$res_tags_display" ] && res_extra="（含${res_tags_display}）"
-    add_finding "local_account_residue" \
-      "命中 ${RESIDUE_HIGH_RISK_COUNT} 项${res_extra}。当前在用无需处理，换号或封号后请先清场：" \
-      "加 --cleanup-check 参数查看清场清单（不删任何文件）"
+    if [ "$RESIDUE_IS_HEAVY" -eq 1 ]; then
+      add_finding "local_account_residue_heavy" \
+        "命中 ${RESIDUE_HIGH_RISK_COUNT} 项${res_extra}。当前老号续用无需恐慌，但未隔离宿主机若换号或注册新号极易关联封号，建议隔离或先清场：" \
+        "加 --cleanup-check 参数查看清场清单（不删任何文件）"
+    else
+      add_finding "local_account_residue" \
+        "命中 ${RESIDUE_HIGH_RISK_COUNT} 项${res_extra}。当前在用无需处理，换号或封号后请先清场：" \
+        "加 --cleanup-check 参数查看清场清单（不删任何文件）"
+    fi
   fi
-fi
-
-[ "$SCORE" -lt 0 ] && SCORE=0
-[ "$SCORE" -gt 100 ] && SCORE=100
-
-GRADE="low_risk"
-if [ "$CRITICAL" -eq 1 ] || [ "$SCORE" -lt 60 ]; then
-  GRADE="high_risk"
-elif [ "$SCORE" -lt 85 ]; then
-  GRADE="medium_risk"
 fi
 
 MISSING=""; SKIPPED=""
@@ -4540,6 +4566,28 @@ fi
 [ "$SETTINGS_PARSE_ERROR" -eq 1 ] && missing_check settings
 if [[ "$BASE_URL_KIND" = *_gateway ]] || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then missing_check upstream; fi
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || { [ -n "$SETTINGS_PROXY" ] && [ "$ENV_PROXY_ENABLED" -eq 0 ]; }; then missing_check settings_proxy; fi
+
+if [ "$OFFLINE_MODE" -eq 0 ] && [ "$ACTIVE_SOURCE" != "unverified" ] && { [ -n "$SKIPPED" ] || [ -n "$MISSING" ]; }; then
+  apply_cap_candidate "$CAP_UNVERIFIED" "unverified"
+fi
+
+[ "$SCORE" -lt 0 ] && SCORE=0
+[ "$SCORE" -gt 100 ] && SCORE=100
+
+SCORE_CAP_VALUE=""
+SCORE_CAP_REASON=""
+if [ "$CANDIDATE_CAP_VAL" -le 100 ] && [ "$SCORE" -gt "$CANDIDATE_CAP_VAL" ]; then
+  SCORE="$CANDIDATE_CAP_VAL"
+  SCORE_CAP_VALUE="$CANDIDATE_CAP_VAL"
+  SCORE_CAP_REASON="$CANDIDATE_CAP_REASON"
+fi
+
+GRADE="low_risk"
+if [ "$CRITICAL" -eq 1 ] || [ "$SCORE" -lt 60 ]; then
+  GRADE="high_risk"
+elif [ "$SCORE" -lt 85 ]; then
+  GRADE="medium_risk"
+fi
 ACTIVE_IP_OUT="$(mask_ip_addr "$ACTIVE_IP")"
 DIRECT_IP_OUT="$(mask_ip_addr "$DIRECT_IP")"
 IPV6_IP_OUT="$(mask_ip_addr "$IPV6_IP")"
@@ -4573,6 +4621,11 @@ if [ "$JSON_MODE" -eq 1 ]; then
   printf '  "masked": %s,\n' "$([ "$MASK_IP_MODE" -eq 1 ] && echo true || echo false)"
   printf '  "score": %d,\n' "$SCORE"
   printf '  "grade": "%s",\n' "$GRADE"
+  if [ -n "$SCORE_CAP_VALUE" ]; then
+    printf '  "scoreCap": {"value": %d, "reason": "%s"},\n' "$SCORE_CAP_VALUE" "$(json_escape "$SCORE_CAP_REASON")"
+  else
+    printf '  "scoreCap": null,\n'
+  fi
   printf '  "deductions": ['
   first_d=1
   while IFS= read -r row; do
@@ -4685,9 +4738,12 @@ if [ "$LANG_MODE" = "en" ]; then
   issue_noun="issues"
   [ "$DEDUCTED_COUNT" -eq 1 ] && issue_noun="issue"
   case "$GRADE" in
-    low_risk) T_GRADE="Low Risk" ;;
+    low_risk)
+      if [ "$SCORE_CAP_REASON" = "unverified" ]; then T_GRADE="Low Risk (capped ${SCORE_CAP_VALUE})"; else T_GRADE="Low Risk"; fi ;;
     medium_risk)
-      if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="Medium Risk (${DEDUCTED_COUNT} ${issue_noun})"; else T_GRADE="Medium Risk (Review)"; fi ;;
+      if [ "$SCORE_CAP_REASON" = "relay_vps" ] || [ "$SCORE_CAP_REASON" = "vpn" ]; then T_GRADE="Medium Risk (capped ${SCORE_CAP_VALUE})"
+      elif [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="Medium Risk (${DEDUCTED_COUNT} ${issue_noun})"
+      else T_GRADE="Medium Risk (Review)"; fi ;;
     *)
       if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="High Risk (${DEDUCTED_COUNT} ${issue_noun})"; else T_GRADE="High Risk"; fi ;;
   esac
@@ -4728,9 +4784,12 @@ else
   T_SUBTITLE="只读检测 · 评分仅反映已观察到的风险"
   T_SCORE_LABEL="健康评分"
   case "$GRADE" in
-    low_risk) T_GRADE="低风险（已检测项）" ;;
+    low_risk)
+      if [ "$SCORE_CAP_REASON" = "unverified" ]; then T_GRADE="低风险（未全检封顶 ${SCORE_CAP_VALUE}）"; else T_GRADE="低风险（已检测项）"; fi ;;
     medium_risk)
-      if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="中风险（${DEDUCTED_COUNT} 项扣分）"; else T_GRADE="中风险（建议排查）"; fi ;;
+      if [ "$SCORE_CAP_REASON" = "relay_vps" ] || [ "$SCORE_CAP_REASON" = "vpn" ]; then T_GRADE="中风险（高危出口封顶 ${SCORE_CAP_VALUE}）"
+      elif [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="中风险（${DEDUCTED_COUNT} 项扣分）"
+      else T_GRADE="中风险（建议排查）"; fi ;;
     *)
       if [ "$DEDUCTED_COUNT" -gt 0 ]; then T_GRADE="高风险（${DEDUCTED_COUNT} 项扣分）"; else T_GRADE="高风险"; fi ;;
   esac
@@ -4926,15 +4985,18 @@ coverage_label() {
     hint_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No proxy or TUN detected; network checks skipped to prevent leaks. Enable proxy/TUN or add --full.' || printf %s '未检测到代理或 TUN，已跳过联网防裸连；开启代理/TUN 或加 --full 完整体检' ;;
     hint_proxy_dns) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.' || printf %s '安全代理模式（跳过直连/IPv6/Fake-IP）；加 --full 核实国内 DNS 接管' ;;
     hint_proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.' || printf %s '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检' ;;
-    verdict_high) [ "$LANG_MODE" = en ] && printf %s 'Verdict: High-risk leak or split found; fix red items below first.' || printf %s '结论: 存在高危泄露或分流雷区，建议先修复下方红色项再登录。' ;;
+    verdict_high) [ "$LANG_MODE" = en ] && printf %s 'Verdict: High ban risk detected; fix issues below before logging in.' || printf %s '结论: 存在高危封号风险，建议先处理下方扣分项再登录主力或新账号。' ;;
     verdict_medium) [ "$LANG_MODE" = en ] && printf %s 'Verdict: Usable with caveats; review yellow warnings below.' || printf %s '结论: 可用但存在扣分风险，建议优先处理下方黄色注意项。' ;;
     verdict_low) [ "$LANG_MODE" = en ] && printf %s 'Verdict: Verified checks look clean for Claude Web and Claude Code.' || printf %s '结论: 已测项健康，可放心使用 Claude 网页版与 Claude Code。' ;;
+    cap_unverified_proxy) [ "$LANG_MODE" = en ] && printf %s 'Default mode skips IPv6/DNS leak checks; add --full for full score.' || printf %s '默认模式跳过 IPv6/DNS 泄露核验，加 --full 核验后解锁完整评分' ;;
+    cap_unverified_upstream) [ "$LANG_MODE" = en ] && printf %s 'Local gateway upstream is opaque; score capped at 85.' || printf %s '本地网关上游链路不可见，总分封顶 85（实际出口取决于网关配置）' ;;
+    cap_unverified_generic) [ "$LANG_MODE" = en ] && printf %s 'Some critical checks remain unverified; score capped at 85.' || printf %s '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认' ;;
     *) printf %s "$1" ;;
   esac
   # END GENERATED coverage
 }
 ONLY_LOCAL_GW_UPSTREAM=0
-if [ "$MISSING" = "upstream" ] && [ "$BASE_URL_KIND" = "local_gateway" ] && [ "$LOCAL_GW_REACHABLE" != "false" ] && [ "$GRADE" != "high_risk" ]; then
+if [ "$MISSING" = "upstream" ] && [ "$BASE_URL_KIND" = "local_gateway" ] && [ "$LOCAL_GW_REACHABLE" != "false" ]; then
   ONLY_LOCAL_GW_UPSTREAM=1
 fi
 VISIBLE_MISSING="$MISSING"
@@ -4949,7 +5011,7 @@ if [ "$OFFLINE_MODE" -eq 1 ] || [ "$ACTIVE_SOURCE" = "unverified" ]; then
   NO_NET_PROBE=1
 fi
 UNSCORED=0
-if [ "$NO_NET_PROBE" -eq 1 ] && [ "$GRADE" = "low_risk" ] && [ "$SCORE" -eq 100 ]; then
+if [ "$NO_NET_PROBE" -eq 1 ] && [ "$GRADE" = "low_risk" ]; then
   UNSCORED=1
 fi
 if [ -n "$VISIBLE_MISSING" ]; then
@@ -5016,11 +5078,20 @@ fi
 RESIDUE_DISPLAY_STATUS="pass"
 V_RESIDUE="$L_RESIDUE_CLEAN"
 if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
-  RESIDUE_DISPLAY_STATUS="info"
-  if [ "$LANG_MODE" = "en" ]; then
-    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} traces (active ok; audit to switch)"
+  if [ "$RESIDUE_IS_HEAVY" -eq 1 ]; then
+    RESIDUE_DISPLAY_STATUS="warn"
+    if [ "$LANG_MODE" = "en" ]; then
+      V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} multi-surface traces (-10)"
+    else
+      V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项多维宿主机残留 (-10)"
+    fi
   else
-    V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项（在用无需处理，换号需清场）"
+    RESIDUE_DISPLAY_STATUS="info"
+    if [ "$LANG_MODE" = "en" ]; then
+      V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} traces (active ok; audit to switch)"
+    else
+      V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项（在用无需处理，换号需清场）"
+    fi
   fi
 fi
 
@@ -5033,6 +5104,14 @@ fi
 HINT_KEY=""
 if [ "$MODE" = proxy ] && [ "$ACTIVE_OK" -eq 0 ]; then
   [ "$TUN_ON" -eq 1 ] && HINT_KEY="hint_tun" || HINT_KEY="hint_no_proxy"
+elif [ "$SCORE_CAP_REASON" = "unverified" ] && [ "$NO_NET_PROBE" -eq 0 ] && [ -z "$VISIBLE_MISSING" ]; then
+  if [ "$MODE" = proxy ]; then
+    HINT_KEY="cap_unverified_proxy"
+  elif [ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ]; then
+    HINT_KEY="cap_unverified_upstream"
+  else
+    HINT_KEY="cap_unverified_generic"
+  fi
 fi
 
 SORTED_FINDINGS=""

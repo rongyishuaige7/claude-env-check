@@ -125,8 +125,23 @@ function curl.exe {
 }
 $tunReport = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
 if ($tunReport.checks.egress.activeSource -ne 'tun_proxy' -or $tunReport.checks.egress.active.evidence -ne 'verified' -or
-    $tunReport.checks.proxy.status -ne 'pass' -or $tunReport.checks.ipv6.code -ne 'unverified' -or $tunReport.score -ne 100) {
-  throw 'Windows TUN default probe check failed'
+    $tunReport.checks.proxy.status -ne 'pass' -or $tunReport.checks.ipv6.code -ne 'unverified' -or $tunReport.score -ne 85 -or
+    -not $tunReport.scoreCap -or $tunReport.scoreCap.reason -ne 'unverified') {
+  throw "Windows TUN default probe check failed: score=$($tunReport.score)"
+}
+
+# v0.7.0: High-risk relay VPS ASN (AS54600) deducts -35 and caps at 60
+function curl.exe {
+  $global:LASTEXITCODE = 0
+  if ($args -contains '-I') { return '403' }
+  if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=107.148.216.65'; 'loc=US'; 'colo=SJC'; '__CEC_CODE__:200' }
+  else { '{"success":true,"ip":"107.148.216.65","country_code":"US","connection":{"asn":54600,"org":"PEG TECH INC"}}'; '__CEC_CODE__:200' }
+}
+$relayRep = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($relayRep.score -ne 60 -or $relayRep.grade -ne 'medium_risk' -or
+    -not $relayRep.scoreCap -or $relayRep.scoreCap.reason -ne 'relay_vps' -or
+    -not ($relayRep.findings | Where-Object { $_.id -eq 'egress_relay_vps_asn' -and $_.deduction -eq 35 })) {
+  throw "Windows v0.7.0 relay VPS cap check failed: score=$($relayRep.score)"
 }
 
 # v0.5.0: 6th main residue row + deep --cleanup-check (tracking keys without secret leaks, telemetry/projects, cmdkey, Desktop storage)
@@ -161,12 +176,12 @@ try {
   $resMain = $resMainRaw | ConvertFrom-Json
   if (-not $resMain.checks.residue.hasResidue -or $resMain.checks.residue.status -ne 'warn' -or
       ($resMain.checks.residue.claudeJsonTrackingKeys -join ',') -ne 'userID,oauthAccount' -or
-      -not ($resMain.findings | Where-Object { $_.id -eq 'local_account_residue' -and $_.deduction -eq 0 })) {
+      -not ($resMain.findings | Where-Object { $_.id -eq 'local_account_residue_heavy' -and $_.deduction -eq 10 })) {
     throw "Windows main residue check failed: $resMainRaw"
   }
 
   $resMainCard = (& $patchedScript --offline --en --no-color 6>&1) -join [Environment]::NewLine
-  if (-not $resMainCard.Contains('Account / Device ID') -or $resMainCard.Contains('WIN-SECRET-UUID')) {
+  if (-not $resMainCard.Contains('Account / Device ID') -or -not $resMainCard.Contains('multi-surface traces (-10)') -or $resMainCard.Contains('WIN-SECRET-UUID')) {
     throw "Windows 6th main row rendering failed:`n$resMainCard"
   }
 

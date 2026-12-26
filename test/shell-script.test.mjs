@@ -780,7 +780,9 @@ esac
     assert.equal(parsed.checks.proxy.status, 'pass');
     assert.equal(parsed.checks.dns.leakStatus, 'unverified');
     assert.equal(parsed.checks.dns.status, 'pass');
-    assert.equal(parsed.score, 75);
+    assert.equal(parsed.score, 60);
+    assert.deepEqual(parsed.scoreCap, { value: 60, reason: 'relay_vps' });
+    assert.ok(parsed.findings.some((f) => f.id === 'egress_relay_vps_asn' && f.deduction === 35));
     assert.ok(!parsed.findings.some((f) => f.id === 'dns_domestic_resolver'));
 
     const { stdout: tunCard, stderr: tunErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
@@ -788,7 +790,7 @@ esac
       env: cleanEnv,
     });
     assert.equal(tunErr, '');
-    assert.ok(tunCard.includes(' 75 / 100') && tunCard.includes('中风险（1 项扣分）'), `Expected real 75/100 score + count on TUN VPS:\n${tunCard}`);
+    assert.ok(tunCard.includes(' 60 / 100') && tunCard.includes('中风险（高危出口封顶 60）'), `Expected capped 60/100 relay VPS card:\n${tunCard}`);
     assert.ok(tunCard.includes(`OS=关 | ENV=关 | TUN=开 · 本地网关 127.0.0.1:${gwPort} (监听中)`), `Expected compact TUN + local gw proxy line:\n${tunCard}`);
     assert.ok(!tunCard.includes('检测不完整') && !tunCard.includes('上游链路'), `Healthy local gw alone must not show noisy incomplete banner:\n${tunCard}`);
     assert.ok(tunCard.includes('○ 跳过  IPv6 裸连泄露'), `Expected SKIP badge on proxy-mode IPv6:\n${tunCard}`);
@@ -968,7 +970,7 @@ esac
     assert.ok(m.checks.residue.telemetryAndSessions.some((i) => i.kind === 'projects' && i.projectCount === 2));
     assert.ok(m.checks.residue.osCredentials.some((c) => c.item === 'Claude Code-credentials' && c.exists === true));
     assert.ok(m.checks.residue.desktopStorage.some((d) => d.name === 'Cookies' && d.exists === true));
-    assert.ok(m.findings.some((f) => f.id === 'local_account_residue' && f.severity === 'warn' && f.deduction === 0));
+    assert.ok(m.findings.some((f) => f.id === 'local_account_residue_heavy' && f.severity === 'warn' && f.deduction === 10));
 
     const secCalls = await fs.readFile(secLog, 'utf8');
     assert.ok(!secCalls.includes(' -w'), `security must NEVER be invoked with -w: ${secCalls}`);
@@ -976,8 +978,8 @@ esac
     for (const langFlag of ['--zh', '--en']) {
       const { stdout: card } = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--no-color', langFlag], { cwd: tmpDir, env });
       assert.ok(!card.includes('DO-NOT-LEAK'));
-      if (langFlag === '--zh') assert.ok(card.includes('○ 提示  账号与设备残留'));
-      else assert.ok(card.includes('○ INFO  Account / Device ID'));
+      if (langFlag === '--zh') assert.ok(card.includes('▲ 注意  账号与设备残留'));
+      else assert.ok(card.includes('▲ WARN  Account / Device ID'));
       for (const [idx, line] of card.trimEnd().split('\n').entries()) {
         assert.equal(displayWidth(line), 74, `Main card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
       }
@@ -1128,6 +1130,102 @@ exit 0
     assert.equal(wEvts[2].state, 'drift');
     assert.equal(wEvts[2].driftKind, 'country');
     assert.equal(wEvts[2].fromCountry, 'US');
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('check.sh v0.7.0: relay VPS + heavy host residue drops to 55 high_risk, and default residential TUN caps cleanly at 85', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-v07-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude', 'statsig'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, '.claude', 'projects', 'p1'), { recursive: true });
+    await fs.mkdir(path.join(tmpDir, 'Library', 'Application Support', 'Claude', 'Network'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, 'Library', 'Application Support', 'Claude', 'Network', 'Cookies'), 'x', 'utf8');
+    await fs.writeFile(
+      path.join(tmpDir, '.claude.json'),
+      JSON.stringify({ userID: 'v07-u', oauthAccount: { emailAddress: 'v07@example.invalid' }, machineID: 'v07-m' }),
+      'utf8'
+    );
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'scutil'), '#!/bin/sh\nprintf "<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\nprintf "default 198.18.0.1 UGSc utun4\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\nprintf "en0: flags=8863\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+case "$*" in
+  *" -I "*) printf '403 0.120'; exit 0 ;;
+  *cdn-cgi/trace*)
+    if [ "\${MOCK_ASN:-54600}" = "7922" ]; then
+      printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n'
+    else
+      printf 'ip=107.148.216.65\\nloc=US\\ncolo=SJC\\n'
+    fi
+    exit 0 ;;
+  *ipwho.is/73.15.20.10*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast Cable"}}'; exit 0 ;;
+  *ipwho.is/107.148.216.65*) printf '{"success":true,"ip":"107.148.216.65","country_code":"US","connection":{"asn":54600,"org":"PEG TECH INC"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+
+    const baseEnv = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: tmpDir, TZ: 'UTC' };
+
+    // 1. AS54600 relay VPS (-35) + heavy unisolated host residue (-10) = 55 high_risk
+    const { stdout: j1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: tmpDir, env: { ...baseEnv, MOCK_ASN: '54600' } });
+    const p1 = JSON.parse(j1);
+    assert.equal(p1.score, 55);
+    assert.equal(p1.grade, 'high_risk');
+    assert.equal(p1.scoreCap, null);
+    assert.ok(p1.findings.some((f) => f.id === 'egress_relay_vps_asn' && f.deduction === 35));
+    assert.ok(p1.findings.some((f) => f.id === 'local_account_residue_heavy' && f.deduction === 10));
+
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout: card1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color', langFlag], { cwd: tmpDir, env: { ...baseEnv, MOCK_ASN: '54600' } });
+      assert.ok(card1.includes(' 55 / 100'));
+      if (langFlag === '--zh') {
+        assert.ok(card1.includes('高风险（2 项扣分）'));
+        assert.ok(card1.includes('(-35)') && card1.includes('多维宿主机残留 (-10)'));
+      } else {
+        assert.ok(card1.includes('High Risk (2 issues)'));
+        assert.ok(card1.includes('(-35)') && card1.includes('multi-surface traces (-10)'));
+      }
+      for (const [idx, line] of card1.trimEnd().split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `v0.7.0 high_risk (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+
+    // 2. Clean residential TUN in default proxy mode -> 85 capped (unverified IPv6/DNS)
+    const cleanHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-v07-clean-'));
+    try {
+      const { stdout: j2 } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: cleanHome, env: { ...baseEnv, HOME: cleanHome, MOCK_ASN: '7922' } });
+      const p2 = JSON.parse(j2);
+      assert.equal(p2.score, 85);
+      assert.equal(p2.grade, 'low_risk');
+      assert.deepEqual(p2.scoreCap, { value: 85, reason: 'unverified' });
+
+      for (const langFlag of ['--zh', '--en']) {
+        const { stdout: card2 } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color', langFlag], { cwd: cleanHome, env: { ...baseEnv, HOME: cleanHome, MOCK_ASN: '7922' } });
+        assert.ok(card2.includes(' 85 / 100'));
+        if (langFlag === '--zh') {
+          assert.ok(card2.includes('低风险（未全检封顶 85）'));
+          assert.ok(card2.includes('默认模式跳过 IPv6/DNS 泄露核验'));
+        } else {
+          assert.ok(card2.includes('Low Risk (capped 85)'));
+          assert.ok(card2.includes('Default mode skips IPv6/DNS leak checks'));
+        }
+        for (const [idx, line] of card2.trimEnd().split('\n').entries()) {
+          assert.equal(displayWidth(line), 74, `v0.7.0 capped 85 (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+        }
+      }
+    } finally {
+      await fs.rm(cleanHome, { recursive: true, force: true });
+    }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
