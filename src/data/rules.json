@@ -33,7 +33,10 @@
       3257, 174, 6939, 1299, 2914, 6453, 3356
     ],
     "relayVps": [
-      25820, 906, 54574, 54600, 20473, 14061, 16509
+      25820, 906, 54574, 54600, 20473, 14061, 16509, 14618,
+      15169, 396982, 8075, 63949, 24940, 16276, 31898, 45102,
+      132203, 9009, 212238, 60068, 36352, 53667, 199524, 917,
+      3214, 21859, 60781, 51167, 49544
     ],
     "vpn": [
       136787, 209103, 39351, 206092, 40021
@@ -87,15 +90,17 @@
     "residential": "residential|broadband|fiber|fibre|cable|telecom|telecommunications|wireless|mobile|comcast|xfinity|at&t|verizon|spectrum|charter|cox|ntt|kddi|softbank|singtel|starhub|british telecom|virgin media|deutsche telekom|telstra|rogers|bell canada|telus|chunghwa|chinanet|china unicom|china mobile|starlink"
   },
   "thresholds": { "medium": 60, "low": 85 },
+  "caps": { "relayVps": 60, "vpn": 60, "unverified": 85 },
   "findings": {
     "egress_unsupported_region": {"severity": "fail", "category": "egress", "points": 45, "critical": true},
     "proxy_system_unreachable": {"severity": "fail", "category": "proxy", "points": 15},
     "proxy_env_unreachable": {"severity": "fail", "category": "proxy", "points": 15},
     "egress_probe_failed": {"severity": "warn", "category": "egress", "points": 25},
     "egress_unknown_region": {"severity": "warn", "category": "egress", "points": 10},
+    "egress_relay_vps_asn": {"severity": "warn", "category": "egress", "points": 35},
     "egress_datacenter_asn": {"severity": "warn", "category": "egress", "points": 25},
     "egress_transit_asn": {"severity": "warn", "category": "egress", "points": 10},
-    "egress_vpn_asn": {"severity": "warn", "category": "egress", "points": 25},
+    "egress_vpn_asn": {"severity": "warn", "category": "egress", "points": 35},
     "egress_unknown_asn": {"severity": "info", "category": "egress", "points": 5},
     "anthropic_web_api_region_split": {"severity": "fail", "category": "proxy", "points": 25},
     "anthropic_web_api_ip_split": {"severity": "warn", "category": "proxy", "points": 10},
@@ -132,6 +137,7 @@
     "claude_custom_base_url": {"severity": "info", "category": "env", "points": 0},
     "claude_cloud_provider_override": {"severity": "info", "category": "env", "points": 0},
     "timezone_mismatch_harmless": {"severity": "info", "category": "env", "points": 0},
+    "local_account_residue_heavy": {"severity": "warn", "category": "residue", "points": 10},
     "local_account_residue": {"severity": "warn", "category": "residue", "points": 0}
   }
 }

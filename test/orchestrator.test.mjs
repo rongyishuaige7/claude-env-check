@@ -45,7 +45,8 @@ test('full mocked pipeline: masks IP by default and separates Fake-IP from route
     }
   );
 
-  assert.equal(report.score, 100);
+  assert.equal(report.score, 85);
+  assert.deepEqual(report.scoreCap, { value: 85, reason: 'unverified' });
   assert.equal(report.grade, 'low_risk');
   assert.equal(report.masked, true);
   assert.equal(report.checks.egress.activeSource, 'direct');
@@ -313,15 +314,14 @@ test('full mocked pipeline: upgrades unknown ASN via real-time IP risk fallback 
     execFile: async () => ({ stdout: '' }),
     networkInterfaces: () => ({}),
     dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
-    dnsResolveTxt: async () => {
-      throw new Error('offline');
-    },
+    dnsResolveTxt: async () => [['ns', '94.177.118.5']],
     readFile: async () => {
       const err = new Error('ENOENT');
       err.code = 'ENOENT';
       throw err;
     },
-    httpClient: async (url) => {
+    httpClient: async (url, opts = {}) => {
+      if (opts.family === 6) throw new Error('ENETUNREACH');
       if (url.includes('cdn-cgi/trace')) {
         return { statusCode: 200, timingMs: 60, body: 'ip=94.177.118.5\nloc=JP\ncolo=NRT\nwarp=off\n' };
       }
@@ -465,7 +465,7 @@ test('v0.6.0 detects UTC clock skew (>120s) from cdn-cgi/trace ts= with zero ext
         execFile: async () => ({ stdout: 'HTTPEnable : 0\n' }),
         networkInterfaces: () => ({}),
         dnsLookup: async () => [{ address: '198.18.0.11', family: 4 }],
-        dnsResolveTxt: async () => [],
+        dnsResolveTxt: async () => [['ns', '73.15.44.88']],
         readFile: async () => {
           const err = new Error('ENOENT');
           err.code = 'ENOENT';

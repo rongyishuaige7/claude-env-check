@@ -1,9 +1,9 @@
 [
-  {"name":"verified","web":"US","api":"US","status":403,"score":95,"grade":"low_risk","complete":true,"split":"aligned","strict":0,"missing":[]},
+  {"name":"verified","web":"US","api":"US","status":403,"score":85,"grade":"low_risk","complete":true,"split":"aligned","strict":0,"missing":[]},
   {"name":"unsupported API","web":"US","api":"CN","status":403,"score":25,"grade":"high_risk","complete":true,"split":"region_split","strict":1,"missing":[]},
-  {"name":"third-party only","web":"","api":"JP","status":403,"score":95,"grade":"low_risk","complete":false,"split":"unavailable","strict":1,"missing":["web_trace"]},
+  {"name":"third-party only","web":"","api":"JP","status":403,"score":85,"grade":"low_risk","complete":false,"split":"unavailable","strict":1,"missing":["web_trace"]},
   {"name":"service failure","web":"US","api":"US","status":503,"score":75,"grade":"medium_risk","complete":false,"split":"aligned","strict":1,"missing":["connectivity"]},
-  {"name":"unknown Web region","web":"XX","api":"US","status":403,"score":95,"grade":"low_risk","complete":false,"split":"unavailable","strict":1,"missing":["web_trace"]},
-  {"name":"unknown API region","web":"US","api":"ZZ","status":403,"score":95,"grade":"low_risk","complete":false,"split":"unavailable","strict":1,"missing":["api_trace"]},
+  {"name":"unknown Web region","web":"XX","api":"US","status":403,"score":85,"grade":"low_risk","complete":false,"split":"unavailable","strict":1,"missing":["web_trace"]},
+  {"name":"unknown API region","web":"US","api":"ZZ","status":403,"score":85,"grade":"low_risk","complete":false,"split":"unavailable","strict":1,"missing":["api_trace"]},
   {"name":"unsupported API without Web trace","web":"","api":"CN","status":403,"score":50,"grade":"high_risk","complete":false,"split":"unavailable","strict":1,"missing":["web_trace"]}
 ]

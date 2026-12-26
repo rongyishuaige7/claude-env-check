@@ -245,11 +245,12 @@ test('deducts 5 points when configured local_gateway port is unreachable', () =>
   assert.ok(res.findings.some((f) => f.id === 'claude_local_gateway_unreachable' && f.severity === 'warn' && f.deduction === 5));
 });
 
-test('v0.5.0 tightens datacenter/VPN deduction to 25 and emits local_account_residue as 0-deduction warn without failing strict', () => {
+test('v0.7.0 calibrates relay VPS/VPN (-35, cap 60), heavy multi-surface residue (-10), light residue (0), and unverified coverage cap (85)', () => {
+  // 1. Generic datacenter (non-relay) + light residue (<5 hits) -> 75, 0 residue deduction
   const dcRes = computeScoreAndFindings({
     egress: {
       activeSource: 'tun_proxy',
-      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'datacenter' } },
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'datacenter', subType: null } },
     },
     ipv6: { code: 'ipv6_unreachable' },
     proxySplit: { code: 'direct_or_tun', tunActive: true },
@@ -258,17 +259,115 @@ test('v0.5.0 tightens datacenter/VPN deduction to 25 and emits local_account_res
     residue: {
       status: 'warn',
       hasResidue: true,
-      highRiskCount: 5,
-      summaryTags: ['device_id', 'oauth_account', 'telemetry'],
-      claudeJsonTrackingKeys: ['userID', 'oauthAccount'],
+      highRiskCount: 3,
+      summaryTags: ['device_id', 'telemetry'],
+      claudeJsonTrackingKeys: ['userID'],
     },
   });
   assert.equal(dcRes.score, 75);
   assert.equal(dcRes.grade, 'medium_risk');
+  assert.equal(dcRes.scoreCap, null);
   assert.ok(dcRes.findings.some((f) => f.id === 'egress_datacenter_asn' && f.deduction === 25));
   assert.ok(dcRes.findings.some((f) => f.id === 'local_account_residue' && f.severity === 'warn' && f.deduction === 0));
 
-  const cleanIpWithResidue = computeScoreAndFindings({
+  // 2. High-risk relay VPS alone (AS54600) -> -35, capped at 60 (medium_risk edge)
+  const relayAlone = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asn: 'AS54600', org: 'PEG TECH INC', asnProfile: { type: 'datacenter', subType: 'relay_vps' } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+  });
+  assert.equal(relayAlone.score, 60);
+  assert.equal(relayAlone.grade, 'medium_risk');
+  assert.deepEqual(relayAlone.scoreCap, { value: 60, reason: 'relay_vps' });
+  assert.ok(relayAlone.findings.some((f) => f.id === 'egress_relay_vps_asn' && f.deduction === 35));
+
+  // 3. Commercial VPN alone -> -35, capped at 60
+  const vpnAlone = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asn: 'AS136787', org: 'NordVPN', asnProfile: { type: 'vpn', subType: null } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+  });
+  assert.equal(vpnAlone.score, 60);
+  assert.equal(vpnAlone.grade, 'medium_risk');
+  assert.deepEqual(vpnAlone.scoreCap, { value: 60, reason: 'vpn' });
+  assert.ok(vpnAlone.findings.some((f) => f.id === 'egress_vpn_asn' && f.deduction === 35));
+
+  // 4. Relay VPS + heavy multi-surface unisolated host residue (>=5 hits, >=3 tags) -> 100 - 35 - 10 = 55 (high_risk!)
+  const relayWithHeavyHost = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asn: 'AS54600', org: 'PEG TECH INC', asnProfile: { type: 'datacenter', subType: 'relay_vps' } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    residue: {
+      status: 'warn',
+      hasResidue: true,
+      highRiskCount: 17,
+      summaryTags: ['device_id', 'oauth_account', 'telemetry', 'sessions', 'credentials', 'desktop_storage'],
+      claudeJsonTrackingKeys: ['userID', 'oauthAccount'],
+    },
+    coverage: { complete: false, missing: ['upstream'], skipped: ['direct', 'ipv6', 'local_dns'] },
+  });
+  assert.equal(relayWithHeavyHost.score, 55);
+  assert.equal(relayWithHeavyHost.grade, 'high_risk');
+  assert.equal(relayWithHeavyHost.scoreCap, null);
+  assert.ok(relayWithHeavyHost.findings.some((f) => f.id === 'local_account_residue_heavy' && f.severity === 'warn' && f.deduction === 10));
+
+  // 5. Clean residential full-verified daily host with heavy residue -> 90 (low_risk), passes --strict
+  const resDailyHost = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'residential' } },
+    },
+    ipv6: { code: 'ipv6_unreachable' },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    residue: {
+      status: 'warn',
+      hasResidue: true,
+      highRiskCount: 6,
+      summaryTags: ['device_id', 'oauth_account', 'telemetry', 'credentials'],
+      claudeJsonTrackingKeys: ['userID', 'oauthAccount'],
+    },
+    coverage: { complete: true, missing: [], skipped: [] },
+  });
+  assert.equal(resDailyHost.score, 90);
+  assert.equal(resDailyHost.grade, 'low_risk');
+  assert.equal(resDailyHost.scoreCap, null);
+  assert.equal(failsStrict({ ...resDailyHost, coverage: { complete: true, missing: [], skipped: [] } }), false);
+
+  // 6. Clean residential in default proxy mode (unverified IPv6/DNS) -> capped at 85 (still low_risk)
+  const resProxyMode = computeScoreAndFindings({
+    egress: {
+      activeSource: 'tun_proxy',
+      active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'residential' } },
+    },
+    ipv6: { code: 'unverified', skipped: true },
+    proxySplit: { code: 'direct_or_tun', tunActive: true },
+    dns: { hasHijack: false, hasFakeIp: true, endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    coverage: { complete: true, missing: [], skipped: ['direct', 'ipv6', 'local_dns'] },
+  });
+  assert.equal(resProxyMode.score, 85);
+  assert.equal(resProxyMode.grade, 'low_risk');
+  assert.deepEqual(resProxyMode.scoreCap, { value: 85, reason: 'unverified' });
+
+  // 7. Light residue on clean residential full mode stays 100
+  const cleanIpWithLightResidue = computeScoreAndFindings({
     egress: {
       activeSource: 'tun_proxy',
       active: { ok: true, countryCode: 'US', regionStatus: 'supported', asnProfile: { type: 'residential' } },
@@ -284,11 +383,12 @@ test('v0.5.0 tightens datacenter/VPN deduction to 25 and emits local_account_res
       summaryTags: ['device_id', 'credentials'],
       claudeJsonTrackingKeys: ['userID'],
     },
+    coverage: { complete: true, missing: [], skipped: [] },
   });
-  assert.equal(cleanIpWithResidue.score, 100);
-  assert.equal(cleanIpWithResidue.grade, 'low_risk');
+  assert.equal(cleanIpWithLightResidue.score, 100);
+  assert.equal(cleanIpWithLightResidue.grade, 'low_risk');
   assert.equal(
-    failsStrict({ ...cleanIpWithResidue, coverage: { complete: true, missing: [], skipped: [] } }),
+    failsStrict({ ...cleanIpWithLightResidue, coverage: { complete: true, missing: [], skipped: [] } }),
     false
   );
 });

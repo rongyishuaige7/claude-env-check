@@ -121,16 +121,6 @@ export async function runEnvCheck(options = {}, deps = {}) {
     activeSource: resolvedActiveSource,
   };
 
-  const { score, grade, deductions, findings } = computeScoreAndFindings({
-    egress: correlatedEgress,
-    ipv6,
-    proxySplit,
-    dns,
-    envConsistency,
-    residue,
-    offline,
-  });
-
   const missing = [];
   const code = envConsistency.claudeCode;
   if (egress.active?.evidence !== 'verified') missing.push('web_trace');
@@ -150,6 +140,17 @@ export async function runEnvCheck(options = {}, deps = {}) {
     missing,
     skipped: full ? [] : ['direct', 'ipv6', 'local_dns', ...(egress.active ? [] : ['web', 'api'])],
   };
+
+  const { score, grade, scoreCap, deductions, findings } = computeScoreAndFindings({
+    egress: correlatedEgress,
+    ipv6,
+    proxySplit,
+    dns,
+    envConsistency,
+    residue,
+    offline,
+    coverage,
+  });
 
   const sanitizedEgress = {
     envProxyFailed: egress.envProxyFailed,
@@ -233,6 +234,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     masked: shouldMaskIp,
     score,
     grade,
+    scoreCap,
     deductions,
     checks: {
       egress: sanitizedEgress,

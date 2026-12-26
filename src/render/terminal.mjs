@@ -97,15 +97,14 @@ export function renderTerminalReport(report, options = {}) {
   const onlyHealthyLocalGwUpstream = Boolean(
     rawMissing.length === 1 &&
       rawMissing[0] === 'upstream' &&
-      hasHealthyLocalGw &&
-      report.grade !== 'high_risk'
+      hasHealthyLocalGw
   );
   const visibleMissing = onlyHealthyLocalGwUpstream ? [] : rawMissing;
   const visibleIncomplete = report.coverage?.complete === false && !onlyHealthyLocalGwUpstream;
 
-  // Score Summary: never display a misleading 100/100 full solid bar when zero network checks ran
+  // Score Summary: never display a misleading numeric score when zero network checks ran
   const noNetworkProbe = Boolean(report.offline || egress.activeSource === 'unverified');
-  const unscored = noNetworkProbe && report.grade === 'low_risk' && report.score === 100;
+  const unscored = noNetworkProbe && report.grade === 'low_risk';
   const barGrade = visibleIncomplete && report.grade === 'low_risk' ? 'medium_risk' : report.grade;
   const gColor = unscored ? s.yellow : gradeColor(barGrade, s);
   const scoreStr = unscored
@@ -119,7 +118,18 @@ export function renderTerminalReport(report, options = {}) {
     ? (unscored ? t.coverage.offline_unscored : t.coverage.offline)
     : (unscored ? t.coverage.unscored : t.coverage.incomplete);
   let gradeLabel = t.grades[report.grade] || report.grade;
-  if (report.grade === 'medium_risk' && deductedCount > 0) {
+  const cap = report.scoreCap && typeof report.scoreCap.value === 'number' ? report.scoreCap : null;
+  if (report.grade === 'low_risk' && cap?.reason === 'unverified') {
+    gradeLabel =
+      lang === 'en'
+        ? `Low Risk (capped ${cap.value})`
+        : `低风险（未全检封顶 ${cap.value}）`;
+  } else if (report.grade === 'medium_risk' && (cap?.reason === 'relay_vps' || cap?.reason === 'vpn')) {
+    gradeLabel =
+      lang === 'en'
+        ? `Medium Risk (capped ${cap.value})`
+        : `中风险（高危出口封顶 ${cap.value}）`;
+  } else if (report.grade === 'medium_risk' && deductedCount > 0) {
     gradeLabel =
       lang === 'en'
         ? `Medium Risk (${deductedCount} ${deductedCount === 1 ? 'issue' : 'issues'})`
@@ -183,13 +193,24 @@ export function renderTerminalReport(report, options = {}) {
   const proxyLine = `${t.labels.proxyMode}: OS=${sysTag} | ENV=${envTag}${tunPart}${gwPart}`;
   pushLine(s.dim(truncateToWidth(proxyLine, INNER_WIDTH)));
 
-  // Actionable guidance only when no proxy/TUN allowed probing (when probed, Row 2 + footer already explain --full)
+  // Actionable guidance when no proxy/TUN allowed probing, OR when unverified coverage cap actively lowered score
   if (report.mode === 'proxy' && !active?.ok) {
     const hintKey = tunOn ? 'hint_tun' : 'hint_no_proxy';
     const hintText = t.coverage[hintKey] || t.coverage.proxy;
     const hintLines = wrapText(hintText, INNER_WIDTH - 2);
     for (let i = 0; i < hintLines.length; i++) {
       pushLine(s.cyan(`${i === 0 ? '▸ ' : '  '}${hintLines[i]}`));
+    }
+  } else if (cap?.reason === 'unverified' && !noNetworkProbe && !visibleIncomplete) {
+    const capHintKey =
+      report.mode === 'proxy'
+        ? 'cap_unverified_proxy'
+        : onlyHealthyLocalGwUpstream
+          ? 'cap_unverified_upstream'
+          : 'cap_unverified_generic';
+    const capHintLines = wrapText(t.coverage[capHintKey] || t.coverage.cap_unverified_generic, INNER_WIDTH - 2);
+    for (let i = 0; i < capHintLines.length; i++) {
+      pushLine(s.cyan(`${i === 0 ? '▸ ' : '  '}${capHintLines[i]}`));
     }
   }
   if (visibleIncomplete) {
@@ -373,13 +394,19 @@ export function renderTerminalReport(report, options = {}) {
   }
   pushLine(formatRow({ status: envVisualStatus, label: t.labels.env, value: envVal, s, t }));
 
-  // 6. Account & device fingerprint residue (neutral INFO on main card so active users don't panic)
+  // 6. Account & device fingerprint residue:
+  // Multi-surface unisolated host residue (-10) renders as WARN; light traces stay calm INFO
   const residueCheck = report.checks.residue;
   if (residueCheck) {
-    const residueVisualStatus = residueCheck.hasResidue ? 'info' : 'pass';
-    const residueVal = residueCheck.hasResidue
-      ? t.labels.residueActive(residueCheck.highRiskCount)
-      : t.labels.residueClean;
+    const heavyResidue = (report.findings || []).some(
+      (f) => f.id === 'local_account_residue_heavy' && (f.deduction || 0) > 0
+    );
+    const residueVisualStatus = !residueCheck.hasResidue ? 'pass' : heavyResidue ? 'warn' : 'info';
+    const residueVal = !residueCheck.hasResidue
+      ? t.labels.residueClean
+      : heavyResidue
+        ? t.labels.residueHeavy(residueCheck.highRiskCount)
+        : t.labels.residueActive(residueCheck.highRiskCount);
     pushLine(
       formatRow({
         status: residueVisualStatus,

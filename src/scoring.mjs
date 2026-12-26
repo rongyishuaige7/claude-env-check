@@ -14,10 +14,12 @@ export function computeScoreAndFindings({
   envConsistency,
   residue = null,
   offline = false,
+  coverage = null,
 }) {
   let score = 100;
   const deductions = [];
   const findings = [];
+  const candidateCaps = [];
 
   let critical = false;
   const deduct = (id, meta = {}) => {
@@ -57,11 +59,20 @@ export function computeScoreAndFindings({
 
       const asnType = active.asnProfile?.type || 'unknown';
       if (asnType === 'datacenter') {
-        deduct('egress_datacenter_asn', {
-          asn: active.asn,
-          org: active.org,
-          subType: active.asnProfile?.subType || null,
-        });
+        if (active.asnProfile?.subType === 'relay_vps') {
+          deduct('egress_relay_vps_asn', {
+            asn: active.asn,
+            org: active.org,
+            subType: 'relay_vps',
+          });
+          candidateCaps.push({ value: rules.caps.relayVps, reason: 'relay_vps' });
+        } else {
+          deduct('egress_datacenter_asn', {
+            asn: active.asn,
+            org: active.org,
+            subType: active.asnProfile?.subType || null,
+          });
+        }
       } else if (asnType === 'transit') {
         deduct('egress_transit_asn', {
           asn: active.asn,
@@ -72,6 +83,7 @@ export function computeScoreAndFindings({
           asn: active.asn,
           org: active.org,
         });
+        candidateCaps.push({ value: rules.caps.vpn, reason: 'vpn' });
       } else if (asnType === 'unknown') {
         deduct('egress_unknown_asn', {
           asn: active.asn,
@@ -279,16 +291,42 @@ export function computeScoreAndFindings({
     }
   }
 
-  // 6. Local account & device fingerprint residue (advisory warning, 0 deduction)
+  // 6. Local account & device fingerprint residue:
+  // Multi-surface unisolated host residue (>=5 hits across >=3 categories) deducts -10;
+  // lighter traces stay 0-deduction advisory warning.
   if (residue?.hasResidue) {
-    deduct('local_account_residue', {
+    const residueMeta = {
       highRiskCount: residue.highRiskCount || 0,
       summaryTags: residue.summaryTags || [],
       claudeJsonTrackingKeys: residue.claudeJsonTrackingKeys || [],
-    });
+    };
+    const isHeavyResidue =
+      residueMeta.highRiskCount >= 5 && residueMeta.summaryTags.length >= 3;
+    deduct(isHeavyResidue ? 'local_account_residue_heavy' : 'local_account_residue', residueMeta);
   }
 
-  score = Math.max(0, Math.min(100, score));
+  // Unverified security coverage cap (applies only when network probes ran in non-offline mode)
+  const networkProbed = Boolean(!offline && egress && egress.activeSource !== 'unverified');
+  const hasUnverifiedCoverage = Boolean(
+    coverage &&
+      ((Array.isArray(coverage.skipped) && coverage.skipped.length > 0) ||
+        (Array.isArray(coverage.missing) && coverage.missing.length > 0))
+  );
+  if (networkProbed && hasUnverifiedCoverage) {
+    candidateCaps.push({ value: rules.caps.unverified, reason: 'unverified' });
+  }
+
+  const rawScore = Math.max(0, Math.min(100, score));
+  const capPriority = { relay_vps: 0, vpn: 1, unverified: 2 };
+  candidateCaps.sort((a, b) => a.value - b.value || (capPriority[a.reason] ?? 9) - (capPriority[b.reason] ?? 9));
+
+  let scoreCap = null;
+  if (candidateCaps.length > 0 && rawScore > candidateCaps[0].value) {
+    score = candidateCaps[0].value;
+    scoreCap = { value: candidateCaps[0].value, reason: candidateCaps[0].reason };
+  } else {
+    score = rawScore;
+  }
 
   let grade = 'low_risk';
   if (critical || score < rules.thresholds.medium) grade = 'high_risk';
@@ -297,6 +335,7 @@ export function computeScoreAndFindings({
   return {
     score,
     grade,
+    scoreCap,
     deductions,
     findings,
   };

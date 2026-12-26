@@ -4,7 +4,7 @@ import { getMessages } from '../src/i18n/index.mjs';
 const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8').replace(/\r\n/g, '\n');
 const rules = JSON.parse(read('src/data/rules.json'));
-const { asns, keywords, regions, domesticCnDns, findings, thresholds } = rules;
+const { asns, keywords, regions, domesticCnDns, findings, thresholds, caps } = rules;
 const en = getMessages('en');
 const zh = getMessages('zh');
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -73,6 +73,9 @@ function generateBash(text) {
   }
   text = replace(text, /    [0-9|]+\) return 0 ;;/, () => '    ' + asns.relayVps.join('|') + ') return 0 ;;');
   text = replace(text, /[0-9|]+\) ACTIVE_ASN_SUBTYPE=/, () => asns.cellular.join('|') + ') ACTIVE_ASN_SUBTYPE=');
+  text = replace(text, /CAP_RELAY_VPS=\d+/, () => 'CAP_RELAY_VPS=' + caps.relayVps);
+  text = replace(text, /CAP_VPN=\d+/, () => 'CAP_VPN=' + caps.vpn);
+  text = replace(text, /CAP_UNVERIFIED=\d+/, () => 'CAP_UNVERIFIED=' + caps.unverified);
   text = replace(text, /(\[ "\$CRITICAL" -eq 1 \] \|\| \[ "\$SCORE" -lt )\d+/, (_, prefix) => prefix + thresholds.medium);
   text = replace(text, /(elif \[ "\$SCORE" -lt )\d+/, (_, prefix) => prefix + thresholds.low);
   return generateCoverage(generateFindings(text, false), false);
@@ -93,6 +96,9 @@ function generatePowerShell(text) {
     text = replace(text, new RegExp("\\$label -match '[^\\n]+'\\) \\{ return '" + key + "'"),
       () => "$label -match '\\b(" + pattern + ")\\b') { return '" + key + "'");
   }
+  text = replace(text, /\$CapRelayVps = \d+/, () => '$CapRelayVps = ' + caps.relayVps);
+  text = replace(text, /\$CapVpn = \d+/, () => '$CapVpn = ' + caps.vpn);
+  text = replace(text, /\$CapUnverified = \d+/, () => '$CapUnverified = ' + caps.unverified);
   text = replace(text, /(\$script:critical -or \$finalScore -lt )\d+/, (_, prefix) => prefix + thresholds.medium);
   text = replace(text, /(elseif \(\$finalScore -lt )\d+/, (_, prefix) => prefix + thresholds.low);
   return generateCoverage(generateFindings(text, true), true);

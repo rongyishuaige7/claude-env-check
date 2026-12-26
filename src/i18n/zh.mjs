@@ -15,9 +15,12 @@ export const zh = {
     hint_no_proxy: '未检测到代理或 TUN，已跳过联网防裸连；开启代理/TUN 或加 --full 完整体检',
     hint_proxy_dns: '安全代理模式（跳过直连/IPv6/Fake-IP）；加 --full 核实国内 DNS 接管',
     hint_proxy: '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检',
-    verdict_high: '结论: 存在高危泄露或分流雷区，建议先修复下方红色项再登录。',
+    verdict_high: '结论: 存在高危封号风险，建议先处理下方扣分项再登录主力或新账号。',
     verdict_medium: '结论: 可用但存在扣分风险，建议优先处理下方黄色注意项。',
     verdict_low: '结论: 已测项健康，可放心使用 Claude 网页版与 Claude Code。',
+    cap_unverified_proxy: '默认模式跳过 IPv6/DNS 泄露核验，加 --full 核验后解锁完整评分',
+    cap_unverified_upstream: '本地网关上游链路不可见，总分封顶 85（实际出口取决于网关配置）',
+    cap_unverified_generic: '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认',
   },
   grades: {
     low_risk: '低风险（已检测项）',
@@ -54,6 +57,7 @@ export const zh = {
     residue: '账号与设备残留',
     residueClean: '未发现旧账号或设备指纹残留',
     residueActive: (n) => `${n} 项（在用无需处理，换号需清场）`,
+    residueHeavy: (n) => `${n} 项多维宿主机残留 (-10)`,
     ipv6ProxySkipped: '安全模式跳过（加 --full 排查）',
     clockOk: 'UTC 时钟正常',
     auxOkTag: '附属域OK',
@@ -109,6 +113,12 @@ export const zh = {
       detail: (m) => `探测到的地区代码为 ${m.countryCode || '未知'}，请核实节点实际落地位置。`,
       fix: null,
     },
+    egress_relay_vps_asn: {
+      title: '当前出口为高危中转 / 共享机房 ASN',
+      detail: (m) =>
+        `${m.asn || ''} ${m.org || ''}（常见中转/共享机房，封顶 60）。建议仅作前置中转，切勿直出登录或注册 Claude。`,
+      fix: null,
+    },
     egress_datacenter_asn: {
       title: '当前出口为常见机房 / VPS ASN',
       detail: (m) =>
@@ -125,7 +135,8 @@ export const zh = {
     },
     egress_vpn_asn: {
       title: '当前出口为商业 VPN 公共出口',
-      detail: (m) => `归属 ${m.asn || ''} ${m.org || ''}。公共 VPN 出口并发混杂度高，更容易遇到风控校验。`,
+      detail: (m) =>
+        `归属 ${m.asn || ''} ${m.org || ''}（商业 VPN 公共出口，封顶 60）。并发混杂度高，切勿直出登录主力或新账号。`,
       fix: null,
     },
     egress_unknown_asn: {
@@ -367,6 +378,24 @@ export const zh = {
       title: '本地时区与出口地区不同（无需处理）',
       detail: (m) => `本机时区 ${m.localTimezone}，出口 ${m.egressCountry}。这不会导致封号，不需要修改系统时间或“养号”。`,
       fix: null,
+    },
+    local_account_residue_heavy: {
+      title: '未隔离宿主机存在多维账号与设备残留',
+      detail: (m) => {
+        const tagMap = {
+          device_id: '设备ID',
+          oauth_account: '历史账号',
+          telemetry: '遥测/Statsig',
+          sessions: '历史会话',
+          credentials: '系统凭据',
+          desktop_storage: '桌面端存储',
+        };
+        const list = (m.summaryTags || []).map((k) => tagMap[k] || k);
+        const top = list.slice(0, 4).join('、') + (list.length > 4 ? '等' : '');
+        const extra = top ? `（含${top}）` : '';
+        return `命中 ${m.highRiskCount || 5} 项${extra}。当前老号续用无需恐慌，但未隔离宿主机若换号或注册新号极易关联封号，建议隔离或先清场：`;
+      },
+      fix: 'npx -y claude-env-check --cleanup-check',
     },
     local_account_residue: {
       title: '检测到本机历史账号与设备指纹痕迹',

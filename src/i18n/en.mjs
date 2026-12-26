@@ -15,9 +15,12 @@ export const en = {
     hint_no_proxy: 'No proxy or TUN detected; network checks skipped to prevent leaks. Enable proxy/TUN or add --full.',
     hint_proxy_dns: 'Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.',
     hint_proxy: 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.',
-    verdict_high: 'Verdict: High-risk leak or split found; fix red items below first.',
+    verdict_high: 'Verdict: High ban risk detected; fix issues below before logging in.',
     verdict_medium: 'Verdict: Usable with caveats; review yellow warnings below.',
     verdict_low: 'Verdict: Verified checks look clean for Claude Web and Claude Code.',
+    cap_unverified_proxy: 'Default mode skips IPv6/DNS leak checks; add --full for full score.',
+    cap_unverified_upstream: 'Local gateway upstream is opaque; score capped at 85.',
+    cap_unverified_generic: 'Some critical checks remain unverified; score capped at 85.',
   },
   grades: {
     low_risk: 'Low Risk',
@@ -54,6 +57,7 @@ export const en = {
     residue: 'Account / Device ID',
     residueClean: 'No legacy account or device traces',
     residueActive: (n) => `${n} traces (active ok; audit to switch)`,
+    residueHeavy: (n) => `${n} multi-surface traces (-10)`,
     ipv6ProxySkipped: 'Skipped in proxy mode (--full)',
     clockOk: 'UTC OK',
     auxOkTag: 'aux OK',
@@ -109,6 +113,12 @@ export const en = {
       detail: (m) => `Reported country code "${m.countryCode || 'unknown'}". Confirm node exit location manually.`,
       fix: null,
     },
+    egress_relay_vps_asn: {
+      title: 'Exit IP belongs to a high-risk Relay / Cloud VPS ASN',
+      detail: (m) =>
+        `${m.asn || ''} ${m.org || ''} (common relay/shared VPS, capped at 60). Use as an upstream hop rather than your direct Claude exit.`,
+      fix: null,
+    },
     egress_datacenter_asn: {
       title: 'Exit IP belongs to a Datacenter / VPS ASN',
       detail: (m) =>
@@ -125,7 +135,8 @@ export const en = {
     },
     egress_vpn_asn: {
       title: 'Exit IP belongs to a commercial VPN ASN',
-      detail: (m) => `Owner: ${m.asn || ''} ${m.org || ''}. Shared public VPN exits face higher abuse/risk scoring.`,
+      detail: (m) =>
+        `Owner: ${m.asn || ''} ${m.org || ''} (commercial VPN exit, capped at 60). High multi-tenant abuse scoring; avoid for main accounts.`,
       fix: null,
     },
     egress_unknown_asn: {
@@ -365,6 +376,24 @@ export const en = {
       title: 'Local timezone differs from egress region (Harmless)',
       detail: (m) => `Local TZ is ${m.localTimezone}, exit is ${m.egressCountry}. No need to change OS time or "warm up" accounts.`,
       fix: null,
+    },
+    local_account_residue_heavy: {
+      title: 'Unisolated host has multi-surface account & device traces',
+      detail: (m) => {
+        const tagMap = {
+          device_id: 'device ID',
+          oauth_account: 'oauthAccount',
+          telemetry: 'telemetry/Statsig',
+          sessions: 'sessions',
+          credentials: 'OS creds',
+          desktop_storage: 'Desktop storage',
+        };
+        const list = (m.summaryTags || []).map((k) => tagMap[k] || k);
+        const top = list.slice(0, 4).join(', ') + (list.length > 4 ? ', etc.' : '');
+        const extra = top ? ` (${top})` : '';
+        return `Found ${m.highRiskCount || 5} cross-surface trace(s)${extra}. Safe for current active session, but switching or registering accounts on an unisolated host risks ban linkage:`;
+      },
+      fix: 'npx -y claude-env-check --en --cleanup-check',
     },
     local_account_residue: {
       title: 'Legacy Claude account & device fingerprint traces found',

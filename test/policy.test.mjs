@@ -244,7 +244,8 @@ test('default mode probes active egress, API, and watch via TUN when TUN route i
   assert.equal(report.checks.dns.status, 'pass');
   assert.equal(report.checks.ipv6.skipped, true);
   assert.deepEqual(localDnsCalls, []);
-  assert.equal(report.score, 100);
+  assert.equal(report.score, 85);
+  assert.deepEqual(report.scoreCap, { value: 85, reason: 'unverified' });
   assert.equal(report.coverage.complete, true);
 
   // Watch probes via TUN on tick 1 and stops with proxy_down if TUN drops on tick 2

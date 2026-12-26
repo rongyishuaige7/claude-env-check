@@ -494,3 +494,87 @@ test('v0.6.1 renders compact 2-digit residue row without ellipsis, PAC warning, 
     assert.equal(displayWidth(line), 74, `v0.6.0 en line ${idx + 1} width mismatch: ${line}`);
   }
 });
+
+test('v0.7.0 renders unverified 85 cap, relay VPS 60 cap, and 55 high_risk heavy-residue host card at exact 74 cols', () => {
+  const base = {
+    ...sampleRiskReport,
+    version: '0.7.0',
+    mode: 'proxy',
+    coverage: { complete: true, missing: [], skipped: ['direct', 'ipv6', 'local_dns'] },
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: {
+        offline: false,
+        activeSource: 'tun_proxy',
+        status: 'pass',
+        active: { ok: true, ip: '73.15.*.*', countryCode: 'US', colo: 'SJC', asn: 'AS7922', org: 'Comcast', regionStatus: 'supported', asnProfile: { type: 'residential' } },
+      },
+      ipv6: { offline: false, skipped: true, reachable: false, status: 'info', code: 'unverified' },
+      proxy: { status: 'pass', code: 'direct_or_tun', tunActive: true, config: { system: { enabled: false, url: null }, env: { enabled: false, primary: null } } },
+      dns: { offline: false, status: 'pass', hasFakeIp: false, hasHijack: false, endpoints: [{ host: 'claude.ai', reachable: true, timingMs: 120 }, { host: 'api.anthropic.com', reachable: true, timingMs: 140 }] },
+      env: { localTimezone: 'America/New_York', localLocale: 'en-US', timezoneMismatch: false, clockSkewSec: 1, clockSkewWarning: false, status: 'pass' },
+      residue: { status: 'pass', hasResidue: false, highRiskCount: 0, summaryTags: [] },
+    },
+    findings: [],
+  };
+
+  // 1. Clean residential proxy mode -> 85 capped with 1-line explanation
+  const cap85 = { ...base, score: 85, grade: 'low_risk', scoreCap: { value: 85, reason: 'unverified' } };
+  for (const [lang, expectedBadge, expectedHint] of [
+    ['zh', '低风险（未全检封顶 85）', '默认模式跳过 IPv6/DNS 泄露核验'],
+    ['en', 'Low Risk (capped 85)', 'Default mode skips IPv6/DNS leak checks'],
+  ]) {
+    const out = renderTerminalReport(cap85, { lang, noColor: true });
+    assert.ok(out.includes(' 85 / 100') && out.includes(expectedBadge) && out.includes(expectedHint), `Missing cap85 UI (${lang}):\n${out}`);
+    for (const [idx, line] of out.split('\n').entries()) assert.equal(displayWidth(line), 74, `cap85 ${lang} line ${idx + 1}`);
+  }
+
+  // 2. Relay VPS alone -> 60 capped
+  const cap60 = {
+    ...base,
+    score: 60,
+    grade: 'medium_risk',
+    scoreCap: { value: 60, reason: 'relay_vps' },
+    checks: {
+      ...base.checks,
+      egress: {
+        ...base.checks.egress,
+        status: 'warn',
+        active: { ok: true, ip: '107.148.*.*', countryCode: 'US', colo: 'SJC', asn: 'AS54600', org: 'PEG TECH INC', regionStatus: 'supported', asnProfile: { type: 'datacenter', subType: 'relay_vps' } },
+      },
+    },
+    findings: [{ id: 'egress_relay_vps_asn', severity: 'warn', category: 'egress', deduction: 35, meta: { asn: 'AS54600', org: 'PEG TECH INC', subType: 'relay_vps' } }],
+  };
+  for (const [lang, expectedBadge] of [
+    ['zh', '中风险（高危出口封顶 60）'],
+    ['en', 'Medium Risk (capped 60)'],
+  ]) {
+    const out = renderTerminalReport(cap60, { lang, noColor: true });
+    assert.ok(out.includes(' 60 / 100') && out.includes(expectedBadge) && out.includes('(-35)'), `Missing cap60 UI (${lang}):\n${out}`);
+    for (const [idx, line] of out.split('\n').entries()) assert.equal(displayWidth(line), 74, `cap60 ${lang} line ${idx + 1}`);
+  }
+
+  // 3. Relay VPS (-35) + heavy multi-surface residue (-10) -> 55 high_risk, Row 6 WARN
+  const host55 = {
+    ...cap60,
+    score: 55,
+    grade: 'high_risk',
+    scoreCap: null,
+    checks: {
+      ...cap60.checks,
+      residue: { status: 'warn', hasResidue: true, highRiskCount: 17, summaryTags: ['device_id', 'oauth_account', 'telemetry', 'sessions', 'credentials', 'desktop_storage'] },
+    },
+    findings: [
+      ...cap60.findings,
+      { id: 'local_account_residue_heavy', severity: 'warn', category: 'residue', deduction: 10, meta: { highRiskCount: 17, summaryTags: ['device_id', 'oauth_account', 'telemetry', 'sessions', 'credentials', 'desktop_storage'] } },
+    ],
+  };
+  for (const [lang, expectedBadge, expectedRow6] of [
+    ['zh', '高风险（2 项扣分）', '▲ 注意  账号与设备残留        17 项多维宿主机残留 (-10)'],
+    ['en', 'High Risk (2 issues)', '▲ WARN  Account / Device ID   17 multi-surface traces (-10)'],
+  ]) {
+    const out = renderTerminalReport(host55, { lang, noColor: true });
+    assert.ok(out.includes(' 55 / 100') && out.includes(expectedBadge) && out.includes(expectedRow6), `Missing host55 UI (${lang}):\n${out}`);
+    for (const [idx, line] of out.split('\n').entries()) assert.equal(displayWidth(line), 74, `host55 ${lang} line ${idx + 1}`);
+  }
+});
