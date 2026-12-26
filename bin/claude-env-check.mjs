@@ -23,6 +23,7 @@ Options:
   --no-color       Disable ANSI colors
   --show-ip        Show full unmasked IP addresses (IPs are masked by default)
   --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
+  --tun            Allow IPv4 probes via active full-default TUN (skips IPv6/local DNS)
   --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
   --strict         Exit 1 on high risk, failed or incomplete checks
@@ -50,6 +51,7 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工�
   --no-color       关闭终端 ANSI 彩色输出
   --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
   --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
+  --tun            授权经活动默认 TUN 路由发起 IPv4 探测（仍跳过 IPv6/本地 DNS）
   --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         高风险、检测失败或关键证据不足时返回1
@@ -69,6 +71,8 @@ function parseArgs(argv) {
     noColor: Boolean(process.env.NO_COLOR),
     maskIp: true,
     offline: false,
+    tun: false,
+    full: false,
     strict: false,
     timeoutMs: 5000,
     timeoutExplicit: false,
@@ -94,6 +98,7 @@ function parseArgs(argv) {
     else if (arg === '--no-color') opts.noColor = true;
     else if (arg === '--mask-ip') opts.maskIp = true;
     else if (arg === '--show-ip' || arg === '--full-ip') opts.maskIp = false;
+    else if (arg === '--tun') opts.tun = true;
     else if (arg === '--full') opts.full = true;
     else if (arg === '--offline') opts.offline = true;
     else if (arg === '--strict') opts.strict = true;
@@ -128,8 +133,11 @@ function parseArgs(argv) {
     }
   }
 
-  if (opts.offline && (opts.watch || opts.full)) {
-    throw new Error('--offline conflicts with --watch and --full');
+  if (opts.offline && (opts.watch || opts.full || opts.tun)) {
+    throw new Error('--offline conflicts with --watch, --full, and --tun');
+  }
+  if (opts.tun && opts.full) {
+    throw new Error('--tun conflicts with --full');
   }
   if (opts.watch && opts.cleanupCheck) {
     throw new Error('--watch and --cleanup-check cannot be combined');
@@ -183,11 +191,18 @@ async function main() {
 
   if (opts.full && !opts.json) {
     console.error(opts.lang === 'en' ? 'Direct probes may expose your real IP.' : '完整模式可能暴露真实IP。');
+  } else if (opts.tun && !opts.json) {
+    console.error(
+      opts.lang === 'en'
+        ? 'TUN mode sends IPv4 probes without an explicit proxy; ensure TUN remains active.'
+        : 'TUN 模式将经系统默认 TUN 路由发起 IPv4 探测（无显式代理），请确认 TUN 保持开启。'
+    );
   }
   if (opts.watch) {
 
     const res = await runWatchMode({
       full: opts.full,
+      tun: opts.tun,
       intervalSec: opts.intervalSec,
       count: opts.count,
       timeoutMs: opts.timeoutExplicit ? opts.timeoutMs : Math.min(opts.timeoutMs, 4000),
@@ -213,6 +228,7 @@ async function main() {
   try {
     report = await runEnvCheck({
       full: opts.full,
+      tun: opts.tun,
       offline: opts.offline,
       maskIp: opts.maskIp,
       timeoutMs: opts.timeoutMs,

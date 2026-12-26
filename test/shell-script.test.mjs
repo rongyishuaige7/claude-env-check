@@ -767,14 +767,47 @@ esac
       no_proxy: '',
     };
 
-    // 1) Default proxy mode with TUN=ON + domestic OS DNS: probes exit/API/reachability via TUN without domestic DNS false penalty
-    const { stdout: jsonOut, stderr: jsonErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+    // 1) Default proxy mode with partial Fake-IP-only TUN route OR full TUN route: 0 curl calls (strict zero-direct!)
+    await fs.writeFile(
+      path.join(fakeBin, 'netstat'),
+      '#!/bin/sh\nprintf "default 192.168.1.1 UGSc en0\\n198.18/15 198.18.0.1 UGSc utun1024\\n"\n',
+      { mode: 0o755 }
+    );
+    await fs.writeFile(curlLog, '', 'utf8');
+    const { stdout: partialJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--json'], {
+      cwd: tmpDir,
+      env: cleanEnv,
+    });
+    const partialParsed = JSON.parse(partialJson);
+    assert.equal(partialParsed.checks.proxy.tunActive, false);
+    assert.equal(partialParsed.checks.egress.activeSource, 'unverified');
+    assert.equal((await fs.readFile(curlLog, 'utf8')).trim(), '', 'Partial Fake-IP-only TUN must send 0 curl requests even with --tun');
+
+    await fs.writeFile(
+      path.join(fakeBin, 'netstat'),
+      '#!/bin/sh\nprintf "default 198.18.0.1 UGSc utun1024\\n"\n',
+      { mode: 0o755 }
+    );
+    await fs.writeFile(curlLog, '', 'utf8');
+    const { stdout: defTunJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], {
+      cwd: tmpDir,
+      env: cleanEnv,
+    });
+    const defTunParsed = JSON.parse(defTunJson);
+    assert.equal(defTunParsed.mode, 'proxy');
+    assert.equal(defTunParsed.checks.proxy.tunActive, true);
+    assert.equal(defTunParsed.checks.egress.activeSource, 'unverified');
+    assert.equal((await fs.readFile(curlLog, 'utf8')).trim(), '', 'Default proxy mode must send 0 curl requests even with active TUN');
+
+    // 2) Explicit --tun mode with full default TUN + domestic OS DNS: probes IPv4-pinned via TUN without domestic DNS false penalty
+    await fs.writeFile(curlLog, '', 'utf8');
+    const { stdout: jsonOut, stderr: jsonErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--json'], {
       cwd: tmpDir,
       env: cleanEnv,
     });
     assert.equal(jsonErr, '');
     const parsed = JSON.parse(jsonOut);
-    assert.equal(parsed.mode, 'proxy');
+    assert.equal(parsed.mode, 'tun');
     assert.equal(parsed.checks.egress.activeSource, 'tun_proxy');
     assert.equal(parsed.checks.egress.active.evidence, 'verified');
     assert.equal(parsed.checks.proxy.status, 'pass');
@@ -784,12 +817,13 @@ esac
     assert.deepEqual(parsed.scoreCap, { value: 60, reason: 'relay_vps' });
     assert.ok(parsed.findings.some((f) => f.id === 'egress_relay_vps_asn' && f.deduction === 35));
     assert.ok(!parsed.findings.some((f) => f.id === 'dns_domestic_resolver'));
+    const tunCurlLines = (await fs.readFile(curlLog, 'utf8')).trim().split('\n').filter(Boolean);
+    assert.ok(tunCurlLines.length > 0 && tunCurlLines.every((l) => /(?:^| )-4(?: |$)/.test(l)), `Every unproxied --tun curl call must pass -4:\n${tunCurlLines.join('\n')}`);
 
-    const { stdout: tunCard, stderr: tunErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
+    const { stdout: tunCard } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--no-color'], {
       cwd: tmpDir,
       env: cleanEnv,
     });
-    assert.equal(tunErr, '');
     assert.ok(tunCard.includes(' 60 / 100') && tunCard.includes('中风险（高危出口封顶 60）'), `Expected capped 60/100 relay VPS card:\n${tunCard}`);
     assert.ok(tunCard.includes(`OS=关 | ENV=关 | TUN=开 · 本地网关 127.0.0.1:${gwPort} (监听中)`), `Expected compact TUN + local gw proxy line:\n${tunCard}`);
     assert.ok(!tunCard.includes('检测不完整') && !tunCard.includes('上游链路'), `Healthy local gw alone must not show noisy incomplete banner:\n${tunCard}`);
@@ -800,7 +834,7 @@ esac
       assert.equal(displayWidth(line), 74, `TUN line ${idx + 1} width mismatch: ${line}`);
     }
 
-    // 2) No proxy & no TUN: zero curl calls, renders -- / 100 empty bar without fake 100/100 or lone upstream missing
+    // 3) No proxy & no TUN: zero curl calls, renders -- / 100 empty bar without fake 100/100 or lone upstream missing
     await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\nprintf "default 192.168.1.1 UGSc en0\\n"\n', { mode: 0o755 });
     await fs.writeFile(curlLog, '', 'utf8');
     const { stdout: noNetCard, stderr: noNetErr } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color'], {
@@ -1135,7 +1169,7 @@ exit 0
   }
 });
 
-test('check.sh v0.7.0: relay VPS + heavy host residue drops to 55 high_risk, and default residential TUN caps cleanly at 85', { skip: process.platform === 'win32' }, async () => {
+test('check.sh v0.7.0: relay VPS + heavy host residue drops to 55 high_risk, and --tun residential caps cleanly at 85', { skip: process.platform === 'win32' }, async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-v07-'));
   const fakeBin = path.join(tmpDir, 'bin');
   try {
@@ -1177,7 +1211,7 @@ esac
     const baseEnv = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: tmpDir, TZ: 'UTC' };
 
     // 1. AS54600 relay VPS (-35) + heavy unisolated host residue (-10) = 55 high_risk
-    const { stdout: j1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: tmpDir, env: { ...baseEnv, MOCK_ASN: '54600' } });
+    const { stdout: j1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--json'], { cwd: tmpDir, env: { ...baseEnv, MOCK_ASN: '54600' } });
     const p1 = JSON.parse(j1);
     assert.equal(p1.score, 55);
     assert.equal(p1.grade, 'high_risk');
@@ -1186,7 +1220,7 @@ esac
     assert.ok(p1.findings.some((f) => f.id === 'local_account_residue_heavy' && f.deduction === 10));
 
     for (const langFlag of ['--zh', '--en']) {
-      const { stdout: card1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color', langFlag], { cwd: tmpDir, env: { ...baseEnv, MOCK_ASN: '54600' } });
+      const { stdout: card1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--no-color', langFlag], { cwd: tmpDir, env: { ...baseEnv, MOCK_ASN: '54600' } });
       assert.ok(card1.includes(' 55 / 100'));
       if (langFlag === '--zh') {
         assert.ok(card1.includes('高风险（2 项扣分）'));
@@ -1200,17 +1234,17 @@ esac
       }
     }
 
-    // 2. Clean residential TUN in default proxy mode -> 85 capped (unverified IPv6/DNS)
+    // 2. Clean residential TUN in --tun mode -> 85 capped (unverified IPv6/DNS)
     const cleanHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-v07-clean-'));
     try {
-      const { stdout: j2 } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: cleanHome, env: { ...baseEnv, HOME: cleanHome, MOCK_ASN: '7922' } });
+      const { stdout: j2 } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--json'], { cwd: cleanHome, env: { ...baseEnv, HOME: cleanHome, MOCK_ASN: '7922' } });
       const p2 = JSON.parse(j2);
       assert.equal(p2.score, 85);
       assert.equal(p2.grade, 'low_risk');
       assert.deepEqual(p2.scoreCap, { value: 85, reason: 'unverified' });
 
       for (const langFlag of ['--zh', '--en']) {
-        const { stdout: card2 } = await execFile('/bin/bash', [SCRIPT_PATH, '--no-color', langFlag], { cwd: cleanHome, env: { ...baseEnv, HOME: cleanHome, MOCK_ASN: '7922' } });
+        const { stdout: card2 } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--no-color', langFlag], { cwd: cleanHome, env: { ...baseEnv, HOME: cleanHome, MOCK_ASN: '7922' } });
         assert.ok(card2.includes(' 85 / 100'));
         if (langFlag === '--zh') {
           assert.ok(card2.includes('低风险（未全检封顶 85）'));

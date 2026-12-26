@@ -255,7 +255,10 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   assert.ok(zhNoNet.includes('░░░░░░░░░░░░░░░░'), 'Unverified network report must render empty bar');
   assert.ok(!zhNoNet.includes('100 / 100') && !zhNoNet.includes('████████████████'), 'Must not render misleading 100/100 solid bar');
   assert.ok(zhNoNet.includes('未做网络检测'), 'Must label network skipped');
-  assert.ok(zhNoNet.includes('▸ 未检测到代理或 TUN'), 'No-proxy mode must show actionable guidance');
+  assert.ok(zhNoNet.includes('▸ 未检测到显式代理'), 'No-proxy mode must show actionable guidance');
+  const zhTunMissing = renderTerminalReport({ ...noNetReport, mode: 'tun' }, { lang: 'zh', noColor: true });
+  assert.ok(zhTunMissing.includes('未检测到接管默认路由的 TUN'), 'Missing full-default TUN under --tun must show explicit guidance');
+  for (const line of zhTunMissing.split('\n')) assert.equal(displayWidth(line), 74);
   assert.ok(zhNoNet.includes('○ 提示  代理分流一致性'), 'Unverified proxy must render ○ 提示 instead of green ● 正常');
   assert.ok(!zhNoNet.includes('上游链路'), 'Skipped network report must not show dangling upstream missing label');
   assert.ok(!zhNoNet.includes('web_trace') && !zhNoNet.includes('api_trace'), 'Raw coverage keys must not leak to terminal UI');

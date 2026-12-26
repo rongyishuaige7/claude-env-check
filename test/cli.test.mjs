@@ -19,9 +19,11 @@ test('CLI prints version and help in zh and en', async () => {
   const { stdout: zhHelp } = await execFile(process.execPath, [BIN_PATH, '--help']);
   assert.ok(zhHelp.includes('--cleanup-check'));
   assert.ok(zhHelp.includes('--watch'));
+  assert.ok(zhHelp.includes('--tun'));
 
   const { stdout: enHelp } = await execFile(process.execPath, [BIN_PATH, '--en', '--help']);
   assert.ok(enHelp.includes('Read-only environment & network health check'));
+  assert.ok(enHelp.includes('--tun'));
 });
 
 test('CLI rejects invalid arguments including fractional --interval and incompatible flags', async () => {
@@ -35,6 +37,8 @@ test('CLI rejects invalid arguments including fractional --interval and incompat
     ['--watch', '--cleanup-check'],
     ['--watch', '--offline'],
     ['--full', '--offline'],
+    ['--tun', '--offline'],
+    ['--tun', '--full'],
     ['--bogus-flag'],
   ]) {
     await assert.rejects(

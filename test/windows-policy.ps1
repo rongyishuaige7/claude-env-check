@@ -115,19 +115,40 @@ if ($global:noNetCalls -ne 0 -or -not $noNetCard.Contains(' -- / 100') -or $noNe
   throw "Windows unscored no-proxy check failed: calls=$global:noNetCalls`n$noNetCard"
 }
 
-# Active TUN route without explicit proxy: default mode probes active exit & reachability via TUN
-function Get-NetRoute { [pscustomobject]@{ InterfaceAlias = 'Clash'; DestinationPrefix = '0.0.0.0/0' } }
+# P0: Partial 198.18.0.0/15 TUN route and full default TUN without --tun must send 0 network probes
+function Get-NetRoute {
+  @(
+    [pscustomobject]@{ InterfaceAlias = 'Ethernet'; DestinationPrefix = '0.0.0.0/0'; RouteMetric = 10; InterfaceMetric = 5 }
+    [pscustomobject]@{ InterfaceAlias = 'Clash'; DestinationPrefix = '198.18.0.0/15'; RouteMetric = 1; InterfaceMetric = 1 }
+  )
+}
+$global:tunNetCalls = 0
+function curl.exe { $global:tunNetCalls++; $global:LASTEXITCODE = 7 }
+$partialTunRep = (& $target --tun --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($global:tunNetCalls -ne 0 -or $partialTunRep.checks.proxy.tunActive -or $partialTunRep.checks.egress.activeSource -ne 'unverified') {
+  throw "Windows partial Fake-IP TUN leaked requests: calls=$global:tunNetCalls"
+}
+
+function Get-NetRoute { [pscustomobject]@{ InterfaceAlias = 'Clash'; DestinationPrefix = '0.0.0.0/0'; RouteMetric = 1; InterfaceMetric = 1 } }
+$defaultTunRep = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($global:tunNetCalls -ne 0 -or -not $defaultTunRep.checks.proxy.tunActive -or $defaultTunRep.checks.egress.activeSource -ne 'unverified') {
+  throw "Windows default mode with TUN leaked requests: calls=$global:tunNetCalls"
+}
+
+# Explicit --tun opt-in on active full-default TUN probes IPv4-pinned (-4) exit & reachability
+$global:tunMissingV4 = $false
 function curl.exe {
+  if ($args -notcontains '-4') { $global:tunMissingV4 = $true }
   $global:LASTEXITCODE = 0
   if ($args -contains '-I') { return '403' }
   if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=73.15.20.10'; 'loc=US'; 'colo=SJC'; '__CEC_CODE__:200' }
   else { '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; '__CEC_CODE__:200' }
 }
-$tunReport = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
-if ($tunReport.checks.egress.activeSource -ne 'tun_proxy' -or $tunReport.checks.egress.active.evidence -ne 'verified' -or
+$tunReport = (& $target --tun --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($global:tunMissingV4 -or $tunReport.mode -ne 'tun' -or $tunReport.checks.egress.activeSource -ne 'tun_proxy' -or $tunReport.checks.egress.active.evidence -ne 'verified' -or
     $tunReport.checks.proxy.status -ne 'pass' -or $tunReport.checks.ipv6.code -ne 'unverified' -or $tunReport.score -ne 85 -or
     -not $tunReport.scoreCap -or $tunReport.scoreCap.reason -ne 'unverified') {
-  throw "Windows TUN default probe check failed: score=$($tunReport.score)"
+  throw "Windows --tun opt-in probe check failed: score=$($tunReport.score) missingV4=$global:tunMissingV4"
 }
 
 # v0.7.0: High-risk relay VPS ASN (AS54600) deducts -35 and caps at 60
@@ -137,7 +158,7 @@ function curl.exe {
   if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=107.148.216.65'; 'loc=US'; 'colo=SJC'; '__CEC_CODE__:200' }
   else { '{"success":true,"ip":"107.148.216.65","country_code":"US","connection":{"asn":54600,"org":"PEG TECH INC"}}'; '__CEC_CODE__:200' }
 }
-$relayRep = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
+$relayRep = (& $target --tun --json) -join [Environment]::NewLine | ConvertFrom-Json
 if ($relayRep.score -ne 60 -or $relayRep.grade -ne 'medium_risk' -or
     -not $relayRep.scoreCap -or $relayRep.scoreCap.reason -ne 'relay_vps' -or
     -not ($relayRep.findings | Where-Object { $_.id -eq 'egress_relay_vps_asn' -and $_.deduction -eq 35 })) {

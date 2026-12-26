@@ -11,6 +11,7 @@ JSON_MODE=0
 NO_COLOR_MODE=0
 MASK_IP_MODE=1
 OFFLINE_MODE=0
+TUN_MODE=0
 FULL_MODE=0
 STRICT_MODE=0
 TIMEOUT_MS=5000
@@ -42,6 +43,7 @@ Options:
   --no-color       Disable ANSI colors
   --show-ip        Show full unmasked IP addresses (IPs are masked by default)
   --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
+  --tun            Allow IPv4 probes via active full-default TUN (skips IPv6/local DNS)
   --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
   --strict         Exit 1 on high risk, failed or incomplete checks
@@ -70,6 +72,7 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检脚�
   --no-color       关闭终端 ANSI 彩色输出
   --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
   --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
+  --tun            授权经活动默认 TUN 路由发起 IPv4 探测（仍跳过 IPv6/本地 DNS）
   --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         高风险、检测失败或关键证据不足时返回1
@@ -100,6 +103,7 @@ while [ "$#" -gt 0 ]; do
     --no-color) NO_COLOR_MODE=1 ;;
     --mask-ip) MASK_IP_MODE=1 ;;
     --show-ip|--full-ip) MASK_IP_MODE=0 ;;
+    --tun) TUN_MODE=1 ;;
     --full) FULL_MODE=1 ;;
     --offline) OFFLINE_MODE=1 ;;
     --strict) STRICT_MODE=1 ;;
@@ -184,14 +188,22 @@ fi
 MODE=proxy
 if [ "$OFFLINE_MODE" -eq 1 ]; then
   MODE=offline
-  if [ "$WATCH_MODE" -eq 1 ] || [ "$FULL_MODE" -eq 1 ]; then
-    echo 'Error: --offline conflicts with --watch and --full' >&2
+  if [ "$WATCH_MODE" -eq 1 ] || [ "$FULL_MODE" -eq 1 ] || [ "$TUN_MODE" -eq 1 ]; then
+    echo 'Error: --offline conflicts with --watch, --full, and --tun' >&2
     exit 1
   fi
+elif [ "$TUN_MODE" -eq 1 ] && [ "$FULL_MODE" -eq 1 ]; then
+  echo 'Error: --tun conflicts with --full' >&2
+  exit 1
 elif [ "$FULL_MODE" -eq 1 ]; then
   MODE=full
   if [ "$JSON_MODE" -eq 0 ]; then
     [ "$LANG_MODE" = en ] && echo 'Direct probes may expose your real IP.' >&2 || echo '完整模式可能暴露真实IP。' >&2
+  fi
+elif [ "$TUN_MODE" -eq 1 ]; then
+  MODE=tun
+  if [ "$JSON_MODE" -eq 0 ]; then
+    [ "$LANG_MODE" = en ] && echo 'TUN mode sends IPv4 probes without an explicit proxy; ensure TUN remains active.' >&2 || echo 'TUN 模式将经系统默认 TUN 路由发起 IPv4 探测（无显式代理），请确认 TUN 保持开启。' >&2
   fi
 fi
 
@@ -278,7 +290,18 @@ probe_curl() {
   if [ "$proxied" -eq 1 ]; then
     command curl -q --noproxy '' "$@"
   elif [ "$FULL_MODE" -eq 1 ] || [ "${ALLOW_TUN_DIRECT:-0}" -eq 1 ]; then
-    command curl -q "$@"
+    local has_fam=0
+    for arg in "$@"; do
+      if [ "$arg" = "-4" ] || [ "$arg" = "-6" ]; then
+        has_fam=1
+        break
+      fi
+    done
+    if [ "$has_fam" -eq 1 ]; then
+      command curl -q "$@"
+    else
+      command curl -q -4 "$@"
+    fi
   else
     return 7
   fi
@@ -757,22 +780,49 @@ detect_system_proxy() {
 detect_system_proxy
 
 # Read-only TUN route table detection ($4 is always Netif on macOS even when optional column 5 Expire is present)
+# Requires full default route or paired split-default (0/1 + 128.0/1); partial 198.18.0.0/15 Fake-IP-only routes do NOT qualify.
 detect_tun_route() {
   TUN_ROUTE_ACTIVE=0
   TUN_IFACE=""
   if [ "$PLATFORM" = "darwin" ] && command -v netstat >/dev/null 2>&1; then
     TUN_IFACE="$(netstat -rn -f inet 2>/dev/null | awk '
-      NF >= 4 && ($1 == "default" || $1 == "0/1" || $1 == "128.0/1" || $1 == "1" || $1 ~ /^198\.18[\.\/]/) {
-        if ($4 ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) { print $4; exit }
+      BEGIN { def_set = 0; def_if = ""; h0 = ""; h128 = "" }
+      NF >= 4 {
+        if (($1 == "default" || $1 == "0.0.0.0/0") && index($3, "I") == 0) {
+          if (!def_set) { def_set = 1; def_if = $4 }
+        } else if (($1 == "0/1" || $1 == "0.0.0.0/1") && $4 ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) {
+          h0 = $4
+        } else if (($1 == "128.0/1" || $1 == "128.0.0.0/1") && $4 ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) {
+          h128 = $4
+        }
+      }
+      END {
+        if (h0 != "" && h128 != "") print h0
+        else if (def_if ~ /^(u?tun[0-9]+|wg[0-9]+|ipsec[0-9]+|ppp[0-9]+)$/) print def_if
       }
     ' || true)"
     [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
   elif [ "$PLATFORM" = "linux" ] && command -v ip >/dev/null 2>&1; then
     TUN_IFACE="$(ip -4 route show 2>/dev/null | awk '
-      ($1 == "default" || $1 == "0.0.0.0/1" || $1 == "128.0.0.0/1" || $1 == "198.18.0.0/15") {
+      BEGIN { best_m = -1; best_if = ""; h0 = ""; h128 = "" }
+      ($1 == "default" || $1 == "0.0.0.0/0" || $1 == "0.0.0.0/1" || $1 == "128.0.0.0/1") {
+        dev = ""; met = 0
         for (i = 1; i < NF; i++) {
-          if ($i == "dev" && $(i+1) ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) { print $(i+1); exit }
+          if ($i == "dev") dev = $(i+1)
+          if ($i == "metric") met = $(i+1) + 0
         }
+        if (dev == "") next
+        if ($1 == "default" || $1 == "0.0.0.0/0") {
+          if (best_m < 0 || met < best_m) { best_m = met; best_if = dev }
+        } else if ($1 == "0.0.0.0/1" && dev ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) {
+          h0 = dev
+        } else if ($1 == "128.0.0.0/1" && dev ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) {
+          h128 = dev
+        }
+      }
+      END {
+        if (h0 != "" && h128 != "") print h0
+        else if (best_if ~ /^(u?tun|tap|wg|singbox|mihomo|Meta|clash|tailscale)/) print best_if
       }
     ' || true)"
     [ -n "$TUN_IFACE" ] && TUN_ROUTE_ACTIVE=1
@@ -2129,13 +2179,13 @@ run_watch_mode() {
     w_proxy="$ENV_RAW_PRIMARY"; w_mode="ENV Proxy"; w_env_pinned=1
   elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ -n "$SYS_PROXY_URL" ]; then
     w_proxy="$SYS_PROXY_URL"; w_mode="System Proxy"
-  elif [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+  elif [ "$TUN_MODE" -eq 1 ] && [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
     w_mode="TUN (${TUN_IFACE})"
   fi
 
   ALLOW_TUN_DIRECT=0
   if [ -z "$w_proxy" ] && [ "$FULL_MODE" -eq 0 ]; then
-    if [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+    if [ "$TUN_MODE" -eq 1 ] && [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
       ALLOW_TUN_DIRECT=1
     else
       [ "$LANG_MODE" = "en" ] && w_mode="Proxy unavailable" || w_mode="无可用代理"
@@ -2204,7 +2254,7 @@ run_watch_mode() {
       detect_tun_route
       w_proxy="$SYS_PROXY_URL"
       ALLOW_TUN_DIRECT=0
-      if [ -z "$w_proxy" ] && [ "$FULL_MODE" -eq 0 ] && [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+      if [ -z "$w_proxy" ] && [ "$FULL_MODE" -eq 0 ] && [ "$TUN_MODE" -eq 1 ] && [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
         ALLOW_TUN_DIRECT=1
       fi
     fi
@@ -2805,7 +2855,7 @@ if [ "$OFFLINE_MODE" -eq 0 ]; then
   ACTIVE_SOURCE=unverified
   if [ "$FULL_MODE" -eq 1 ] || [ -n "$ENV_RAW_PRIMARY$SYS_PROXY_URL" ]; then
     PROBE_ENABLED=1
-  elif [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
+  elif [ "$TUN_MODE" -eq 1 ] && [ "$TUN_ROUTE_ACTIVE" -eq 1 ]; then
     PROBE_ENABLED=1
     ALLOW_TUN_DIRECT=1
   fi
@@ -3261,7 +3311,7 @@ probe_endpoint_to_file() {
   elif [ -n "$c_proxy" ]; then
     curl_out="$(probe_curl -sS -I --max-time "$TIMEOUT_SEC" -x "$c_proxy" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
   else
-    curl_out="$(probe_curl -sS -I --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
+    curl_out="$(probe_curl -4 -sS -I --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
   fi
 
   local code="000"
@@ -3273,7 +3323,7 @@ probe_endpoint_to_file() {
       if [ -n "$c_proxy" ]; then
         curl_out="$(probe_curl -sS --max-time "$TIMEOUT_SEC" -x "$c_proxy" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
       else
-        curl_out="$(probe_curl -sS --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
+        curl_out="$(probe_curl -4 -sS --noproxy '*' --max-time "$TIMEOUT_SEC" -o /dev/null -w "%{http_code} %{time_total}" "https://${host}/" 2>&1)" || curl_rc=$?
       fi
       if [ "$curl_rc" -eq 0 ]; then
         code="$(printf '%s' "$curl_out" | awk '{print $1}')"
@@ -4980,9 +5030,10 @@ coverage_label() {
     settings) [ "$LANG_MODE" = en ] && printf %s 'settings' || printf %s '配置文件' ;;
     upstream) [ "$LANG_MODE" = en ] && printf %s 'upstream route' || printf %s '上游链路' ;;
     settings_proxy) [ "$LANG_MODE" = en ] && printf %s 'proxy in settings' || printf %s '配置文件中的代理' ;;
-    hint_tun) [ "$LANG_MODE" = en ] && printf %s 'TUN proxy detected; add --full to audit IPv6 & Fake-IP.' || printf %s '检测到 TUN 透明代理；加 --full 排查 IPv6 与 Fake-IP 接管' ;;
+    hint_tun) [ "$LANG_MODE" = en ] && printf %s 'Default TUN route detected; default mode uses explicit proxy only. Add --tun to probe via TUN or --full for full audit.' || printf %s '检测到默认 TUN 路由；默认仅走显式代理防裸连，加 --tun 经 TUN 体检或 --full 完整排查' ;;
+    hint_tun_missing) [ "$LANG_MODE" = en ] && printf %s 'No full-default TUN route detected (Fake-IP-only route is unsafe); enable full TUN or configure an explicit proxy.' || printf %s '未检测到接管默认路由的 TUN 网卡（仅 Fake-IP 路由无法防裸连）；请开启全局 TUN 或配置显式代理' ;;
     hint_tun_probed) [ "$LANG_MODE" = en ] && printf %s 'Probed exit & reachability via TUN; add --full for IPv6 & DNS leak audit.' || printf %s '已通过 TUN 检测出口与连通性；加 --full 额外排查 IPv6 与 DNS 泄露' ;;
-    hint_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No proxy or TUN detected; network checks skipped to prevent leaks. Enable proxy/TUN or add --full.' || printf %s '未检测到代理或 TUN，已跳过联网防裸连；开启代理/TUN 或加 --full 完整体检' ;;
+    hint_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No explicit proxy detected; network checks skipped to prevent leaks. Configure a proxy, or add --tun / --full.' || printf %s '未检测到显式代理，已跳过联网防裸连；配置代理，或加 --tun（TUN模式）/ --full 完整体检' ;;
     hint_proxy_dns) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode; add --full to verify Fake-IP over domestic OS DNS.' || printf %s '安全代理模式（跳过直连/IPv6/Fake-IP）；加 --full 核实国内 DNS 接管' ;;
     hint_proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.' || printf %s '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检' ;;
     verdict_high) [ "$LANG_MODE" = en ] && printf %s 'Verdict: High ban risk detected; fix issues below before logging in.' || printf %s '结论: 存在高危封号风险，建议先处理下方扣分项再登录主力或新账号。' ;;
@@ -5038,7 +5089,7 @@ if [ -n "$VISIBLE_MISSING" ]; then
   fi
 fi
 IPV6_DISPLAY_STATUS="$IPV6_STATUS"
-if [ "$MODE" = proxy ]; then
+if [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
   IPV6_DISPLAY_STATUS="skip"
   if [ "$LANG_MODE" = "en" ]; then
     V_IPV6="Skipped in proxy mode (--full)"
@@ -5102,10 +5153,16 @@ if [ "$GRADE" = "high_risk" ]; then
 fi
 
 HINT_KEY=""
-if [ "$MODE" = proxy ] && [ "$ACTIVE_OK" -eq 0 ]; then
-  [ "$TUN_ON" -eq 1 ] && HINT_KEY="hint_tun" || HINT_KEY="hint_no_proxy"
+if { [ "$MODE" = proxy ] || [ "$MODE" = tun ]; } && [ "$ACTIVE_OK" -eq 0 ]; then
+  if [ "$MODE" = tun ] && [ "$TUN_ON" -eq 0 ]; then
+    HINT_KEY="hint_tun_missing"
+  elif [ "$TUN_ON" -eq 1 ]; then
+    HINT_KEY="hint_tun"
+  else
+    HINT_KEY="hint_no_proxy"
+  fi
 elif [ "$SCORE_CAP_REASON" = "unverified" ] && [ "$NO_NET_PROBE" -eq 0 ] && [ -z "$VISIBLE_MISSING" ]; then
-  if [ "$MODE" = proxy ]; then
+  if [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
     HINT_KEY="cap_unverified_proxy"
   elif [ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ]; then
     HINT_KEY="cap_unverified_upstream"

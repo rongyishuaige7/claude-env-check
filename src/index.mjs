@@ -54,6 +54,7 @@ function sanitizeProxyConfig(proxyConfig) {
  * Run all read-only environment and network checks for Claude Web, Desktop, and Claude Code.
  * @param {{
  *   offline?: boolean,
+ *   tun?: boolean,
  *   full?: boolean,
  *   maskIp?: boolean,
  *   timeoutMs?: number,
@@ -63,16 +64,18 @@ function sanitizeProxyConfig(proxyConfig) {
 export async function runEnvCheck(options = {}, deps = {}) {
   const {
     offline = false,
+    tun = false,
     full = false,
     maskIp: shouldMaskIp = true,
     timeoutMs = 5000,
   } = options;
 
-  if (offline && full) throw new Error('--offline conflicts with --full');
-  const mode = offline ? 'offline' : full ? 'full' : 'proxy';
+  if (offline && (full || tun)) throw new Error('--offline conflicts with --full and --tun');
+  if (tun && full) throw new Error('--tun conflicts with --full');
+  const mode = offline ? 'offline' : full ? 'full' : tun ? 'tun' : 'proxy';
   const proxyConfig = await detectProxyConfig(deps);
   const hasExplicitProxy = Boolean(proxyConfig.env.rawPrimary || proxyConfig.system.rawUrl);
-  const allowTunDirect = !offline && !full && !hasExplicitProxy && Boolean(proxyConfig.tun?.active);
+  const allowTunDirect = !offline && !full && tun && !hasExplicitProxy && Boolean(proxyConfig.tun?.active);
   deps = { ...deps, httpClient: createProbeSession({ full, offline, allowTunDirect, timeoutMs }, deps.httpClient) };
   const localCheck = runEnvConsistencyCheck({ shellProxyPrimary: proxyConfig.env.primary, offline }, deps);
 

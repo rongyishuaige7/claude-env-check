@@ -15,8 +15,11 @@ export function createProbeSession({ full, offline, allowTunDirect = false, time
     if (cacheable && metadata.has(key)) return metadata.get(key);
 
     const budget = opts.timeoutMs || timeoutMs;
+    const effectiveOpts = !proxyUrl && family !== 6
+      ? { ...opts, family: 4, timeoutMs: budget }
+      : { ...opts, timeoutMs: budget };
     try {
-      const response = await send(url, { ...opts, timeoutMs: budget });
+      const response = await send(url, effectiveOpts);
       if (cacheable && response.statusCode === 200) metadata.set(key, response);
       return response;
     } catch (err) {

@@ -356,89 +356,141 @@ export function checkLoopbackBypass(entriesOrCsv, opts = {}) {
 }
 
 /**
- * Parse macOS `netstat -rn -f inet` output to detect active TUN/VPN default or split-default routes.
+ * Parse macOS `netstat -rn -f inet` output to detect active full-default or paired split-default TUN/VPN routes.
  * Note: Column 4 (`cols[3]`) is always Netif; an optional column 5 (`Expire`) may follow.
+ * Partial Fake-IP-only routes (e.g. `198.18.0.0/15` while `default` uses `en0`) are NOT full TUN takeover.
  * @param {string} stdout
  */
 export function parseMacNetstatTun(stdout) {
   if (!stdout || typeof stdout !== 'string') {
     return { active: false, iface: null, mode: 'none' };
   }
+  const tunRe = /^(u?tun\d+|wg\d+|ipsec\d+|ppp\d+)$/i;
+  let primaryDefaultIface = null;
+  let half0Iface = null;
+  let half128Iface = null;
   for (const line of stdout.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('Destination') || trimmed.startsWith('Routing')) continue;
     const cols = trimmed.split(/\s+/);
     if (cols.length < 4) continue;
     const dest = cols[0];
+    const flags = cols[2] || '';
     const iface = cols[3];
-    const isTunIface = /^(u?tun\d+|wg\d+|ipsec\d+|ppp\d+)$/i.test(iface);
-    const isOverlayDest =
-      dest === 'default' ||
-      dest === '0/1' ||
-      dest === '128.0/1' ||
-      dest === '1' ||
-      dest.startsWith('198.18.') ||
-      dest.startsWith('198.18/');
-    if (isTunIface && isOverlayDest) {
-      return { active: true, iface, mode: 'route_table' };
+    if ((dest === 'default' || dest === '0.0.0.0/0') && !flags.includes('I')) {
+      if (primaryDefaultIface === null) primaryDefaultIface = iface;
+    } else if ((dest === '0/1' || dest === '0.0.0.0/1') && tunRe.test(iface)) {
+      half0Iface = iface;
+    } else if ((dest === '128.0/1' || dest === '128.0.0.0/1') && tunRe.test(iface)) {
+      half128Iface = iface;
     }
+  }
+  if (half0Iface && half128Iface) {
+    return { active: true, iface: half0Iface, mode: 'route_table' };
+  }
+  if (primaryDefaultIface && tunRe.test(primaryDefaultIface)) {
+    return { active: true, iface: primaryDefaultIface, mode: 'route_table' };
   }
   return { active: false, iface: null, mode: 'none' };
 }
 
 /**
- * Parse Linux `ip -4 route` output to detect active TUN routes.
+ * Parse Linux `ip -4 route` output to detect full-default or paired split-default TUN routes.
+ * Partial Fake-IP-only routes (`198.18.0.0/15`) are NOT treated as full TUN takeover.
  * @param {string} stdout
  */
 export function parseLinuxIpRouteTun(stdout) {
   if (!stdout || typeof stdout !== 'string') {
     return { active: false, iface: null, mode: 'none' };
   }
+  const tunRe = /^(u?tun\d*|tap\d*|wg\d*|singbox\S*|mihomo\S*|Meta|clash\S*|tailscale\d*)$/i;
+  let bestDefault = null;
+  let half0Iface = null;
+  let half128Iface = null;
   for (const line of stdout.split(/\r?\n/)) {
-    const m = line.match(
-      /^(default|0\.0\.0\.0\/1|128\.0\.0\.0\/1|198\.18\.0\.0\/15)\b.*\bdev\s+([^\s]+)/
-    );
+    const trimmed = line.trim();
+    const m = trimmed.match(/^(default|0\.0\.0\.0\/0|0\.0\.0\.0\/1|128\.0\.0\.0\/1)\b.*\bdev\s+([^\s]+)/);
     if (!m) continue;
+    const dest = m[1];
     const iface = m[2];
-    if (/^(u?tun\d*|tap\d*|wg\d*|singbox\S*|mihomo\S*|Meta|clash\S*|tailscale\d*)$/i.test(iface)) {
-      return { active: true, iface, mode: 'route_table' };
+    if (dest === 'default' || dest === '0.0.0.0/0') {
+      const metricMatch = trimmed.match(/\bmetric\s+(\d+)/);
+      const metric = metricMatch ? Number(metricMatch[1]) : 0;
+      if (!bestDefault || metric < bestDefault.metric) {
+        bestDefault = { iface, metric };
+      }
+    } else if (dest === '0.0.0.0/1' && tunRe.test(iface)) {
+      half0Iface = iface;
+    } else if (dest === '128.0.0.0/1' && tunRe.test(iface)) {
+      half128Iface = iface;
     }
+  }
+  if (half0Iface && half128Iface) {
+    return { active: true, iface: half0Iface, mode: 'route_table' };
+  }
+  if (bestDefault && tunRe.test(bestDefault.iface)) {
+    return { active: true, iface: bestDefault.iface, mode: 'route_table' };
   }
   return { active: false, iface: null, mode: 'none' };
 }
 
 /**
- * Parse Windows routing output (`Get-NetRoute` JSON or `route print -4` text) to detect TUN routes.
+ * Parse Windows routing output (`Get-NetRoute` JSON or `route print -4` text) to detect full-default
+ * or paired split-default TUN routes. Partial Fake-IP-only routes are NOT treated as full TUN takeover.
  * @param {string} stdout
  */
 export function parseWindowsRouteTun(stdout) {
   if (!stdout || typeof stdout !== 'string') {
     return { active: false, iface: null, mode: 'none' };
   }
+  const tunRe = /(wintun|clash|mihomo|meta|sing-box|singbox|surge|shadowrocket|utun|tun|wireguard|tailscale|v2ray|nekobox)/i;
   const trimmed = stdout.trim();
   if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed);
       const list = Array.isArray(parsed) ? parsed : [parsed];
+      let bestDefault = null;
+      let half0Iface = null;
+      let half128Iface = null;
       for (const item of list) {
         const prefix = String(item?.DestinationPrefix || '');
         const alias = String(item?.InterfaceAlias || '');
-        if (
-          (prefix === '0.0.0.0/0' || prefix === '0.0.0.0/1' || prefix === '128.0.0.0/1' || prefix.startsWith('198.18.')) &&
-          /(wintun|clash|mihomo|meta|sing-box|singbox|tun|wireguard|tailscale|v2ray|nekobox)/i.test(alias)
-        ) {
-          return { active: true, iface: alias, mode: 'route_table' };
+        const routeMetric = Number.isFinite(Number(item?.RouteMetric)) ? Number(item.RouteMetric) : 0;
+        const ifaceMetric = Number.isFinite(Number(item?.InterfaceMetric)) ? Number(item.InterfaceMetric) : 0;
+        const totalMetric = routeMetric + ifaceMetric;
+        if (prefix === '0.0.0.0/0') {
+          if (!bestDefault || totalMetric < bestDefault.metric) {
+            bestDefault = { alias, metric: totalMetric };
+          }
+        } else if (prefix === '0.0.0.0/1' && tunRe.test(alias)) {
+          half0Iface = alias;
+        } else if (prefix === '128.0.0.0/1' && tunRe.test(alias)) {
+          half128Iface = alias;
         }
+      }
+      if (half0Iface && half128Iface) {
+        return { active: true, iface: half0Iface, mode: 'route_table' };
+      }
+      if (bestDefault && tunRe.test(bestDefault.alias)) {
+        return { active: true, iface: bestDefault.alias, mode: 'route_table' };
       }
       return { active: false, iface: null, mode: 'none' };
     } catch {
       // fall through to line scan
     }
   }
+  let hasHalf0 = false;
+  let hasHalf128 = false;
   for (const line of stdout.split(/\r?\n/)) {
-    if (/(0\.0\.0\.0|128\.0\.0\.0|198\.18\.)/.test(line) && /(wintun|clash|mihomo|sing-?box|wireguard|tun)/i.test(line)) {
+    if (!tunRe.test(line)) continue;
+    if (/^\s*0\.0\.0\.0\s+0\.0\.0\.0\b/.test(line)) {
       return { active: true, iface: 'TUN', mode: 'route_table' };
     }
+    if (/^\s*0\.0\.0\.0\s+128\.0\.0\.0\b/.test(line)) hasHalf0 = true;
+    if (/^\s*128\.0\.0\.0\s+128\.0\.0\.0\b/.test(line)) hasHalf128 = true;
+  }
+  if (hasHalf0 && hasHalf128) {
+    return { active: true, iface: 'TUN', mode: 'route_table' };
   }
   return { active: false, iface: null, mode: 'none' };
 }
@@ -466,7 +518,7 @@ export async function detectTunInterface(deps = {}) {
         [
           '-NoProfile',
           '-Command',
-          "Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','0.0.0.0/1','128.0.0.0/1','198.18.0.0/15' } | Select-Object DestinationPrefix,InterfaceAlias | ConvertTo-Json -Compress",
+          "Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix -in '0.0.0.0/0','0.0.0.0/1','128.0.0.0/1' } | Select-Object DestinationPrefix,InterfaceAlias,RouteMetric,InterfaceMetric | ConvertTo-Json -Compress",
         ],
         { timeout: 3000 }
       );

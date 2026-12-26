@@ -140,8 +140,22 @@ test('detects TUN interfaces from macOS netstat, Linux ip route, and Windows Get
     { active: true, iface: 'mihomo0', mode: 'route_table' }
   );
   assert.deepEqual(
-    parseWindowsRouteTun(JSON.stringify([{ DestinationPrefix: '0.0.0.0/1', InterfaceAlias: 'Clash' }])),
+    parseWindowsRouteTun(JSON.stringify([
+      { DestinationPrefix: '0.0.0.0/1', InterfaceAlias: 'Clash' },
+      { DestinationPrefix: '128.0.0.0/1', InterfaceAlias: 'Clash' },
+    ])),
     { active: true, iface: 'Clash', mode: 'route_table' }
+  );
+  assert.equal(
+    parseWindowsRouteTun(JSON.stringify([{ DestinationPrefix: '0.0.0.0/1', InterfaceAlias: 'Clash' }])).active,
+    false
+  );
+  assert.equal(
+    parseWindowsRouteTun(JSON.stringify([
+      { DestinationPrefix: '0.0.0.0/0', InterfaceAlias: 'Ethernet', RouteMetric: 10 },
+      { DestinationPrefix: '198.18.0.0/15', InterfaceAlias: 'Clash', RouteMetric: 1 },
+    ])).active,
+    false
   );
   assert.equal(parseMacNetstatTun('default 192.168.1.1 UGScg en0\n').active, false);
 });
@@ -181,10 +195,30 @@ test('checks OAuth localhost bypass, env case/port conflicts, and missing TUN wa
   assert.ok(splitEval.envConflicts.length >= 1);
 });
 
-test('handles macOS netstat Expire column, 198.18/15 CIDR, ExcludeSimpleHostnames, and adjacent dual-port loopback proxies', () => {
+test('rejects partial 198.18/15 Fake-IP-only TUN routes, supports paired split-default, ExcludeSimpleHostnames, and adjacent dual-port loopback proxies', () => {
+  // Partial Fake-IP-only route with physical default (en0) must NOT be classified as full TUN takeover
   assert.deepEqual(
     parseMacNetstatTun('default 192.168.0.1 UGScg en0\n198.18/15 198.18.0.1 UGSc utun1024 1198\n'),
+    { active: false, iface: null, mode: 'none' }
+  );
+  // Single split half without the matching 128.0/1 half is also partial
+  assert.equal(
+    parseMacNetstatTun('default 192.168.0.1 UGScg en0\n0/1 198.18.0.1 UGSc utun1024\n').active,
+    false
+  );
+  // Paired 0/1 + 128.0/1 split-default overrides physical default and IS full TUN takeover
+  assert.deepEqual(
+    parseMacNetstatTun('default 192.168.0.1 UGScg en0\n0/1 198.18.0.1 UGSc utun1024 1198\n128.0/1 198.18.0.1 UGSc utun1024 1198\n'),
     { active: true, iface: 'utun1024', mode: 'route_table' }
+  );
+  // Linux partial 198.18.0.0/15 only vs paired 0.0.0.0/1 + 128.0.0.0/1
+  assert.equal(
+    parseLinuxIpRouteTun('default via 192.168.1.1 dev eth0\n198.18.0.0/15 dev mihomo0 scope link\n').active,
+    false
+  );
+  assert.deepEqual(
+    parseLinuxIpRouteTun('default via 192.168.1.1 dev eth0\n0.0.0.0/1 dev mihomo0\n128.0.0.0/1 dev mihomo0\n'),
+    { active: true, iface: 'mihomo0', mode: 'route_table' }
   );
 
   const macParsed = parseMacScutilProxy(`

@@ -217,26 +217,56 @@ test('direct CN reference exit stays fail and API CN trace is still probed when 
   assert.ok(apiOnlyCn.findings.some((f) => f.id === 'egress_unsupported_region'));
 });
 
-test('default mode probes active egress, API, and watch via TUN when TUN route is active without bypassing IPv6/local DNS', async () => {
-  let tunUp = true;
+test('P0: default mode and default watch never send unproxied requests even with full or partial TUN; --tun opt-in probes IPv4-pinned only on full-default TUN', async () => {
+  let routeTable = 'default 192.168.1.1 UGSc en0\n198.18/15 198.18.0.1 UGSc utun1024\n';
+  const calls = [];
   const localDnsCalls = [];
   const deps = {
     ...local,
     execFile: async (cmd) => {
-      if (cmd === 'netstat') return { stdout: tunUp ? 'default 198.18.0.1 UGSc utun1024\n' : 'default 192.168.1.1 UGSc en0\n' };
+      if (cmd === 'netstat') return { stdout: routeTable };
       return { stdout: '' };
     },
     dnsLookup: async (h) => { localDnsCalls.push(h); return []; },
     dnsResolveTxt: async () => { localDnsCalls.push('TXT'); return []; },
-    httpClient: async (url) => {
+    httpClient: async (url, opts = {}) => {
+      calls.push({ url, proxyUrl: opts.proxyUrl ?? null, family: opts.family ?? null });
       if (url.includes('/cdn-cgi/trace')) return { statusCode: 200, body: 'ip=73.15.20.10\nloc=US\ncolo=SJC\n', timingMs: 120 };
       if (url.includes('ipwho.is/')) return { statusCode: 200, body: '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}', timingMs: 80 };
       return { statusCode: 403, body: '', timingMs: 90, tlsAuthorized: true };
     },
   };
 
-  const report = await runEnvCheck({}, deps);
-  assert.equal(report.mode, 'proxy');
+  // 1) Partial Fake-IP-only TUN route: 0 requests in default mode, --tun mode, and default --watch
+  const partialDefault = await runEnvCheck({}, deps);
+  assert.equal(partialDefault.checks.proxy.tunActive, false);
+  assert.equal(partialDefault.checks.egress.activeSource, 'unverified');
+  assert.equal(calls.length, 0);
+
+  const partialTun = await runEnvCheck({ tun: true }, deps);
+  assert.equal(partialTun.mode, 'tun');
+  assert.equal(partialTun.checks.egress.activeSource, 'unverified');
+  assert.equal(calls.length, 0);
+
+  const partialWatch = await runWatchMode({ count: 1, json: true }, deps);
+  assert.deepEqual(partialWatch.events.map((e) => e.state), ['proxy_down']);
+  assert.equal(calls.length, 0);
+
+  // 2) Full default TUN route WITHOUT --tun: default mode & default watch still send 0 unproxied requests
+  routeTable = 'default 198.18.0.1 UGSc utun1024\n';
+  const fullTunDefault = await runEnvCheck({}, deps);
+  assert.equal(fullTunDefault.mode, 'proxy');
+  assert.equal(fullTunDefault.checks.proxy.tunActive, true);
+  assert.equal(fullTunDefault.checks.egress.activeSource, 'unverified');
+  assert.equal(calls.length, 0);
+
+  const fullTunWatchDefault = await runWatchMode({ count: 1, json: true }, deps);
+  assert.deepEqual(fullTunWatchDefault.events.map((e) => e.state), ['proxy_down']);
+  assert.equal(calls.length, 0);
+
+  // 3) Full default TUN route WITH explicit --tun: probes IPv4-pinned (family === 4) without IPv6/local DNS
+  const report = await runEnvCheck({ tun: true }, deps);
+  assert.equal(report.mode, 'tun');
   assert.equal(report.checks.egress.activeSource, 'tun_proxy');
   assert.equal(report.checks.egress.active.evidence, 'verified');
   assert.equal(report.checks.egress.direct, null);
@@ -244,17 +274,27 @@ test('default mode probes active egress, API, and watch via TUN when TUN route i
   assert.equal(report.checks.dns.status, 'pass');
   assert.equal(report.checks.ipv6.skipped, true);
   assert.deepEqual(localDnsCalls, []);
+  assert.ok(calls.length > 0 && calls.every((c) => c.proxyUrl === null && c.family === 4), `Every unproxied --tun call must pin family=4: ${JSON.stringify(calls)}`);
   assert.equal(report.score, 85);
   assert.deepEqual(report.scoreCap, { value: 85, reason: 'unverified' });
   assert.equal(report.coverage.complete, true);
 
-  // Watch probes via TUN on tick 1 and stops with proxy_down if TUN drops on tick 2
-  const watch = await runWatchMode({ count: 2, json: true }, {
+  // 4) --watch --tun probes via TUN on tick 1 and stops with proxy_down if TUN drops on tick 2
+  const watchCalls = [];
+  const watch = await runWatchMode({ tun: true, count: 2, json: true }, {
     ...deps,
-    httpClient: async (url) => {
-      tunUp = false;
-      return deps.httpClient(url);
+    httpClient: async (url, opts = {}) => {
+      watchCalls.push({ url, family: opts.family ?? null });
+      routeTable = 'default 192.168.1.1 UGSc en0\n';
+      return deps.httpClient(url, opts);
     },
   });
   assert.deepEqual(watch.events.map((e) => e.state), ['ok', 'proxy_down']);
+  assert.equal(watchCalls.length, 1);
+  assert.equal(watchCalls[0].family, 4);
+
+  // 5) --tun conflicts with --offline and --full
+  await assert.rejects(runEnvCheck({ tun: true, offline: true }), /offline/);
+  await assert.rejects(runEnvCheck({ tun: true, full: true }), /full/);
+  await assert.rejects(runWatchMode({ tun: true, full: true }), /full/);
 });

@@ -194,8 +194,8 @@ export function renderTerminalReport(report, options = {}) {
   pushLine(s.dim(truncateToWidth(proxyLine, INNER_WIDTH)));
 
   // Actionable guidance when no proxy/TUN allowed probing, OR when unverified coverage cap actively lowered score
-  if (report.mode === 'proxy' && !active?.ok) {
-    const hintKey = tunOn ? 'hint_tun' : 'hint_no_proxy';
+  if ((report.mode === 'proxy' || report.mode === 'tun') && !active?.ok) {
+    const hintKey = report.mode === 'tun' && !tunOn ? 'hint_tun_missing' : tunOn ? 'hint_tun' : 'hint_no_proxy';
     const hintText = t.coverage[hintKey] || t.coverage.proxy;
     const hintLines = wrapText(hintText, INNER_WIDTH - 2);
     for (let i = 0; i < hintLines.length; i++) {
@@ -203,7 +203,7 @@ export function renderTerminalReport(report, options = {}) {
     }
   } else if (cap?.reason === 'unverified' && !noNetworkProbe && !visibleIncomplete) {
     const capHintKey =
-      report.mode === 'proxy'
+      report.mode === 'proxy' || report.mode === 'tun'
         ? 'cap_unverified_proxy'
         : onlyHealthyLocalGwUpstream
           ? 'cap_unverified_upstream'

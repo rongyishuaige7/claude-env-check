@@ -303,6 +303,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full, isAux = false },
     let res = await httpClient(`https://${host}/`, {
       method: 'HEAD',
       proxyUrl,
+      family: proxyUrl ? undefined : 4,
       timeoutMs,
       rejectUnauthorized: true,
     });
@@ -310,6 +311,7 @@ async function probeEndpoint({ host, proxyUrl, timeoutMs, full, isAux = false },
       res = await httpClient(`https://${host}/`, {
         method: 'GET',
         proxyUrl,
+        family: proxyUrl ? undefined : 4,
         timeoutMs,
         rejectUnauthorized: true,
       });

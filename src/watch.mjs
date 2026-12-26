@@ -121,6 +121,7 @@ function formatWatchLine(tick, { lang, styler }) {
 export async function runWatchMode(options = {}, deps = {}) {
   const {
     full = false,
+    tun = false,
     intervalSec = 3,
     count = 0,
     timeoutMs = 4000,
@@ -131,6 +132,7 @@ export async function runWatchMode(options = {}, deps = {}) {
   } = options;
 
   if (options.offline) throw new Error('--watch conflicts with --offline');
+  if (tun && full) throw new Error('--tun conflicts with --full');
   const log = deps.log || ((line) => console.log(line));
   const styler = createStyler(!noColor);
   const t = getMessages(lang).watch;
@@ -143,7 +145,7 @@ export async function runWatchMode(options = {}, deps = {}) {
     ? 'ENV Proxy'
     : activeProxyUrl
       ? 'System Proxy'
-      : tunActive
+      : tun && tunActive
         ? `TUN (${initialProxyConfig.tun.iface})`
         : !full
           ? t.proxy_down
@@ -211,7 +213,7 @@ export async function runWatchMode(options = {}, deps = {}) {
       const isWakeCheck = wakeBurstRemaining > 0;
       if (wakeBurstRemaining > 0) wakeBurstRemaining -= 1;
 
-      // Refresh OS proxy and TUN route between ticks. Without explicit proxy or active TUN, only --full probes direct.
+      // Refresh OS proxy and TUN route between ticks. Default watch requires explicit proxy; --tun enables active full-default TUN; --full allows direct.
       if (!envPinnedProxy && stats.ticks > 0) {
         const refreshed = await detectProxyConfig(deps);
         activeProxyUrl = refreshed.system?.rawUrl || null;
@@ -219,7 +221,7 @@ export async function runWatchMode(options = {}, deps = {}) {
       }
 
       const tick = await probeWatchTick(
-        { full, allowTunDirect: !activeProxyUrl && tunActive, proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
+        { full, allowTunDirect: Boolean(tun && !full && !activeProxyUrl && tunActive), proxyUrl: activeProxyUrl, timeoutMs, maskIp, baseline },
         deps
       );
       if (isWakeCheck) tick.wakeCheck = true;
