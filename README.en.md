@@ -15,8 +15,9 @@ English | [简体中文](./README.md)
 
 | Mode | What it checks |
 | --- | --- |
-| Default `proxy` | Probes external sites through explicit shell/system proxies, or follows an active OS TUN route (`TUN=ON`) when no explicit proxy is set. When neither explicit proxy nor TUN is active, external probes are skipped (rendering `-- / 100` instead of a misleading `100 / 100`). Proxy failures or PAC alone never fall back to direct requests. |
-| `--offline` | Reads local settings, routes and interface state. Sends no probe requests, including to local gateways. Incompatible with `--watch` and `--full`. |
+| Default `proxy` | Probes external sites strictly through explicit shell/system proxies. When no explicit proxy is configured, external probes are skipped to prevent direct leaks (even if a TUN route is present; JSON emits `scored: false, score: null` and terminal renders `-- / 100`). Proxy failures or PAC alone never fall back to direct requests. |
+| `--tun` | Explicitly opts in to probing via a full-default TUN route (default or paired `0/1 + 128/1` split-default; Fake-IP-only `198.18.0.0/15` routes are rejected). Pins all non-IPv6 probes to IPv4 and skips direct/IPv6/local DNS; also supported with `--watch --tun`. |
+| `--offline` | Reads local settings, routes and interface state. Sends no probe requests, including to local gateways. Incompatible with `--watch`, `--tun`, and `--full`. |
 | `--full` | Also allows IPv4 and IPv6 requests outside explicit proxies, local target lookups and a DNS resolver check. **This may expose your public IP and DNS resolver.** |
 
 Default mode skips direct probes, external IPv6 checks and local lookups of target domains. Connecting to a proxy by hostname may require local DNS. System routes, proxy rules and upstream services still determine where traffic goes.
@@ -38,17 +39,19 @@ $script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/cla
 & ([scriptblock]::Create($script)) --offline --en
 ```
 
-If you run an explicit proxy or a **TUN transparent proxy** (Clash / Mihomo / Surge), the default command probes your active exit, ASN and reachability out of the box. Add `--full` to also audit IPv6 and Fake-IP/DNS leaks:
+If you run an explicit shell or OS proxy, the default command probes your active exit, ASN and reachability out of the box. If you rely on a **full-default TUN transparent proxy** (Clash / Mihomo / Surge) without an explicit proxy, pass `--tun`. Add `--full` to also audit IPv6 and Fake-IP/DNS leaks:
 
 ```bash
-# macOS / Linux (default / full audit)
+# macOS / Linux (explicit proxy default / --tun opt-in / --full audit)
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --en
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --tun --en
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --full --en
 ```
 
 ```powershell
-# Windows PowerShell (default / full audit)
+# Windows PowerShell (explicit proxy default / --tun opt-in / --full audit)
 $env:CLAUDE_ENV_CHECK_ARGS="--en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+$env:CLAUDE_ENV_CHECK_ARGS="--tun --en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 $env:CLAUDE_ENV_CHECK_ARGS="--full --en"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
@@ -81,11 +84,11 @@ bash check.sh --en --cleanup-check
 - **Egress, auxiliary domains & clock skew.** Compares `/cdn-cgi/trace` results from `claude.ai` and `api.anthropic.com` when both return valid IPs and recognized regions, and checks local UTC clock skew from Cloudflare's trace timestamp with zero extra requests (warns when drift exceeds ±120s). When primary hosts are reachable, also probes `assets-proxy.anthropic.com`, `console.anthropic.com`, and `claude.com` (plus an advisory `checkout.stripe.com` Fake-IP check in `--full` mode). HTTP 403 establishes reachability; 429, 451 and 5xx are flagged.
 - **Proxies and DNS.** Checks system and shell proxy settings, `NO_PROXY` across 8 Anthropic/Claude domains, loopback exclusions, and OS PAC auto-proxy configurations ignored by terminal CLIs (`pac_ignored_by_cli`). Fake-IP results are recorded per host, with a browser Secure DNS (DoH) advisory when Fake-IP is active. Addresses in `198.18.0.0/15` cannot establish that TUN handles all traffic or that the upstream DNS path is safe.
 - **Claude Code configuration.** Checks `.claude/settings.json` and `.claude/settings.local.json` under the home directory, then the current directory. Reviews proxy conflicts, TLS verification, authentication variable conflicts and cloud provider flags. Proxies in settings are for comparison only. A TCP handshake with a loopback gateway in online mode cannot verify its upstream route.
-- **Account & device fingerprint residue audit (6th main check + `--cleanup-check`).** 100% read-only; never prints UUIDs, emails, tokens, or env var values and never triggers macOS Keychain password prompts. Scans cross-account traces that survive sign-out: persistent tracking key names in `~/.claude.json` (`userID`, `anonymousId`, `machineID`, `oauthAccount`, `firstStartTime`, `cachedStatsigGates`, `cachedGrowthBookFeatures`), telemetry/Statsig caches, session history & backups (`history.jsonl`, `session-env`, `.claude.json.backup`, `~/.claude/backups`), plaintext credential files, macOS Keychain / Windows Credential Manager metadata, legacy & Chromium 96+ Claude Desktop Electron storage (`Network/Cookies`, `Network/Trust Tokens`, `Network/TransportSecurity`, etc.), persistent shell RC / Windows Registry variable names, plus directory-name-only browser profile & anti-detect advisories. Light traces remain a 0-deduction advisory warning, while heavy multi-surface unisolated host residue (`>=5` hits across `>=3` categories, `local_account_residue_heavy`) deducts 10 points; run `--cleanup-check` for the full itemized list, backup reminders, and platform-specific reference commands (printed only, never auto-deleted).
+- **Account & device fingerprint residue audit (6th main check + `--cleanup-check`).** 100% read-only; never prints UUIDs, emails, tokens, or env var values and never triggers macOS Keychain password prompts. All three runtimes use brace-depth-aware top-level JSON parsing for `~/.claude.json` tracking keys (ignoring nested objects and escaped quotes), scan telemetry/Statsig caches, session history & backups, plaintext credential files, macOS Keychain / Windows Credential Manager metadata, legacy & Chromium 96+ Claude Desktop Electron storage, persistent shell RC / Windows Registry variable names, plus directory-name-only browser profile & anti-detect advisories. Empty directories stay advisory (`[EMPTY]`) without inflating hit counts or triggering deductions; unreadable paths or credential-tool failures emit `null` and mark `coverage.complete: false`. Light traces remain a 0-deduction advisory warning, while heavy multi-surface unisolated host residue (`>=5` hits across `>=3` categories, `local_account_residue_heavy`) deducts 10 points; run `--cleanup-check` for the full itemized list, backup reminders, and platform-specific reference commands (printed only, never auto-deleted).
 
 ## Reading the report
 
-Read `coverage` and `scoreCap` alongside `score` and `grade`. The 0–100 score summarizes observed issues: high-risk relay/cloud VPS or commercial VPN exits deduct 35 points and cap at 60, and unverified coverage (default proxy mode skipping IPv6/DNS or missing evidence) caps at 85 (run `--full` for an uncapped 100). It cannot predict account enforcement. Region tables and network classifications may become outdated. Check official announcements for current availability.
+Read `scored`, `coverage` and `scoreCap` alongside `score` and `grade`. Unscored runs (`--offline` or skipped network probes) emit `scored: false` and `score: null` (`grade: "unscored"` when no local deductions exist). Scored runs produce a 0–100 score summarizing observed issues: high-risk relay/cloud VPS or commercial VPN exits deduct 35 points and cap at 60, while unverified coverage (default proxy mode skipping IPv6/DNS, an opaque local gateway upstream, or missing evidence) caps at 85 (run `--full` without unverified items for an uncapped 100). It cannot predict account enforcement. Region tables and network classifications may become outdated. Check official announcements for current availability.
 
 In this [simulated case](./test/scenarios.json), the checker has only a third-party reference for the Web exit. Unverified coverage caps the score at 85, and `--strict` exits with 1 because the Web route is unverified.
 
@@ -117,7 +120,7 @@ In this [simulated case](./test/scenarios.json), the checker has only a third-pa
 
 | Flag | Effect |
 | --- | --- |
-| `--offline`, `--full` | Select local-only checks or permit direct probes. Mutually exclusive. |
+| `--offline`, `--tun`, `--full` | Select local-only checks, explicitly opt in to full-default TUN probing, or permit direct probes. Mutually exclusive. |
 | `--watch`, `--interval <sec>`, `--count <n>` | Poll every 1–60 seconds, default 3. Count ranges from 0 to 10000. The default of 0 runs until stopped. |
 | `--cleanup-check`, `--residue` | Run the local audit only. Incompatible with `--watch`. |
 | `--strict` | A normal check exits 1 on high risk, a failed finding or missing key evidence. Offline checks lack network evidence. Watch exits 1 on a leak or probe error. Drift alone does not trigger it. An audit exits 1 for residue or incomplete checks. |

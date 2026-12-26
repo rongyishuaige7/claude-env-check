@@ -20,6 +20,7 @@ export const zh = {
     verdict_medium: '结论: 可用但存在扣分风险，建议优先处理下方黄色注意项。',
     verdict_low: '结论: 已测项健康，可放心使用 Claude 网页版与 Claude Code。',
     cap_unverified_proxy: '默认模式跳过 IPv6/DNS 泄露核验，加 --full 核验后解锁完整评分',
+    cap_unverified_proxy_upstream: '默认跳过 IPv6/DNS 且本地网关上游不可见，总分封顶 85（--full 仅补查泄露，无法核验网关上游）',
     cap_unverified_upstream: '本地网关上游链路不可见，总分封顶 85（实际出口取决于网关配置）',
     cap_unverified_generic: '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认',
   },

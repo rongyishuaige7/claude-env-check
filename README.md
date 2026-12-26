@@ -15,8 +15,9 @@
 
 | 模式 | 检测范围 |
 | --- | --- |
-| 默认`proxy` | 通过终端/系统显式代理，或在检测到活动TUN透明代理（`TUN=开`）时顺着当前TUN路由探测出口地区、ASN与站点连通性；既无显式代理也无TUN时自动跳过联网防裸连（评分显示`-- / 100`，绝不误导满分），代理失效或仅有PAC也不会回退直连。 |
-| `--offline` | 只读本地配置、路由和网卡状态。不发探测请求，也不连接本地网关。不能与`--watch`或`--full`合用。 |
+| 默认`proxy` | 仅通过终端或系统显式代理探测出口地区、ASN与站点连通性；无显式代理时**自动跳过联网防裸连**（即使检测到TUN路由也不会擅自直发无代理请求，JSON输出`scored: false, score: null`，终端显示`-- / 100`）；代理失效或仅有PAC也不会回退直连。 |
+| `--tun` | 显式授权经全默认路由TUN透明代理（完整默认路由或`0/1 + 128/1`成对分流，不接受仅`198.18.0.0/15`局部Fake-IP路由）探测出口、ASN与连通性，所有非IPv6请求强制固定IPv4并跳过直连对比/IPv6/本地DNS；`--watch --tun`同样生效。 |
+| `--offline` | 只读本地配置、路由和网卡状态。不发探测请求，也不连接本地网关。不能与`--watch`、`--tun`或`--full`合用。 |
 | `--full` | 额外允许绕过显式代理探测直连IPv4、IPv6裸连，使用本地DNS解析目标域名并查询递归解析器。**可能暴露真实公网IP和DNS出口。** |
 
 默认模式会跳过直连、IPv6外网探测和目标域名的本地DNS检查。代理地址使用域名时，连接这个代理本身可能需要本地解析。实际流量还受系统路由、代理分流规则和上游服务影响。
@@ -38,17 +39,19 @@ $script = Invoke-RestMethod https://raw.githubusercontent.com/rongyishuaige7/cla
 & ([scriptblock]::Create($script)) --offline
 ```
 
-如果你已开启系统代理、终端代理或Clash / Surge / Mihomo的**TUN透明代理模式**，直接运行默认命令即可检测真实出口、ASN与连通性；如需额外排查IPv6裸连与Fake-IP/DNS泄露，可加`--full`：
+如果你已开启系统代理或终端显式代理，直接运行默认命令即可检测真实出口、ASN与连通性；如果使用Clash / Surge / Mihomo等**全局TUN透明代理**且未设显式代理，请显式加`--tun`；如需额外排查IPv6裸连与Fake-IP/DNS泄露，可加`--full`：
 
 ```bash
-# macOS / Linux（默认安全模式 / 加 --full 深度排查）
+# macOS / Linux（默认显式代理 / --tun 全局TUN模式 / --full 深度排查）
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash
+curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --tun
 curl -q -fsSL https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.sh | bash -s -- --full
 ```
 
 ```powershell
-# Windows PowerShell（默认安全模式 / 加 --full 深度排查）
+# Windows PowerShell（默认显式代理 / --tun 全局TUN模式 / --full 深度排查）
 irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
+$env:CLAUDE_ENV_CHECK_ARGS="--tun"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 $env:CLAUDE_ENV_CHECK_ARGS="--full"; irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex
 ```
 
@@ -81,11 +84,11 @@ bash check.sh --cleanup-check
 - **出口、全域名与时钟检查**会分别请求`claude.ai`和`api.anthropic.com`的`/cdn-cgi/trace`，仅在两边均返回有效IP与可识别地区时比较出口，同时零额外请求校验本机UTC时钟偏差（超过±120秒预警）。主域名可达时会继续抽检`assets-proxy.anthropic.com`、`console.anthropic.com`、`claude.com`等附属域（`--full`且主域全走Fake-IP时额外提示`checkout.stripe.com`是否绕过代理）。站点首页返回403能说明链路可达，429、451和5xx会标记异常。
 - **代理和DNS检查**会比对系统代理、终端变量、8个Anthropic/Claude域名的`NO_PROXY`绕过、回环地址例外，以及仅开系统PAC而无终端代理/TUN时的CLI裸连风险（`pac_ignored_by_cli`）。分别记录两个主域名的Fake-IP结果，并在Fake-IP场景下提醒关闭浏览器自带安全DNS (DoH)。收到`198.18.0.0/15`地址无法证明TUN接管全部流量，也不能排除递归DNS异常。
 - **Claude Code配置检查**按用户配置、用户本地配置、当前目录配置、当前目录本地配置的顺序检查`.claude/settings.json`和`.claude/settings.local.json`。检查代理冲突、TLS校验、认证变量和云平台开关。配置文件里的代理只参与比对。在线模式对回环网关只做TCP握手，端口可达无法验证网关上游。
-- **账号与设备指纹残留检测（主检第6项 + `--cleanup-check` 深度清场审计）**全程100%只读，绝不输出任何密钥/UUID/邮箱或环境变量值，也不触发macOS钥匙串密码弹窗。自动排查退出登录后仍会残留的跨号关联痕迹：`~/.claude.json`持久追踪主键名（`userID`/`anonymousId`/`machineID`/`oauthAccount`/`firstStartTime`/`cachedStatsigGates`/`cachedGrowthBookFeatures`）、遥测/Statsig/历史会话/备份目录（含`history.jsonl`、`session-env`、`.claude.json.backup`、`~/.claude/backups`）、明文凭据文件、macOS钥匙串/Windows凭据管理器元数据、Claude Desktop新旧Electron存储库（含Chromium 96+ `Network/Cookies`、`Network/Trust Tokens`、`Network/TransportSecurity`等）、Shell RC/Windows注册表持久化变量名，以及仅凭目录名判断的浏览器单Profile与反检测浏览器提示。单面轻度残留保持0扣分中性提示；若宿主机命中≥5项且跨≥3类多维痕迹（`local_account_residue_heavy`）则扣10分提醒隔离风险，运行`--cleanup-check`可查看完整清单、建议备份项与对应平台的安全清场参考命令（仅展示，不自动删文件）。
+- **账号与设备指纹残留检测（主检第6项 + `--cleanup-check` 深度清场审计）**全程100%只读，绝不输出任何密钥/UUID/邮箱或环境变量值，也不触发macOS钥匙串密码弹窗。三端均采用深度感知解析仅提取`~/.claude.json`顶层持久追踪主键名（忽略嵌套字段与转义字符），自动排查遥测/Statsig/历史会话/备份目录、明文凭据文件、macOS钥匙串/Windows凭据管理器元数据、Claude Desktop新旧Electron存储库、Shell RC/Windows注册表持久化变量名，以及仅凭目录名判断的浏览器单Profile与反检测浏览器提示。空目录仅作`[空目录]`参考提示，不计入有效残留也不触发扣分；目录不可读或钥匙串/凭据命令异常时输出`null`并标记`coverage.complete: false`。单面轻度残留保持0扣分中性提示；若宿主机命中≥5项且跨≥3类多维痕迹（`local_account_residue_heavy`）则扣10分提醒隔离风险，运行`--cleanup-check`可查看完整清单、建议备份项与对应平台的安全清场参考命令（仅展示，不自动删文件）。
 
 ## 如何读报告
 
-先看`coverage`与`scoreCap`，再结合分数和风险项判断。`score`是基于已观察结果的0–100经验分，`grade`是风险等级：命中常见中转/共享机房或商业VPN时扣35分并封顶60；默认模式跳过IPv6/DNS或存在未核验项时上限封顶85（仅`--full`全项核验干净才可达100）。两者都无法预测账号是否会被封禁。地区表和网络归属分类可能过时，服务可用性以官方公告为准。
+先看`scored`、`coverage`与`scoreCap`，再结合分数和风险项判断。未联网检测时输出`scored: false`、`score: null`（无本地扣分时`grade: "unscored"`）；已联网时`score`是基于已观察结果的0–100经验分，`grade`是风险等级：命中常见中转/共享机房或商业VPN时扣35分并封顶60；默认模式跳过IPv6/DNS、配置了上游不可见的本地网关或存在其他未核验项时上限封顶85（仅`--full`全项核验干净才可达100）。两者都无法预测账号是否会被封禁。地区表和网络归属分类可能过时，服务可用性以官方公告为准。
 
 下面摘自[模拟场景](./test/scenarios.json)中网页出口仅有第三方参考的结果。因存在未核验项，得分被封顶在85，且`--strict`会返回1。
 
@@ -117,7 +120,7 @@ bash check.sh --cleanup-check
 
 | 参数 | 作用 |
 | --- | --- |
-| `--offline`、`--full` | 分别选择离线或允许直连的完整模式，二者互斥 |
+| `--offline`、`--tun`、`--full` | 分别选择离线、显式授权经全默认路由TUN探测，或允许直连的完整模式，三者互斥 |
 | `--watch`、`--interval <秒>`、`--count <次数>` | 默认间隔3秒，范围1–60秒。次数范围0–10000，默认0表示持续到手动停止 |
 | `--cleanup-check`、`--residue` | 只做本地残留审计，不能与`--watch`合用 |
 | `--strict` | 常规体检发现高风险、失败项或关键证据不全时返回1。离线体检缺少网络证据。监测遇到`leak`或探测异常时返回1，仅漂移不会。残留审计发现残留或检查不完整时返回1 |

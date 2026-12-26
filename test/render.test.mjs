@@ -323,13 +323,47 @@ test('UX polish: unscored --/100 on skipped network, TUN probed hint, info proxy
   assert.ok(!zhTun.includes('客观说明'), 'Clean timezone + medium_risk must not emit redundant Reality Check');
   for (const line of zhTun.split('\n')) assert.equal(displayWidth(line), 74);
 
-  // 1d. Healthy local gateway as the SOLE missing coverage item suppresses noisy yellow "Incomplete checks: upstream" banner
+  // 1d. Healthy local gateway as the SOLE missing coverage item suppresses loud yellow "Incomplete checks" banner,
+  //     but still surfaces a quiet dim "Unverified: upstream route" note on medium_risk so --strict exit 1 is never mysterious,
+  //     and never misleads users with "add --full for full score" when capped at 85 with a local gateway.
   const zhGwOnly = renderTerminalReport(
     { ...tunProbed, coverage: { complete: false, missing: ['upstream'], skipped: ['direct', 'ipv6', 'local_dns'] } },
     { lang: 'zh', noColor: true }
   );
-  assert.ok(!zhGwOnly.includes('检测不完整') && !zhGwOnly.includes('上游链路'), `Healthy local gw alone must not show noisy incomplete banner:\n${zhGwOnly}`);
+  assert.ok(!zhGwOnly.includes('检测不完整'), `Healthy local gw alone must not show noisy incomplete banner:\n${zhGwOnly}`);
+  assert.ok(zhGwOnly.includes('未核验项: 上游链路'), `Uncapped medium_risk with local gw must still show quiet upstream unverified note:\n${zhGwOnly}`);
   for (const line of zhGwOnly.split('\n')) assert.equal(displayWidth(line), 74);
+
+  // P2-2: residential + healthy local gw in proxy/tun mode must NOT claim "--full unlocks full score"
+  const gwCappedBase = {
+    ...tunProbed,
+    score: 85,
+    grade: 'low_risk',
+    scoreCap: { value: 85, reason: 'unverified' },
+    findings: [],
+  };
+  const zhGwProxyCap = renderTerminalReport(
+    { ...gwCappedBase, mode: 'proxy', coverage: { complete: false, missing: ['upstream'], skipped: ['direct', 'ipv6', 'local_dns'] } },
+    { lang: 'zh', noColor: true }
+  );
+  assert.ok(!zhGwProxyCap.includes('解锁完整评分'), `Proxy+local gw cap hint must NOT claim --full unlocks full score:\n${zhGwProxyCap}`);
+  assert.ok(zhGwProxyCap.includes('无法核验网关上游'), `Expected accurate proxy+upstream cap hint:\n${zhGwProxyCap}`);
+  for (const line of zhGwProxyCap.split('\n')) assert.equal(displayWidth(line), 74);
+
+  const enGwProxyCap = renderTerminalReport(
+    { ...gwCappedBase, mode: 'tun', coverage: { complete: false, missing: ['upstream'], skipped: ['direct', 'ipv6', 'local_dns'] } },
+    { lang: 'en', noColor: true }
+  );
+  assert.ok(!enGwProxyCap.includes('for full score'), `EN TUN+local gw cap hint must NOT claim --full unlocks full score:\n${enGwProxyCap}`);
+  assert.ok(enGwProxyCap.includes('cannot verify gateway upstream'), `Expected EN proxy+upstream cap hint:\n${enGwProxyCap}`);
+  for (const line of enGwProxyCap.split('\n')) assert.equal(displayWidth(line), 74);
+
+  const zhGwFullCap = renderTerminalReport(
+    { ...gwCappedBase, mode: 'full', coverage: { complete: false, missing: ['upstream'], skipped: [] } },
+    { lang: 'zh', noColor: true }
+  );
+  assert.ok(zhGwFullCap.includes('本地网关上游链路不可见，总分封顶 85'), `Expected full+upstream cap hint:\n${zhGwFullCap}`);
+  for (const line of zhGwFullCap.split('\n')) assert.equal(displayWidth(line), 74);
 
   // 2. Severity sort + real sysUrl interpolation + compact http:// stripping
   const splitReport = {

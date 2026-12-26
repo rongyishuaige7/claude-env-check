@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# claude-env-check v0.7.0 - Zero-dependency, read-only Claude network & environment check
+# claude-env-check v0.7.1 - Zero-dependency, read-only Claude network & environment check
 # Compatible with macOS /bin/bash 3.2+ and Linux Bash.
 # Reads settings locally. Reports presence flags for nonempty auth fields.
 
 set -u
 
-VERSION="0.7.0"
+VERSION="0.7.1"
 LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
@@ -5302,6 +5302,7 @@ coverage_label() {
     verdict_medium) [ "$LANG_MODE" = en ] && printf %s 'Verdict: Usable with caveats; review yellow warnings below.' || printf %s '结论: 可用但存在扣分风险，建议优先处理下方黄色注意项。' ;;
     verdict_low) [ "$LANG_MODE" = en ] && printf %s 'Verdict: Verified checks look clean for Claude Web and Claude Code.' || printf %s '结论: 已测项健康，可放心使用 Claude 网页版与 Claude Code。' ;;
     cap_unverified_proxy) [ "$LANG_MODE" = en ] && printf %s 'Default mode skips IPv6/DNS leak checks; add --full for full score.' || printf %s '默认模式跳过 IPv6/DNS 泄露核验，加 --full 核验后解锁完整评分' ;;
+    cap_unverified_proxy_upstream) [ "$LANG_MODE" = en ] && printf %s 'Default mode skips IPv6/DNS and local gateway upstream is opaque; capped at 85 (--full cannot verify gateway upstream).' || printf %s '默认跳过 IPv6/DNS 且本地网关上游不可见，总分封顶 85（--full 仅补查泄露，无法核验网关上游）' ;;
     cap_unverified_upstream) [ "$LANG_MODE" = en ] && printf %s 'Local gateway upstream is opaque; score capped at 85.' || printf %s '本地网关上游链路不可见，总分封顶 85（实际出口取决于网关配置）' ;;
     cap_unverified_generic) [ "$LANG_MODE" = en ] && printf %s 'Some critical checks remain unverified; score capped at 85.' || printf %s '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认' ;;
     *) printf %s "$1" ;;
@@ -5421,6 +5422,7 @@ if [ "$GRADE" = "high_risk" ]; then
 fi
 
 HINT_KEY=""
+DIM_UPSTREAM_NOTE=0
 if { [ "$MODE" = proxy ] || [ "$MODE" = tun ]; } && [ "$ACTIVE_OK" -eq 0 ]; then
   if [ "$MODE" = tun ] && [ "$TUN_ON" -eq 0 ]; then
     HINT_KEY="hint_tun_missing"
@@ -5430,13 +5432,19 @@ if { [ "$MODE" = proxy ] || [ "$MODE" = tun ]; } && [ "$ACTIVE_OK" -eq 0 ]; then
     HINT_KEY="hint_no_proxy"
   fi
 elif [ "$SCORE_CAP_REASON" = "unverified" ] && [ "$NO_NET_PROBE" -eq 0 ] && [ -z "$VISIBLE_MISSING" ]; then
-  if [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
+  if [ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ]; then
+    if [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
+      HINT_KEY="cap_unverified_proxy_upstream"
+    else
+      HINT_KEY="cap_unverified_upstream"
+    fi
+  elif [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
     HINT_KEY="cap_unverified_proxy"
-  elif [ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ]; then
-    HINT_KEY="cap_unverified_upstream"
   else
     HINT_KEY="cap_unverified_generic"
   fi
+elif [ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ] && [ "$NO_NET_PROBE" -eq 0 ] && [ "$GRADE" != "high_risk" ]; then
+  DIM_UPSTREAM_NOTE=1
 fi
 
 SORTED_FINDINGS=""
@@ -5468,6 +5476,7 @@ clear_progress
   printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
   printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
   [ -n "$HINT_KEY" ] && printf 'WRAP_CYAN%s%s\n' "$US_SEP" "$(coverage_label "$HINT_KEY")"
+  [ "$DIM_UPSTREAM_NOTE" -eq 1 ] && printf 'WRAP_DIM%s%s: %s\n' "$US_SEP" "$(coverage_label missing)" "$(coverage_label upstream)"
   if [ -n "$VISIBLE_MISSING" ]; then
     if [ "$NO_NET_PROBE" -eq 1 ]; then
       if [ "$UNSCORED" -ne 1 ]; then

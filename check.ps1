@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  claude-env-check v0.7.0 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
+  claude-env-check v0.7.1 - Zero-dependency, read-only Claude network & environment check (Windows PowerShell 5.1+ / 7+).
   Reads settings locally. Reports presence flags for nonempty auth fields.
 
 .EXAMPLE
@@ -20,7 +20,7 @@ function Invoke-ClaudeEnvCheck {
     return [regex]::Replace($s, '\\u([0-9a-fA-F]{4})', { param($m) [string][char][Convert]::ToInt32($m.Groups[1].Value, 16) })
   }
 
-  $Version = '0.7.0'
+  $Version = '0.7.1'
   $Lang = 'zh'
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
@@ -530,8 +530,8 @@ function Invoke-ClaudeEnvCheck {
   }
 
   function Find-TopLevelTrackingKeys([string]$raw, [string[]]$targets) {
-    $want = @{}
-    foreach ($tk in $targets) { $want[$tk] = $true }
+    if (-not $raw) { return @() }
+    $raw = $raw.TrimStart([char]0xFEFF)
     $found = @{}
     $depth = 0; $inStr = $false; $esc = $false
     $expect = 'root'; $capKey = $false
@@ -566,7 +566,7 @@ function Invoke-ClaudeEnvCheck {
       }
       if ($c -eq ' ' -or $c -eq "`t" -or $c -eq "`r" -or $c -eq "`n") {
         if ($depth -eq 1 -and $expect -eq 'prim') {
-          if ($want.ContainsKey($curKey) -and $prim -and $prim -cne 'null') { $found[$curKey] = $true }
+          if (($targets -ccontains $curKey) -and $prim -and $prim -cne 'null') { $found[$curKey] = $true }
           $prim = ''; $expect = 'comma'
         }
         continue
@@ -583,21 +583,21 @@ function Invoke-ClaudeEnvCheck {
         } elseif ($expect -eq 'val') {
           if ($c -eq '"') {
             $inStr = $true; $capKey = $false
-            if ($want.ContainsKey($curKey)) { $valMode = 'str'; $valKey = $curKey; $valNonEmpty = $false }
+            if ($targets -ccontains $curKey) { $valMode = 'str'; $valKey = $curKey; $valNonEmpty = $false }
             else { $expect = 'comma' }
           } elseif ($c -eq '{' -or $c -eq '[') {
             $depth = 2
-            if ($want.ContainsKey($curKey)) { $valMode = if ($c -eq '{') { 'obj' } else { 'arr' }; $valKey = $curKey; $valNonEmpty = $false }
+            if ($targets -ccontains $curKey) { $valMode = if ($c -eq '{') { 'obj' } else { 'arr' }; $valKey = $curKey; $valNonEmpty = $false }
             else { $expect = 'comma' }
           } else {
             $expect = 'prim'; $prim = [string]$c
           }
         } elseif ($expect -eq 'prim') {
           if ($c -eq ',') {
-            if ($want.ContainsKey($curKey) -and $prim -and $prim -cne 'null') { $found[$curKey] = $true }
+            if (($targets -ccontains $curKey) -and $prim -and $prim -cne 'null') { $found[$curKey] = $true }
             $prim = ''; $expect = 'key'
           } elseif ($c -eq '}') {
-            if ($want.ContainsKey($curKey) -and $prim -and $prim -cne 'null') { $found[$curKey] = $true }
+            if (($targets -ccontains $curKey) -and $prim -and $prim -cne 'null') { $found[$curKey] = $true }
             $prim = ''; $depth = 0; break
           } elseif ($prim.Length -lt 16) {
             $prim += $c
@@ -623,7 +623,7 @@ function Invoke-ClaudeEnvCheck {
         }
       }
     }
-    if ($depth -eq 1 -and $expect -eq 'prim' -and $want.ContainsKey($curKey) -and $prim -and $prim -cne 'null') {
+    if ($depth -eq 1 -and $expect -eq 'prim' -and ($targets -ccontains $curKey) -and $prim -and $prim -cne 'null') {
       $found[$curKey] = $true
     }
     if (($valMode -in @('str', 'obj', 'arr')) -and $valNonEmpty -and $valKey) {
@@ -644,6 +644,7 @@ function Invoke-ClaudeEnvCheck {
       $raw = ''
       try { $raw = Get-Content -LiteralPath $fp -Raw -ErrorAction Stop } catch { $resMissing += 'tracking_keys'; continue }
       if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+      $raw = $raw.TrimStart([char]0xFEFF)
       $parsedObj = $null
       try { $parsedObj = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $parsedObj = $null }
       if ($null -ne $parsedObj -and $parsedObj -is [PSCustomObject]) {
@@ -666,8 +667,8 @@ function Invoke-ClaudeEnvCheck {
         }
       } else {
         # Fallback when PS 5.1 encounters duplicate-case keys or truncated JSON; top-level-only brace-depth scan
-        foreach ($fk in (Find-TopLevelTrackingKeys $raw $trackingKeys)) {
-          $foundKeySet[$fk] = $true
+        foreach ($fk in @(Find-TopLevelTrackingKeys $raw $trackingKeys)) {
+          if ($fk) { $foundKeySet[$fk] = $true }
         }
       }
     }
@@ -716,7 +717,7 @@ function Invoke-ClaudeEnvCheck {
           $item.empty = $false
         }
       }
-      if ($ex -eq $true -and $item.empty -ne $true -and $item.empty -ne $null) {
+      if ($ex -eq $true -and (-not $item.ContainsKey('empty') -or ($item.empty -ne $true -and $null -ne $item.empty))) {
         $telemHits++
         if ($td.kind -in @('telemetry', 'statsig', 'stats_cache')) { $hasTelemTag = $true }
         elseif ($td.kind -eq 'credentials_file') { $hasCredTag = $true }
@@ -773,7 +774,7 @@ function Invoke-ClaudeEnvCheck {
           $dItem.empty = $false
         }
       }
-      if ($dex -eq $true -and $dItem.empty -ne $true -and $dItem.empty -ne $null) { $deskHits++ }
+      if ($dex -eq $true -and (-not $dItem.ContainsKey('empty') -or ($dItem.empty -ne $true -and $null -ne $dItem.empty))) { $deskHits++ }
       $deskList += $dItem
     }
 
@@ -2533,6 +2534,7 @@ function Invoke-ClaudeEnvCheck {
     verdict_medium = @('Verdict: Usable with caveats; review yellow warnings below.', '\u7ed3\u8bba: \u53ef\u7528\u4f46\u5b58\u5728\u6263\u5206\u98ce\u9669\uff0c\u5efa\u8bae\u4f18\u5148\u5904\u7406\u4e0b\u65b9\u9ec4\u8272\u6ce8\u610f\u9879\u3002')
     verdict_low = @('Verdict: Verified checks look clean for Claude Web and Claude Code.', '\u7ed3\u8bba: \u5df2\u6d4b\u9879\u5065\u5eb7\uff0c\u53ef\u653e\u5fc3\u4f7f\u7528 Claude \u7f51\u9875\u7248\u4e0e Claude Code\u3002')
     cap_unverified_proxy = @('Default mode skips IPv6/DNS leak checks; add --full for full score.', '\u9ed8\u8ba4\u6a21\u5f0f\u8df3\u8fc7 IPv6/DNS \u6cc4\u9732\u6838\u9a8c\uff0c\u52a0 --full \u6838\u9a8c\u540e\u89e3\u9501\u5b8c\u6574\u8bc4\u5206')
+    cap_unverified_proxy_upstream = @('Default mode skips IPv6/DNS and local gateway upstream is opaque; capped at 85 (--full cannot verify gateway upstream).', '\u9ed8\u8ba4\u8df3\u8fc7 IPv6/DNS \u4e14\u672c\u5730\u7f51\u5173\u4e0a\u6e38\u4e0d\u53ef\u89c1\uff0c\u603b\u5206\u5c01\u9876 85\uff08--full \u4ec5\u8865\u67e5\u6cc4\u9732\uff0c\u65e0\u6cd5\u6838\u9a8c\u7f51\u5173\u4e0a\u6e38\uff09')
     cap_unverified_upstream = @('Local gateway upstream is opaque; score capped at 85.', '\u672c\u5730\u7f51\u5173\u4e0a\u6e38\u94fe\u8def\u4e0d\u53ef\u89c1\uff0c\u603b\u5206\u5c01\u9876 85\uff08\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u7f51\u5173\u914d\u7f6e\uff09')
     cap_unverified_generic = @('Some critical checks remain unverified; score capped at 85.', '\u90e8\u5206\u5173\u952e\u9879\u672a\u80fd\u6838\u9a8c\uff0c\u603b\u5206\u4e0a\u9650\u5c01\u9876 85\uff1b\u8bf7\u8865\u5168\u6838\u9a8c\u540e\u518d\u786e\u8ba4')
   }
@@ -2614,8 +2616,16 @@ function Invoke-ClaudeEnvCheck {
     $hintKey = if ($modeName -eq 'tun' -and -not $tunOn) { 'hint_tun_missing' } elseif ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' }
     Wrap-Emit (Coverage-Label $hintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
   } elseif ($scoreCap -and $scoreCap.reason -eq 'unverified' -and -not $noNetProbe -and -not $visIncomplete) {
-    $capHintKey = if ($modeName -in @('proxy', 'tun')) { 'cap_unverified_proxy' } elseif ($onlyLocalGwUpstream) { 'cap_unverified_upstream' } else { 'cap_unverified_generic' }
+    $capHintKey = if ($onlyLocalGwUpstream) {
+      if ($modeName -in @('proxy', 'tun')) { 'cap_unverified_proxy_upstream' } else { 'cap_unverified_upstream' }
+    } elseif ($modeName -in @('proxy', 'tun')) {
+      'cap_unverified_proxy'
+    } else {
+      'cap_unverified_generic'
+    }
     Wrap-Emit (Coverage-Label $capHintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
+  } elseif ($onlyLocalGwUpstream -and -not $noNetProbe -and $grade -ne 'high_risk') {
+    Wrap-Emit ((Coverage-Label missing) + ': ' + (Coverage-Label upstream)) $INNER '' '' '2'
   }
   if ($visIncomplete) {
     $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }

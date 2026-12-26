@@ -255,6 +255,7 @@ async function scanClaudeJsonTrackingKeys(homeDir, readFileFn) {
       continue;
     }
     if (!raw || !raw.trim()) continue;
+    raw = raw.replace(/^\uFEFF/, '');
     try {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {

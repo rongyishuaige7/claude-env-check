@@ -826,7 +826,8 @@ esac
     });
     assert.ok(tunCard.includes(' 60 / 100') && tunCard.includes('中风险（高危出口封顶 60）'), `Expected capped 60/100 relay VPS card:\n${tunCard}`);
     assert.ok(tunCard.includes(`OS=关 | ENV=关 | TUN=开 · 本地网关 127.0.0.1:${gwPort} (监听中)`), `Expected compact TUN + local gw proxy line:\n${tunCard}`);
-    assert.ok(!tunCard.includes('检测不完整') && !tunCard.includes('上游链路'), `Healthy local gw alone must not show noisy incomplete banner:\n${tunCard}`);
+    assert.ok(!tunCard.includes('检测不完整'), `Healthy local gw alone must not show noisy incomplete banner:\n${tunCard}`);
+    assert.ok(tunCard.includes('未核验项: 上游链路'), `Uncapped medium_risk with local gw must show quiet upstream unverified note:\n${tunCard}`);
     assert.ok(tunCard.includes('○ 跳过  IPv6 裸连泄露'), `Expected SKIP badge on proxy-mode IPv6:\n${tunCard}`);
     assert.ok(tunCard.includes('● 正常  代理分流一致性'), `Expected PASS badge on active TUN:\n${tunCard}`);
     assert.ok(tunCard.includes('扣分项与修复建议') && tunCard.includes('补充提示（不扣分）'), `Expected split findings groups:\n${tunCard}`);
@@ -1459,6 +1460,47 @@ esac
       for (const [idx, line] of card.trimEnd().split('\n').entries()) {
         assert.equal(displayWidth(line), 74, `Hardened cleanup card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
       }
+    }
+
+    // 3) P2-2: residential exit + healthy local gateway in --tun mode must NOT claim "--full unlocks full score"
+    const gwServer = net.createServer();
+    await new Promise((resolve) => gwServer.listen(0, '127.0.0.1', resolve));
+    const gwPort = gwServer.address().port;
+    try {
+      await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+      await fs.writeFile(
+        path.join(tmpDir, '.claude', 'settings.json'),
+        JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${gwPort}` } }),
+        'utf8'
+      );
+      await fs.writeFile(
+        path.join(fakeBin, 'curl'),
+        `#!/bin/sh
+case "$*" in
+  *" -I "*) printf '403 0.120'; exit 0 ;;
+  *cdn-cgi/trace*) printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n'; exit 0 ;;
+  *ipwho.is/73.15.20.10*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+        { mode: 0o755 }
+      );
+      for (const langFlag of ['--zh', '--en']) {
+        const { stdout: gwCard } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--no-color', langFlag], { cwd: tmpDir, env: baseEnv });
+        assert.ok(gwCard.includes(' 85 / 100'));
+        if (langFlag === '--zh') {
+          assert.ok(!gwCard.includes('解锁完整评分'), `Must not mislead with full score claim:\n${gwCard}`);
+          assert.ok(gwCard.includes('无法核验网关上游'), `Expected proxy+upstream cap hint:\n${gwCard}`);
+        } else {
+          assert.ok(!gwCard.includes('for full score'), `Must not mislead with full score claim:\n${gwCard}`);
+          assert.ok(gwCard.includes('cannot verify gateway upstream'), `Expected EN proxy+upstream cap hint:\n${gwCard}`);
+        }
+        for (const [idx, line] of gwCard.trimEnd().split('\n').entries()) {
+          assert.equal(displayWidth(line), 74, `P2-2 gw cap card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+        }
+      }
+    } finally {
+      await new Promise((resolve) => gwServer.close(resolve));
     }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });

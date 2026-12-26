@@ -359,6 +359,29 @@ try {
   if ($hMainErr.checks.residue.coverage.complete -or ($hMainErr.coverage.missing -notcontains 'residue')) {
     throw 'Windows P1-3 main report must propagate residue missing'
   }
+  # P2-2: proxy mode + listening local gateway must show cap_unverified_proxy_upstream and NEVER claim "--full for full score"
+  function cmdkey { $global:LASTEXITCODE = 0; 'Currently stored credentials:' }
+  $gwListener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+  $gwListener.Start()
+  try {
+    $gwPort = ([System.Net.IPEndPoint]$gwListener.LocalEndpoint).Port
+    Set-Content -Path (Join-Path $hHome '.claude\settings.json') -Value ("{`"env`":{`"ANTHROPIC_BASE_URL`":`"http://127.0.0.1:$gwPort`"}}") -Encoding UTF8
+    $env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+    $env:NO_PROXY = 'localhost,127.0.0.1'
+    function Get-ItemProperty {}
+    function curl.exe {
+      $global:LASTEXITCODE = 0
+      if ($args -contains '-I') { return '403' }
+      if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=73.15.20.10'; 'loc=US'; 'colo=SJC'; '__CEC_CODE__:200' }
+      else { '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; '__CEC_CODE__:200' }
+    }
+    $gwCardEn = (& $patched2 --en --no-color 6>&1) -join [Environment]::NewLine
+    if ($gwCardEn.Contains('for full score') -or -not $gwCardEn.Contains('cannot verify gateway upstream')) {
+      throw "Windows P2-2 proxy+local gw hint check failed:`n$gwCardEn"
+    }
+  } finally {
+    $gwListener.Stop()
+  }
 } finally {
   Remove-Item Env:CEC_TEST_HOME -ErrorAction SilentlyContinue
   $env:APPDATA = $oldAppData2

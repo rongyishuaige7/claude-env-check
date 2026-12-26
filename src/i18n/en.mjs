@@ -20,6 +20,7 @@ export const en = {
     verdict_medium: 'Verdict: Usable with caveats; review yellow warnings below.',
     verdict_low: 'Verdict: Verified checks look clean for Claude Web and Claude Code.',
     cap_unverified_proxy: 'Default mode skips IPv6/DNS leak checks; add --full for full score.',
+    cap_unverified_proxy_upstream: 'Default mode skips IPv6/DNS and local gateway upstream is opaque; capped at 85 (--full cannot verify gateway upstream).',
     cap_unverified_upstream: 'Local gateway upstream is opaque; score capped at 85.',
     cap_unverified_generic: 'Some critical checks remain unverified; score capped at 85.',
   },

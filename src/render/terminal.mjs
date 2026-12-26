@@ -207,16 +207,20 @@ export function renderTerminalReport(report, options = {}) {
       pushLine(s.cyan(`${i === 0 ? '▸ ' : '  '}${hintLines[i]}`));
     }
   } else if (cap?.reason === 'unverified' && !noNetworkProbe && !visibleIncomplete) {
-    const capHintKey =
-      report.mode === 'proxy' || report.mode === 'tun'
-        ? 'cap_unverified_proxy'
-        : onlyHealthyLocalGwUpstream
-          ? 'cap_unverified_upstream'
-          : 'cap_unverified_generic';
+    const capHintKey = onlyHealthyLocalGwUpstream
+      ? (report.mode === 'proxy' || report.mode === 'tun'
+          ? 'cap_unverified_proxy_upstream'
+          : 'cap_unverified_upstream')
+      : (report.mode === 'proxy' || report.mode === 'tun'
+          ? 'cap_unverified_proxy'
+          : 'cap_unverified_generic');
     const capHintLines = wrapText(t.coverage[capHintKey] || t.coverage.cap_unverified_generic, INNER_WIDTH - 2);
     for (let i = 0; i < capHintLines.length; i++) {
       pushLine(s.cyan(`${i === 0 ? '▸ ' : '  '}${capHintLines[i]}`));
     }
+  } else if (onlyHealthyLocalGwUpstream && !noNetworkProbe && report.grade !== 'high_risk') {
+    const detail = `${t.coverage.missing}: ${t.coverage.upstream}`;
+    for (const line of wrapText(detail, INNER_WIDTH)) pushLine(s.dim(line));
   }
   if (visibleIncomplete) {
     if (noNetworkProbe) {
