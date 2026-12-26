@@ -61,8 +61,8 @@ test('Bash policy · same response matrix and strict exit codes', { skip: proces
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-matrix-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const stub = (name, body) => fs.writeFile(path.join(dir, name), '#!/bin/sh\n' + body, { mode: 0o755 });
-  for (const name of ['uname', 'scutil', 'netstat', 'gsettings', 'ip', 'ifconfig', 'dig', 'nslookup', 'dscacheutil', 'getent']) {
-    await stub(name, name === 'uname' ? 'echo Darwin' : 'exit 0');
+  for (const name of ['uname', 'scutil', 'netstat', 'gsettings', 'ip', 'ifconfig', 'dig', 'nslookup', 'dscacheutil', 'getent', 'security']) {
+    await stub(name, name === 'uname' ? 'echo Darwin' : name === 'security' ? 'exit 44' : 'exit 0');
   }
   await stub('curl', `case "$*" in
     *" -I "*) printf '%s 0.010' "$STATUS" ;;

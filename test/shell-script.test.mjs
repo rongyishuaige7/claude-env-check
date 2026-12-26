@@ -722,6 +722,7 @@ test('check.sh UX polish: TUN probes by default without domestic DNS false penal
       'utf8'
     );
     await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
     await fs.writeFile(
       path.join(fakeBin, 'scutil'),
       `#!/bin/sh
@@ -867,6 +868,7 @@ test('check.sh audit fixes: refused proxy short-circuits Phase 2, API CN probed 
   try {
     await fs.mkdir(fakeBin, { recursive: true });
     await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
     await fs.writeFile(
       path.join(fakeBin, 'scutil'),
       `#!/bin/sh

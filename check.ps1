@@ -1332,9 +1332,20 @@ function Invoke-ClaudeEnvCheck {
     return @{ asnType = $at; asn = $Asn; org = $Org; isp = $Isp }
   }
 
+  function Get-TraceField([string]$Body, [string]$Key) {
+    if ([string]::IsNullOrWhiteSpace($Body)) { return '' }
+    $prefix = $Key + '='
+    foreach ($ln in ($Body -split "`r?`n")) {
+      if ($ln.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+        return $ln.Substring($prefix.Length).Trim()
+      }
+    }
+    return ''
+  }
+
   function Get-ClockSkewSec([string]$TraceBody) {
     if ([string]::IsNullOrWhiteSpace($TraceBody)) { return $null }
-    $tsLine = (($TraceBody -split "`n" | Where-Object { $_ -match '^ts=' } | Select-Object -First 1) -replace '^ts=', '').Trim()
+    $tsLine = Get-TraceField $TraceBody 'ts'
     $tsVal = 0.0
     if ($tsLine -and [double]::TryParse($tsLine, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$tsVal) -and $tsVal -gt 1577836800) {
       $unixEpoch = New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc)
@@ -1351,10 +1362,10 @@ function Invoke-ClaudeEnvCheck {
     $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $ProxyUrl 'GET' $reqMs 4
     if ($tRes.error -eq 'proxy_down') { return @{ ok = $false; evidence = 'unavailable'; error = 'proxy_down' } }
     if ($tRes.ok -and $tRes.statusCode -ge 200 -and $tRes.statusCode -lt 300) {
-      $tIp = (($tRes.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
-      $tLoc = (($tRes.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
-      $tColo = (($tRes.body -split "`n" | Where-Object { $_ -match '^colo=' } | Select-Object -First 1) -replace '^colo=', '').Trim().ToUpperInvariant()
-      $tWarp = (($tRes.body -split "`n" | Where-Object { $_ -match '^warp=' } | Select-Object -First 1) -replace '^warp=', '').Trim().ToLowerInvariant()
+      $tIp = Get-TraceField $tRes.body 'ip'
+      $tLoc = (Get-TraceField $tRes.body 'loc').ToUpperInvariant()
+      $tColo = (Get-TraceField $tRes.body 'colo').ToUpperInvariant()
+      $tWarp = (Get-TraceField $tRes.body 'warp').ToLowerInvariant()
       $tSkew = Get-ClockSkewSec $tRes.body
       if ((Test-ProbeIp $tIp) -and (Classify-Region $tLoc) -ne 'unknown') {
         $meta = if ($Enrich) { Enrich-IpMeta $tIp $ProxyUrl } else { $null }
@@ -1396,13 +1407,13 @@ function Invoke-ClaudeEnvCheck {
     }
     $res = Invoke-HttpProbe 'https://cloudflare.com/cdn-cgi/trace' $ProxyUrl 'GET' $reqMs 4
     if ($res.ok -and $res.statusCode -ge 200 -and $res.statusCode -lt 300) {
-      $ipLine = ($res.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
-      $locLine = ($res.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
+      $ipLine = Get-TraceField $res.body 'ip'
+      $locLine = Get-TraceField $res.body 'loc'
       $cfSkew = Get-ClockSkewSec $res.body
       if ((Test-ProbeIp $ipLine) -and $locLine -match '^[a-z]{2}$') {
-        $cc = $locLine.Trim().ToUpperInvariant()
-        $prof = Resolve-AsnProfile $ipLine.Trim() $ProxyUrl '' '' '' '' $Enrich
-        return @{ ok = $true; evidence = 'reference'; ip = $ipLine.Trim(); cc = $cc; colo = ''; warp = ''; clockSkewSec = $cfSkew; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $Enrich }
+        $cc = $locLine.ToUpperInvariant()
+        $prof = Resolve-AsnProfile $ipLine $ProxyUrl '' '' '' '' $Enrich
+        return @{ ok = $true; evidence = 'reference'; ip = $ipLine; cc = $cc; colo = ''; warp = ''; clockSkewSec = $cfSkew; asn = $prof.asn; org = $prof.org; isp = $prof.isp; regionStatus = (Classify-Region $cc); asnType = $prof.asnType; isRelayVps = (($prof.asnType -eq 'datacenter') -and (Is-RelayVpsAsn $prof.asn)); enriched = $Enrich }
       }
     }
     return @{ ok = $false; evidence = 'unavailable'; ip = ''; cc = ''; colo = ''; warp = ''; asn = ''; org = ''; isp = ''; regionStatus = 'unknown'; asnType = 'unknown'; isRelayVps = $false; enriched = $Enrich }
@@ -1476,9 +1487,9 @@ function Invoke-ClaudeEnvCheck {
       $tRes = Invoke-HttpProbe 'https://claude.ai/cdn-cgi/trace' $watchProxy 'GET' $wTimeoutMs 4
       $tIp = ''; $tCc = ''; $tColo = ''
       if ($tRes.ok -and $tRes.statusCode -ge 200 -and $tRes.statusCode -lt 300) {
-        $tIp = (($tRes.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
-        $tCc = (($tRes.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
-        $tColo = (($tRes.body -split "`n" | Where-Object { $_ -match '^colo=' } | Select-Object -First 1) -replace '^colo=', '').Trim().ToUpperInvariant()
+        $tIp = Get-TraceField $tRes.body 'ip'
+        $tCc = (Get-TraceField $tRes.body 'loc').ToUpperInvariant()
+        $tColo = (Get-TraceField $tRes.body 'colo').ToUpperInvariant()
       }
 
       $ticks++
@@ -1643,8 +1654,8 @@ function Invoke-ClaudeEnvCheck {
       $apiProbe = Invoke-HttpProbe 'https://api.anthropic.com/cdn-cgi/trace' $activeProxyUrl 'GET' ([math]::Min($TimeoutMs, 4500)) 4
       if ($apiProbe.ok -and $apiProbe.statusCode -ge 200 -and $apiProbe.statusCode -lt 300) {
         $apiClockSkewSec = Get-ClockSkewSec $apiProbe.body
-        $apiIp = (($apiProbe.body -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', '').Trim()
-        $apiCc = (($apiProbe.body -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', '').Trim().ToUpperInvariant()
+        $apiIp = Get-TraceField $apiProbe.body 'ip'
+        $apiCc = (Get-TraceField $apiProbe.body 'loc').ToUpperInvariant()
         if (-not (Test-ProbeIp $apiIp) -or (Classify-Region $apiCc) -eq 'unknown') { $apiIp = ''; $apiCc = '' }
         $webApiSplit.webCountry = if ($activeEgress.cc) { $activeEgress.cc } else { $null }
         $webApiSplit.apiCountry = if ($apiCc) { $apiCc } else { $null }
@@ -1724,9 +1735,9 @@ function Invoke-ClaudeEnvCheck {
       $v6Sec = ($v6BudgetMs / 1000.0).ToString('0.00', [System.Globalization.CultureInfo]::InvariantCulture)
       $v6Out = try { (& curl.exe -q -6 --noproxy '*' -fs --max-time $v6Sec 'https://claude.ai/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
       if ($v6Out) {
-        $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
-        $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
-        if ((Test-ProbeIp $ip6) -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
+        $ip6 = Get-TraceField $v6Out 'ip'
+        $loc6 = Get-TraceField $v6Out 'loc'
+        if ((Test-ProbeIp $ip6) -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6; $ipv6Cc = $loc6.ToUpperInvariant() }
       }
       if (-not $ipv6Reachable -and $v6Sw.ElapsedMilliseconds -lt $v6BudgetMs) {
         $v6Sec = ([math]::Max(1, ($v6BudgetMs - $v6Sw.ElapsedMilliseconds)) / 1000.0).ToString('0.000', [Globalization.CultureInfo]::InvariantCulture)
@@ -1742,9 +1753,9 @@ function Invoke-ClaudeEnvCheck {
         $v6Sec = ([math]::Max(1, ($v6BudgetMs - $v6Sw.ElapsedMilliseconds)) / 1000.0).ToString('0.000', [Globalization.CultureInfo]::InvariantCulture)
         $v6Out = try { (& curl.exe -q -6 --noproxy '*' -fs --max-time $v6Sec 'https://cloudflare.com/cdn-cgi/trace' 2>$null) -join "`n" } catch { '' }
         if ($v6Out) {
-          $ip6 = ($v6Out -split "`n" | Where-Object { $_ -match '^ip=' } | Select-Object -First 1) -replace '^ip=', ''
-          $loc6 = ($v6Out -split "`n" | Where-Object { $_ -match '^loc=' } | Select-Object -First 1) -replace '^loc=', ''
-          if ((Test-ProbeIp $ip6) -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6.Trim(); $ipv6Cc = $loc6.Trim().ToUpperInvariant() }
+          $ip6 = Get-TraceField $v6Out 'ip'
+          $loc6 = Get-TraceField $v6Out 'loc'
+          if ((Test-ProbeIp $ip6) -and $ip6.Contains(':')) { $ipv6Reachable = $true; $ipv6Ip = $ip6; $ipv6Cc = $loc6.ToUpperInvariant() }
         }
       }
       if (-not $ipv6Reachable -and $v6Sw.ElapsedMilliseconds -lt $v6BudgetMs) {
