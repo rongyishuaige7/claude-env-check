@@ -301,7 +301,8 @@ export function computeScoreAndFindings({
       claudeJsonTrackingKeys: residue.claudeJsonTrackingKeys || [],
     };
     const isHeavyResidue =
-      residueMeta.highRiskCount >= 5 && residueMeta.summaryTags.length >= 3;
+      residueMeta.highRiskCount >= rules.residueThresholds.heavyHits &&
+      residueMeta.summaryTags.length >= rules.residueThresholds.heavyTags;
     deduct(isHeavyResidue ? 'local_account_residue_heavy' : 'local_account_residue', residueMeta);
   }
 

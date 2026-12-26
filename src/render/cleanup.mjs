@@ -56,7 +56,9 @@ export function renderCleanupReport(audit, options = {}) {
       pushLine(`${prefix}${wLine}`);
     });
   }
-  if (Array.isArray(audit.claudeJsonTrackingKeys)) {
+  if (audit.coverage?.missing?.includes('tracking_keys')) {
+    pushLine(`${s.yellow('▲')} ${s.yellow(incomplete)} (~/.claude.json)`);
+  } else if (Array.isArray(audit.claudeJsonTrackingKeys)) {
     if (audit.claudeJsonTrackingKeys.length === 0) {
       pushLine(`${s.green('●')} ${t.noTrackingKeys}`);
     } else {
@@ -67,16 +69,22 @@ export function renderCleanupReport(audit, options = {}) {
     }
   }
 
-  // 2. Telemetry, Statsig, plaintext credentials & historical sessions (show hits; collapse clean rows)
+  // 2. Telemetry, Statsig, plaintext credentials & historical sessions (show hits & empty dirs; collapse clean rows)
   if (Array.isArray(audit.telemetryAndSessions) && audit.telemetryAndSessions.length > 0) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.telemetry));
     const hitItems = audit.telemetryAndSessions.filter((i) => i.exists !== false);
     const cleanCount = audit.telemetryAndSessions.length - hitItems.length;
     for (const item of hitItems) {
-      const tag = item.exists === null ? s.yellow('[?]') : s.yellow(`[${t.existsTag}]`);
+      const isUnknown = item.exists === null || item.empty === null;
+      const isEmptyDir = item.exists === true && item.empty === true;
+      const tag = isUnknown
+        ? s.yellow('[?]')
+        : isEmptyDir
+          ? s.cyan(`[${t.emptyTag}]`)
+          : s.yellow(`[${t.existsTag}]`);
       const countSuffix =
-        item.exists && typeof item.projectCount === 'number'
+        item.exists && !isEmptyDir && typeof item.projectCount === 'number'
           ? (lang === 'en' ? ` (${item.projectCount} projects)` : `（${item.projectCount} 个历史项目）`)
           : '';
       pushLine(truncateToWidth(`${tag} ${item.path}${countSuffix}`, INNER_WIDTH));
@@ -87,34 +95,43 @@ export function renderCleanupReport(audit, options = {}) {
     }
   }
 
-  // 3. OS credential store & Desktop Electron storage (show hits; collapse clean rows)
+  // 3. OS credential store & Desktop Electron storage (show hits & unverified; collapse clean rows)
   const osCreds = Array.isArray(audit.osCredentials) ? audit.osCredentials : [];
-  const desktopHits = Array.isArray(audit.desktopStorage) ? audit.desktopStorage.filter((d) => d.exists === true) : [];
+  const desktopArr = Array.isArray(audit.desktopStorage) ? audit.desktopStorage : [];
+  const desktopHits = desktopArr.filter((d) => d.exists === true && d.empty !== true && d.empty !== null);
+  const desktopEmpty = desktopArr.filter((d) => d.exists === true && d.empty === true);
+  const desktopUnknown = desktopArr.filter((d) => d.exists === null || d.empty === null);
   if (osCreds.length > 0 || Array.isArray(audit.desktopStorage)) {
     lines.push(midBorder);
     pushLine(s.bold(t.sections.credentials));
     if (osCreds.length > 0) {
-      const hitCreds = osCreds.filter((c) => c.exists);
-      const cleanCreds = osCreds.length - hitCreds.length;
-      for (const cred of hitCreds) {
-        const tag = s.yellow(`[${t.existsTag}]`);
+      const hitCreds = osCreds.filter((c) => c.exists === true);
+      const unknownCreds = osCreds.filter((c) => c.exists === null);
+      const cleanCreds = osCreds.length - hitCreds.length - unknownCreds.length;
+      for (const cred of [...hitCreds, ...unknownCreds]) {
+        const tag = cred.exists === null ? s.yellow('[?]') : s.yellow(`[${t.existsTag}]`);
         const storeLabel = cred.store === 'macos_keychain'
           ? (lang === 'en' ? 'macOS Keychain' : 'macOS 钥匙串')
           : (lang === 'en' ? 'Windows Credential Manager' : 'Windows 凭据管理器');
         pushLine(truncateToWidth(`${tag} ${storeLabel}: ${cred.item}`, INNER_WIDTH));
       }
-      if (hitCreds.length === 0) {
+      if (hitCreds.length === 0 && unknownCreds.length === 0) {
         pushLine(`${s.green('●')} ${t.noOsCreds}`);
       } else if (cleanCreds > 0) {
         pushLine(`${s.green('●')} ${s.dim(t.restCredsClean(cleanCreds))}`);
       }
+    }
+    if (desktopUnknown.length > 0) {
+      pushLine(`${s.yellow('[?]')} ${s.yellow(incomplete)} (${desktopUnknown.map((d) => d.name).slice(0, 3).join(', ')})`);
     }
     if (desktopHits.length > 0) {
       const msg = t.desktopStorageHit(desktopHits.map((d) => d.name));
       wrapText(msg, INNER_WIDTH - 2).forEach((wLine, idx) => {
         pushLine(`${idx === 0 ? `${s.yellow('▲')} ` : '  '}${wLine}`);
       });
-    } else if (Array.isArray(audit.desktopStorage)) {
+    } else if (desktopEmpty.length > 0) {
+      pushLine(`${s.cyan(`[${t.emptyTag}]`)} ${s.dim(desktopEmpty.map((d) => d.name).join(', '))}`);
+    } else if (desktopUnknown.length === 0 && Array.isArray(audit.desktopStorage)) {
       pushLine(`${s.green('●')} ${t.noDesktopStorage}`);
     }
   }
@@ -150,6 +167,9 @@ export function renderCleanupReport(audit, options = {}) {
       const prefix = idx === 0 ? `${s.yellow('▲')} ` : '  ';
       pushLine(`${prefix}${wLine}`);
     });
+  }
+  if (audit.coverage?.missing?.includes('shell_profile')) {
+    pushLine(`${s.yellow('▲')} ${s.yellow(incomplete)} (shell_profile)`);
   }
   if (Array.isArray(audit.shellProfileVars) && audit.shellProfileVars.length > 0) {
     for (const item of audit.shellProfileVars) {

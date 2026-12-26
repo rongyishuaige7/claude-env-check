@@ -123,12 +123,17 @@ test('renderCleanupReport wraps long process lists within exact 74 columns and d
 test('inaccessible paths and process listing are not a clean audit', async () => {
   const denied = async () => { throw Object.assign(new Error('sensitive text'), { code: 'EACCES' }); };
   const report = await runCleanupAudit({
-    platform: 'darwin', env: {}, homeDir: '/mock', access: denied, readdir: denied, execFile: denied,
+    platform: 'darwin', env: {}, homeDir: '/mock', access: denied, readdir: denied, readFile: denied, execFile: denied,
   });
   assert.equal(report.clean, false);
   assert.equal(report.residueCount, 0);
-  assert.deepEqual(report.coverage.missing, ['caches', 'paths', 'backups', 'processes']);
+  for (const key of ['caches', 'paths', 'backups', 'processes', 'tracking_keys', 'telemetry', 'sessions', 'credentials', 'desktop_storage', 'shell_profile']) {
+    assert.ok(report.coverage.missing.includes(key), `Missing ${key} in ${JSON.stringify(report.coverage.missing)}`);
+  }
   assert.ok(report.paths.every(p => p.exists === null));
+  assert.ok(report.telemetryAndSessions.every(t => t.exists === null));
+  assert.ok(report.osCredentials.every(c => c.exists === null));
+  assert.ok(report.desktopStorage.every(d => d.exists === null));
   assert.doesNotMatch(JSON.stringify(report), /sensitive text/);
   assert.match(renderCleanupReport(report, { noColor: true }), /检查不完整/);
 });
@@ -140,7 +145,9 @@ test('v0.5.0 deep residue check detects tracking key names (never values), telem
   const seenSecurityArgs = [];
   try {
     await fs.mkdir(path.join(tmpHome, '.claude', 'telemetry'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'telemetry', 'event.json'), '{}', 'utf8');
     await fs.mkdir(path.join(tmpHome, '.claude', 'statsig'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'statsig', 'cache.json'), '{}', 'utf8');
     await fs.mkdir(path.join(tmpHome, '.claude', 'projects', 'proj-a'), { recursive: true });
     await fs.mkdir(path.join(tmpHome, '.claude', 'projects', 'proj-b'), { recursive: true });
     await fs.mkdir(path.join(tmpHome, '.claude', 'projects', '.hidden'), { recursive: true });
@@ -243,7 +250,9 @@ test('v0.6.0 detects Chromium 96+ Electron Network/*, backup/history files, pers
   const rcSecret = 'sk-ant-SHELL-RC-SECRET-MUST-NEVER-LEAK';
   try {
     await fs.mkdir(path.join(tmpHome, '.claude', 'session-env'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'session-env', 's1'), '1', 'utf8');
     await fs.mkdir(path.join(tmpHome, '.claude', 'backups'), { recursive: true });
+    await fs.writeFile(path.join(tmpHome, '.claude', 'backups', 'b1.json'), '{}', 'utf8');
     await fs.writeFile(path.join(tmpHome, '.claude', 'history.jsonl'), '{}\n', 'utf8');
     await fs.writeFile(path.join(tmpHome, '.claude.json.backup'), '{"userID":"backup-secret"}', 'utf8');
     const netDir = path.join(tmpHome, 'Library', 'Application Support', 'Claude', 'Network');
@@ -335,6 +344,124 @@ test('v0.6.0 detects Chromium 96+ Electron Network/*, backup/history files, pers
       assert.deepEqual(cleanAudit.browserAdvisory.antiDetectApps, ['AdsPower']);
     } finally {
       await fs.rm(cleanHome, { recursive: true, force: true });
+    }
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('P1-3 / P1-4 / P2-1: nested JSON keys ignored, empty dirs do not inflate highRiskCount, and credential/read errors surface as null + incomplete', async () => {
+  const tmpHome = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-residue-hardening-'));
+  try {
+    // 1) P1-4: nested tracking keys inside sub-objects must NOT match; truncated JSON fallback must also ignore nested keys
+    await fs.writeFile(
+      path.join(tmpHome, '.claude.json'),
+      JSON.stringify({
+        projects: {
+          '/tmp/demo': {
+            userID: 'nested-ignore-1',
+            oauthAccount: { emailAddress: 'nested@example.invalid' },
+            machineID: 'nested-ignore-2',
+            firstStartTime: '2026-01-01T00:00:00Z',
+          },
+        },
+        note: 'fake "userID": "inside-string-value" } brace',
+        anonymousId: '',
+        cachedStatsigGates: {},
+        cachedGrowthBookFeatures: null,
+      }, null, 2),
+      'utf8'
+    );
+    // Truncated JSON in .claude.ai.json with nested userID and real top-level machineID
+    await fs.writeFile(
+      path.join(tmpHome, '.claude.ai.json'),
+      '{"nested":{"userID":"ignore-nested","oauthAccount":{"x":"y"}},"machineID":"top-real-id","truncated":{"firstStartTime":"ignore"',
+      'utf8'
+    );
+
+    // 2) P2-1: 5 empty directories (+ .DS_Store only) must stay advisory (empty: true) and NOT inflate highRiskCount or summaryTags
+    for (const rel of [
+      ['.claude', 'telemetry'],
+      ['.claude', 'statsig'],
+      ['.claude', 'projects'],
+      ['.claude', 'session-env'],
+      ['.claude', 'backups'],
+      ['Library', 'Application Support', 'Claude', 'Local Storage'],
+      ['Library', 'Application Support', 'Claude', 'IndexedDB'],
+      ['Library', 'Application Support', 'Claude', 'Session Storage'],
+    ]) {
+      await fs.mkdir(path.join(tmpHome, ...rel), { recursive: true });
+    }
+    await fs.writeFile(path.join(tmpHome, '.claude', 'telemetry', '.DS_Store'), 'x', 'utf8');
+
+    const quick = await runResidueQuickCheck({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => { throw Object.assign(new Error('not found'), { code: 44 }); },
+    });
+    assert.deepEqual(quick.claudeJsonTrackingKeys, ['machineID']);
+    // 1 top-level tracking key (machineID) + 1 alt_config file (~/.claude.ai.json); all 8 empty dirs excluded
+    assert.equal(quick.highRiskCount, 2);
+    assert.deepEqual(quick.summaryTags, ['device_id']);
+    assert.equal(quick.coverage.complete, true);
+    const telemItem = quick.telemetryAndSessions.find((i) => i.kind === 'telemetry');
+    assert.equal(telemItem.exists, true);
+    assert.equal(telemItem.empty, true);
+    const lsItem = quick.desktopStorage.find((d) => d.name === 'Local Storage');
+    assert.equal(lsItem.exists, true);
+    assert.equal(lsItem.empty, true);
+
+    // Pure empty dirs (no tracking keys) => highRiskCount = 0, hasResidue = false
+    await fs.rm(path.join(tmpHome, '.claude.ai.json'), { force: true });
+    const emptyOnly = await runResidueQuickCheck({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => { throw Object.assign(new Error('not found'), { code: 44 }); },
+    });
+    assert.deepEqual(emptyOnly.claudeJsonTrackingKeys, []);
+    assert.equal(emptyOnly.highRiskCount, 0);
+    assert.equal(emptyOnly.hasResidue, false);
+    assert.deepEqual(emptyOnly.summaryTags, []);
+
+    // 3) P1-3: macOS security exit 36 (locked/denied) & Windows cmdkey failure => exists: null, coverage.complete: false
+    const secLocked = await runResidueQuickCheck({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => { throw Object.assign(new Error('keychain locked'), { code: 36 }); },
+    });
+    assert.equal(secLocked.coverage.complete, false);
+    assert.ok(secLocked.coverage.missing.includes('credentials'));
+    assert.ok(secLocked.osCredentials.every((c) => c.exists === null));
+
+    const winCmdErr = await runResidueQuickCheck({
+      platform: 'win32',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async () => { throw Object.assign(new Error('cmdkey blocked'), { code: 5 }); },
+    });
+    assert.equal(winCmdErr.coverage.complete, false);
+    assert.ok(winCmdErr.coverage.missing.includes('credentials'));
+    assert.equal(winCmdErr.osCredentials[0].exists, null);
+
+    // Cleanup card with empty dirs renders 74-column [空目录] / [EMPTY] cleanly
+    const audit = await runCleanupAudit({
+      platform: 'darwin',
+      homeDir: tmpHome,
+      env: {},
+      execFile: async (cmd) => {
+        if (cmd === 'security') throw Object.assign(new Error('not found'), { code: 44 });
+        return { stdout: '' };
+      },
+    });
+    for (const lang of ['zh', 'en']) {
+      const card = renderCleanupReport(audit, { lang, noColor: true });
+      assert.ok(card.includes(lang === 'en' ? '[EMPTY]' : '[空目录]'));
+      for (const [idx, line] of card.split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `Empty dir cleanup card (${lang}) line ${idx + 1} width mismatch: ${line}`);
+      }
     }
   } finally {
     await fs.rm(tmpHome, { recursive: true, force: true });

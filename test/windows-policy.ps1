@@ -217,6 +217,7 @@ $oldHome = $HOME
 $oldAppData = $env:APPDATA
 try {
   $null = New-Item -ItemType Directory -Path (Join-Path $resHome '.claude\telemetry') -Force
+  Set-Content -Path (Join-Path $resHome '.claude\telemetry\event.json') -Value '{}' -Encoding UTF8
   $null = New-Item -ItemType Directory -Path (Join-Path $resHome '.claude\projects\proj1') -Force
   $null = New-Item -ItemType Directory -Path (Join-Path $resHome '.claude\projects\proj2') -Force
   $null = New-Item -ItemType Directory -Path (Join-Path $resHome 'AppData\Roaming\Claude\Local Storage') -Force
@@ -321,4 +322,45 @@ if (-not $v06Onl.checks.env.clockSkewWarning -or
     -not ($v06Onl.findings | Where-Object { $_.id -eq 'system_clock_skew' -and $_.deduction -eq 10 }) -or
     -not ($v06Onl.findings | Where-Object { $_.id -eq 'anthropic_aux_domain_issue' -and $_.deduction -eq 10 })) {
   throw 'Windows v0.6.0 clock skew / aux domain split check failed'
+}
+
+# P1-3 / P1-4 / P2-1: nested JSON keys ignored, empty dirs do not inflate highRiskCount, cmdkey error marks credentials missing
+$hHome = Join-Path ([IO.Path]::GetTempPath()) ('cec-win-harden-' + [guid]::NewGuid().ToString())
+$oldAppData2 = $env:APPDATA
+try {
+  foreach ($rel in @('.claude\telemetry', '.claude\statsig', '.claude\projects', '.claude\session-env', '.claude\backups', 'AppData\Roaming\Claude\Local Storage')) {
+    $null = New-Item -ItemType Directory -Path (Join-Path $hHome $rel) -Force
+  }
+  Set-Content -Path (Join-Path $hHome '.claude\telemetry\Thumbs.db') -Value 'x' -Encoding UTF8
+  Set-Content -Path (Join-Path $hHome '.claude.json') -Value '{"projects":{"/a":{"userID":"nested-ignore","oauthAccount":{"x":"y"}}},"anonymousId":"","cachedStatsigGates":{}}' -Encoding UTF8
+  Set-Content -Path (Join-Path $hHome '.claude.ai.json') -Value '{"nested":{"userID":"nested-trunc-ignore"},"machineID":"top-trunc-real","tail":{"firstStartTime":"ignore"' -Encoding UTF8
+  $env:APPDATA = Join-Path $hHome 'AppData\Roaming'
+  $psSrc2 = (Get-Content -LiteralPath $target -Raw).Replace('$HOME', '($env:CEC_TEST_HOME)')
+  $env:CEC_TEST_HOME = $hHome
+  $patched2 = Join-Path $hHome 'check-harden.ps1'
+  Set-Content -LiteralPath $patched2 -Value $psSrc2 -Encoding Ascii
+
+  function cmdkey { $global:LASTEXITCODE = 0; 'Currently stored credentials:' }
+  $hRep = (& $patched2 --offline --json) -join [Environment]::NewLine | ConvertFrom-Json
+  if (($hRep.checks.residue.claudeJsonTrackingKeys -join ',') -ne 'machineID' -or $hRep.checks.residue.highRiskCount -ne 2 -or -not $hRep.checks.residue.coverage.complete) {
+    throw "Windows P1-4/P2-1 nested+empty residue check failed: $($hRep.checks.residue | ConvertTo-Json -Depth 5)"
+  }
+  Remove-Item -LiteralPath (Join-Path $hHome '.claude.ai.json') -Force
+  $hEmpty = (& $patched2 --offline --json) -join [Environment]::NewLine | ConvertFrom-Json
+  if ($hEmpty.checks.residue.highRiskCount -ne 0 -or $hEmpty.checks.residue.hasResidue) {
+    throw 'Windows P2-1 empty-only dirs must not inflate highRiskCount'
+  }
+  function cmdkey { $global:LASTEXITCODE = 5; throw 'access denied' }
+  $hCredErr = (& $patched2 --cleanup-check --json) -join [Environment]::NewLine | ConvertFrom-Json
+  if ($hCredErr.clean -or $hCredErr.coverage.complete -or ($hCredErr.coverage.missing -notcontains 'credentials') -or $null -ne $hCredErr.osCredentials[0].exists) {
+    throw 'Windows P1-3 cmdkey failure must report exists=null and credentials missing'
+  }
+  $hMainErr = (& $patched2 --offline --json) -join [Environment]::NewLine | ConvertFrom-Json
+  if ($hMainErr.checks.residue.coverage.complete -or ($hMainErr.coverage.missing -notcontains 'residue')) {
+    throw 'Windows P1-3 main report must propagate residue missing'
+  }
+} finally {
+  Remove-Item Env:CEC_TEST_HOME -ErrorAction SilentlyContinue
+  $env:APPDATA = $oldAppData2
+  if (Test-Path -LiteralPath $hHome) { Remove-Item -LiteralPath $hHome -Recurse -Force }
 }

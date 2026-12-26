@@ -1324,10 +1324,27 @@ RESIDUE_OSCRED_HITS=0
 RESIDUE_DESKTOP_ROWS=""
 RESIDUE_DESKTOP_HITS=0
 RESIDUE_DESKTOP_HIT_NAMES=""
+RESIDUE_DESKTOP_EMPTY_NAMES=""
+RESIDUE_DESKTOP_UNKNOWN_NAMES=""
 RESIDUE_HIGH_RISK_COUNT=0
 RESIDUE_HAS_RESIDUE=0
 RESIDUE_STATUS="pass"
 RESIDUE_TAGS_CSV=""
+RESIDUE_MISSING=""
+
+add_residue_missing() {
+  case ", ${RESIDUE_MISSING}, " in *", $1, "*) return ;; esac
+  RESIDUE_MISSING="${RESIDUE_MISSING:+$RESIDUE_MISSING, }$1"
+}
+
+is_path_parent_traversable() {
+  local target="$1"
+  local p="${target%/*}"
+  while [ ! -d "$p" ] && [ "$p" != "$HOME" ] && [ -n "$p" ] && [ "$p" != "/" ]; do
+    p="${p%/*}"
+  done
+  [ -x "$p" ]
+}
 
 # Fast (<30ms), 100% read-only local account & device fingerprint residue check.
 # NEVER outputs secret values, UUIDs, emails, or tokens; macOS Keychain omits -w (no password prompt).
@@ -1341,18 +1358,26 @@ run_residue_quick_check() {
   RESIDUE_DESKTOP_ROWS=""
   RESIDUE_DESKTOP_HITS=0
   RESIDUE_DESKTOP_HIT_NAMES=""
+  RESIDUE_DESKTOP_EMPTY_NAMES=""
+  RESIDUE_DESKTOP_UNKNOWN_NAMES=""
   RESIDUE_HIGH_RISK_COUNT=0
   RESIDUE_HAS_RESIDUE=0
   RESIDUE_STATUS="pass"
   RESIDUE_TAGS_CSV=""
+  RESIDUE_MISSING=""
 
-  # 1. Persistent tracking key NAMES in ~/.claude.json & ~/.claude.ai.json (O(N) streaming, values never emitted)
-  local cj_files=""
-  [ -r "${HOME}/.claude.json" ] && cj_files="${HOME}/.claude.json"
-  if [ -r "${HOME}/.claude.ai.json" ]; then
-    cj_files="${cj_files:+$cj_files
-}${HOME}/.claude.ai.json"
-  fi
+  # 1. Persistent top-level tracking key NAMES in ~/.claude.json & ~/.claude.ai.json (brace-depth aware, values never emitted)
+  local cj_files="" cj_cand=""
+  for cj_cand in "${HOME}/.claude.json" "${HOME}/.claude.ai.json"; do
+    if ! is_path_parent_traversable "$cj_cand"; then
+      add_residue_missing tracking_keys
+    elif [ -d "$cj_cand" ] || { [ -e "$cj_cand" ] && [ ! -r "$cj_cand" ]; }; then
+      add_residue_missing tracking_keys
+    elif [ -r "$cj_cand" ]; then
+      cj_files="${cj_files:+$cj_files
+}${cj_cand}"
+    fi
+  done
   if [ -n "$cj_files" ]; then
     local found_keys=""
     found_keys="$(
@@ -1368,44 +1393,133 @@ run_residue_quick_check() {
             keys[5] = "firstStartTime"
             keys[6] = "cachedStatsigGates"
             keys[7] = "cachedGrowthBookFeatures"
-            pending_brace = ""
-            pending_val = ""
+            for (k_i = 1; k_i <= 7; k_i++) want[keys[k_i]] = 1
+            depth = 0
+            done_root = 0
+            in_str = 0
+            esc = 0
+            expect = "root"
+            cap_key = 0
+            cur_str = ""
+            cur_key = ""
+            val_mode = ""
+            val_key = ""
+            val_nonempty = 0
+            prim = ""
+          }
+          function finish_prim() {
+            if (want[cur_key] && prim != "" && prim != "null") found[cur_key] = 1
+            prim = ""
           }
           {
-            line = $0
-            trimmed = line
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
-            if (pending_brace != "" && trimmed != "") {
-              if (trimmed !~ /^\}/) found[pending_brace] = 1
-              pending_brace = ""
-            }
-            if (pending_val != "" && trimmed != "") {
-              if (trimmed ~ /^\{[[:space:]]*$/) {
-                pending_brace = pending_val
-              } else if (trimmed !~ /^null([,}\r\n[:space:]]|$)/ && trimmed !~ /^""([,}\r\n[:space:]]|$)/ && trimmed !~ /^\{[[:space:]]*\}/) {
-                found[pending_val] = 1
+            if (done_root) next
+            line = $0 "\n"
+            n = length(line)
+            for (i = 1; i <= n; i++) {
+              ch = substr(line, i, 1)
+              if (in_str) {
+                if (esc) {
+                  esc = 0
+                  if (cap_key && length(cur_str) < 40) cur_str = cur_str ch
+                  else if (val_mode == "str" && depth == 1) val_nonempty = 1
+                } else if (ch == "\\") {
+                  esc = 1
+                } else if (ch == "\"") {
+                  in_str = 0
+                  if (cap_key) {
+                    cur_key = cur_str
+                    cap_key = 0
+                    expect = "colon"
+                  } else if (val_mode == "str" && depth == 1) {
+                    if (val_nonempty && val_key != "") found[val_key] = 1
+                    val_mode = ""; val_key = ""; expect = "comma"
+                  }
+                } else {
+                  if (cap_key && length(cur_str) < 40) cur_str = cur_str ch
+                  else if (val_mode == "str" && depth == 1) val_nonempty = 1
+                }
+                continue
               }
-              pending_val = ""
-            }
-            for (i = 1; i <= 7; i++) {
-              k = keys[i]
-              if (found[k]) continue
-              if (index(line, "\"" k "\"") == 0) continue
-              pat = "\"" k "\"[[:space:]]*:[[:space:]]*"
-              if (match(line, pat)) {
-                rest = substr(line, RSTART + RLENGTH)
-                if (rest ~ /^null([,}\r\n[:space:]]|$)/) continue
-                if (rest ~ /^""([,}\r\n[:space:]]|$)/) continue
-                if (rest ~ /^\{[[:space:]]*\}/) continue
-                if (rest ~ /^\{[[:space:]]*$/) { pending_brace = k; continue }
-                if (rest ~ /^[[:space:]]*$/) { pending_val = k; continue }
-                found[k] = 1
+              if (ch == " " || ch == "\t" || ch == "\r" || ch == "\n") {
+                if (depth == 1 && expect == "prim") {
+                  finish_prim()
+                  expect = "comma"
+                }
+                continue
+              }
+              if (depth == 0) {
+                if (ch == "{") {
+                  depth = 1; expect = "key"
+                } else {
+                  done_root = 1; break
+                }
+              } else if (depth == 1) {
+                if (expect == "key") {
+                  if (ch == "\"") {
+                    in_str = 1; cap_key = 1; cur_str = ""
+                  } else if (ch == "}") {
+                    depth = 0; done_root = 1; break
+                  }
+                } else if (expect == "colon") {
+                  if (ch == ":") expect = "val"
+                } else if (expect == "val") {
+                  if (ch == "\"") {
+                    in_str = 1; cap_key = 0
+                    if (want[cur_key]) {
+                      val_mode = "str"; val_key = cur_key; val_nonempty = 0
+                    } else {
+                      expect = "comma"
+                    }
+                  } else if (ch == "{" || ch == "[") {
+                    depth = 2
+                    if (want[cur_key]) {
+                      val_mode = (ch == "{" ? "obj" : "arr")
+                      val_key = cur_key; val_nonempty = 0
+                    } else {
+                      expect = "comma"
+                    }
+                  } else {
+                    expect = "prim"; prim = ch
+                  }
+                } else if (expect == "prim") {
+                  if (ch == ",") {
+                    finish_prim(); expect = "key"
+                  } else if (ch == "}") {
+                    finish_prim(); depth = 0; done_root = 1; break
+                  } else if (length(prim) < 16) {
+                    prim = prim ch
+                  }
+                } else if (expect == "comma") {
+                  if (ch == ",") expect = "key"
+                  else if (ch == "}") {
+                    depth = 0; done_root = 1; break
+                  }
+                }
+              } else {
+                if (depth == 2 && val_mode == "obj" && ch != "}") val_nonempty = 1
+                if (depth == 2 && val_mode == "arr" && ch != "]") val_nonempty = 1
+                if (ch == "\"") {
+                  in_str = 1; cap_key = 0
+                } else if (ch == "{" || ch == "[") {
+                  depth++
+                } else if (ch == "}" || ch == "]") {
+                  depth--
+                  if (depth == 1) {
+                    if (val_mode == "obj" || val_mode == "arr") {
+                      if (val_nonempty && val_key != "") found[val_key] = 1
+                      val_mode = ""; val_key = ""
+                    }
+                    expect = "comma"
+                  }
+                }
               }
             }
           }
           END {
-            for (i = 1; i <= 7; i++) {
-              if (found[keys[i]]) print keys[i]
+            if (depth == 1 && expect == "prim") finish_prim()
+            if ((val_mode == "str" || val_mode == "obj" || val_mode == "arr") && val_nonempty && val_key != "") found[val_key] = 1
+            for (k_i = 1; k_i <= 7; k_i++) {
+              if (found[keys[k_i]]) print keys[k_i]
             }
           }
         ' "$f" 2>/dev/null || true
@@ -1426,9 +1540,9 @@ EOF_CJ_FILES
     fi
   fi
 
-  # 2. Telemetry, Statsig, backups, plaintext credentials & historical session projects
+  # 2. Telemetry, Statsig, backups, plaintext credentials & historical session projects (tri-state + empty-dir check)
   local has_telem_tag=0 has_sess_tag=0 has_cred_tag=0 has_dev_backup_tag=0
-  local t_entry="" t_kind="" t_full="" t_disp="" t_ex=0 t_pc="-1"
+  local t_entry="" t_kind="" t_full="" t_disp="" t_ex=0 t_pc="-1" t_empty="-1" t_cnt=0
   for t_entry in \
     "telemetry|${HOME}/.claude/telemetry|~/.claude/telemetry" \
     "statsig|${HOME}/.claude/statsig|~/.claude/statsig" \
@@ -1446,45 +1560,79 @@ EOF_CJ_FILES
     t_full="${t_full%%|*}"
     t_ex=0
     t_pc="-1"
-    if [ -e "$t_full" ]; then
-      t_ex=1
-      RESIDUE_TELEM_HITS=$((RESIDUE_TELEM_HITS + 1))
+    t_empty="-1"
+    if ! is_path_parent_traversable "$t_full"; then
+      t_ex=2
       case "$t_kind" in
-        telemetry|statsig|stats_cache) has_telem_tag=1 ;;
-        projects)
-          has_sess_tag=1
-          if [ -d "$t_full" ] && [ -r "$t_full" ]; then
-            t_pc="$(ls -1 "$t_full" 2>/dev/null | awk 'NF { c++ } END { print c + 0 }')"
+        telemetry|statsig|stats_cache|alt_config|config_backup|config_backups_dir) add_residue_missing telemetry ;;
+        projects|history_file|session_env) add_residue_missing sessions ;;
+        credentials_file) add_residue_missing credentials ;;
+      esac
+    elif [ -e "$t_full" ]; then
+      t_ex=1
+      case "$t_kind" in
+        telemetry|statsig|projects|session_env|config_backups_dir)
+          if [ -d "$t_full" ]; then
+            if [ ! -r "$t_full" ] || [ ! -x "$t_full" ]; then
+              t_empty=2
+              case "$t_kind" in
+                projects|session_env) add_residue_missing sessions ;;
+                *) add_residue_missing telemetry ;;
+              esac
+            elif [ "$t_kind" = "projects" ]; then
+              t_pc="$(ls -A "$t_full" 2>/dev/null | LC_ALL=C awk '!/^\./ && NF { c++ } END { print c + 0 }')"
+              if [ "$t_pc" -eq 0 ]; then t_empty=1; else t_empty=0; fi
+            else
+              t_cnt="$(ls -A "$t_full" 2>/dev/null | LC_ALL=C awk 'NF && $0 != ".DS_Store" && $0 != "Thumbs.db" && $0 != "desktop.ini" { c++ } END { print c + 0 }')"
+              if [ "$t_cnt" -eq 0 ]; then t_empty=1; else t_empty=0; fi
+            fi
+          else
+            t_empty=0
           fi
           ;;
-        history_file|session_env) has_sess_tag=1 ;;
-        credentials_file) has_cred_tag=1 ;;
-        config_backup|config_backups_dir) has_dev_backup_tag=1 ;;
       esac
+      if [ "$t_empty" != "1" ] && [ "$t_empty" != "2" ]; then
+        RESIDUE_TELEM_HITS=$((RESIDUE_TELEM_HITS + 1))
+        case "$t_kind" in
+          telemetry|statsig|stats_cache) has_telem_tag=1 ;;
+          projects|history_file|session_env) has_sess_tag=1 ;;
+          credentials_file) has_cred_tag=1 ;;
+          config_backup|config_backups_dir) has_dev_backup_tag=1 ;;
+        esac
+      fi
     fi
-    RESIDUE_TELEM_ROWS="${RESIDUE_TELEM_ROWS}${t_kind}${US_SEP}${t_disp}${US_SEP}${t_ex}${US_SEP}${t_pc}
+    RESIDUE_TELEM_ROWS="${RESIDUE_TELEM_ROWS}${t_kind}${US_SEP}${t_disp}${US_SEP}${t_ex}${US_SEP}${t_pc}${US_SEP}${t_empty}
 "
   done
 
   # 3. OS credential store metadata (macOS Keychain without -w: zero password popups, zero secret output)
   if [ "$PLATFORM" = "darwin" ]; then
-    local svc="" sec_out="" sec_ex=0
+    local svc="" sec_out="" sec_ex=0 sec_rc=0
     for svc in "Claude Code-credentials" "Claude Safe Storage"; do
       sec_ex=0
       if command -v security >/dev/null 2>&1; then
-        sec_out="$(security find-generic-password -s "$svc" </dev/null 2>/dev/null || true)"
-        if [ -n "$sec_out" ] && printf '%s' "$sec_out" | grep -Eq "${svc}|\"svce\"<blob>="; then
-          sec_ex=1
-          RESIDUE_OSCRED_HITS=$((RESIDUE_OSCRED_HITS + 1))
-          has_cred_tag=1
+        sec_rc=0
+        sec_out="$(security find-generic-password -s "$svc" </dev/null 2>/dev/null)" || sec_rc=$?
+        if [ "$sec_rc" -eq 0 ]; then
+          if [ -n "$sec_out" ] && printf '%s' "$sec_out" | grep -Eq "${svc}|\"svce\"<blob>="; then
+            sec_ex=1
+            RESIDUE_OSCRED_HITS=$((RESIDUE_OSCRED_HITS + 1))
+            has_cred_tag=1
+          fi
+        elif [ "$sec_rc" -ne 44 ]; then
+          sec_ex=2
+          add_residue_missing credentials
         fi
+      else
+        sec_ex=2
+        add_residue_missing credentials
       fi
       RESIDUE_OSCRED_ROWS="${RESIDUE_OSCRED_ROWS}macos_keychain${US_SEP}${svc}${US_SEP}${sec_ex}
 "
     done
   fi
 
-  # 4. Claude Desktop Electron storage artifacts (legacy & Chromium 96+ Network/* paths)
+  # 4. Claude Desktop Electron storage artifacts (legacy & Chromium 96+ Network/* paths, tri-state + empty-dir check)
   local desk_base="" desk_disp_base=""
   if [ "$PLATFORM" = "darwin" ]; then
     desk_base="${HOME}/Library/Application Support/Claude"
@@ -1493,15 +1641,44 @@ EOF_CJ_FILES
     desk_base="${HOME}/.config/Claude"
     desk_disp_base="~/.config/Claude"
   fi
-  local d_name="" d_ex=0
+  local d_name="" d_full="" d_ex=0 d_empty="-1" d_cnt=0
   for d_name in "Cookies" "Network/Cookies" "Local Storage" "IndexedDB" "Session Storage" "Network Persistent State" "Network/Network Persistent State" "Network/Trust Tokens" "Network/TransportSecurity" "config.json"; do
+    d_full="${desk_base}/${d_name}"
     d_ex=0
-    if [ -e "${desk_base}/${d_name}" ]; then
+    d_empty="-1"
+    if ! is_path_parent_traversable "$d_full"; then
+      d_ex=2
+      add_residue_missing desktop_storage
+      RESIDUE_DESKTOP_UNKNOWN_NAMES="${RESIDUE_DESKTOP_UNKNOWN_NAMES:+$RESIDUE_DESKTOP_UNKNOWN_NAMES, }${d_name}"
+    elif [ -e "$d_full" ]; then
       d_ex=1
-      RESIDUE_DESKTOP_HITS=$((RESIDUE_DESKTOP_HITS + 1))
-      RESIDUE_DESKTOP_HIT_NAMES="${RESIDUE_DESKTOP_HIT_NAMES:+$RESIDUE_DESKTOP_HIT_NAMES, }${d_name}"
+      case "$d_name" in
+        "Local Storage"|"IndexedDB"|"Session Storage")
+          if [ -d "$d_full" ]; then
+            if [ ! -r "$d_full" ] || [ ! -x "$d_full" ]; then
+              d_empty=2
+              add_residue_missing desktop_storage
+              RESIDUE_DESKTOP_UNKNOWN_NAMES="${RESIDUE_DESKTOP_UNKNOWN_NAMES:+$RESIDUE_DESKTOP_UNKNOWN_NAMES, }${d_name}"
+            else
+              d_cnt="$(ls -A "$d_full" 2>/dev/null | LC_ALL=C awk 'NF && $0 != ".DS_Store" && $0 != "Thumbs.db" && $0 != "desktop.ini" { c++ } END { print c + 0 }')"
+              if [ "$d_cnt" -eq 0 ]; then
+                d_empty=1
+                RESIDUE_DESKTOP_EMPTY_NAMES="${RESIDUE_DESKTOP_EMPTY_NAMES:+$RESIDUE_DESKTOP_EMPTY_NAMES, }${d_name}"
+              else
+                d_empty=0
+              fi
+            fi
+          else
+            d_empty=0
+          fi
+          ;;
+      esac
+      if [ "$d_empty" != "1" ] && [ "$d_empty" != "2" ]; then
+        RESIDUE_DESKTOP_HITS=$((RESIDUE_DESKTOP_HITS + 1))
+        RESIDUE_DESKTOP_HIT_NAMES="${RESIDUE_DESKTOP_HIT_NAMES:+$RESIDUE_DESKTOP_HIT_NAMES, }${d_name}"
+      fi
     fi
-    RESIDUE_DESKTOP_ROWS="${RESIDUE_DESKTOP_ROWS}${d_name}${US_SEP}${desk_disp_base}/${d_name}${US_SEP}${d_ex}
+    RESIDUE_DESKTOP_ROWS="${RESIDUE_DESKTOP_ROWS}${d_name}${US_SEP}${desk_disp_base}/${d_name}${US_SEP}${d_ex}${US_SEP}${d_empty}
 "
   done
 
@@ -1524,6 +1701,9 @@ EOF_CJ_FILES
   if [ "$RESIDUE_HIGH_RISK_COUNT" -gt 0 ]; then
     RESIDUE_HAS_RESIDUE=1
     RESIDUE_STATUS="warn"
+  elif [ -n "$RESIDUE_MISSING" ]; then
+    RESIDUE_HAS_RESIDUE=0
+    RESIDUE_STATUS="info"
   else
     RESIDUE_HAS_RESIDUE=0
     RESIDUE_STATUS="pass"
@@ -1539,17 +1719,22 @@ print_residue_json_fields() {
   local first_t=1 t_row=""
   while IFS= read -r t_row; do
     [ -z "$t_row" ] && continue
-    local tk tp te tpc
+    local tk tp te tpc tem ex_json emp_part pc_part
     tk="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $1}')"
     tp="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $2}')"
     te="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $3}')"
     tpc="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $4}')"
-    [ "$first_t" -eq 1 ] && first_t=0 || printf ',\n'
-    if [ "$tpc" != "-1" ] && [ "$te" = "1" ]; then
-      printf '%s  { "kind": "%s", "path": "%s", "exists": true, "projectCount": %s }' "$indent" "$(json_escape "$tk")" "$(json_escape "$tp")" "$tpc"
-    else
-      printf '%s  { "kind": "%s", "path": "%s", "exists": %s }' "$indent" "$(json_escape "$tk")" "$(json_escape "$tp")" "$([ "$te" = "1" ] && echo true || echo false)"
+    tem="$(printf '%s' "$t_row" | awk -F"$US_SEP" '{print $5}')"
+    if [ "$te" = "2" ]; then ex_json="null"; elif [ "$te" = "1" ]; then ex_json="true"; else ex_json="false"; fi
+    emp_part=""
+    if [ "$tem" = "1" ]; then emp_part=', "empty": true'
+    elif [ "$tem" = "0" ]; then emp_part=', "empty": false'
+    elif [ "$tem" = "2" ]; then emp_part=', "empty": null'
     fi
+    pc_part=""
+    if [ "$tpc" != "-1" ] && [ "$te" = "1" ]; then pc_part=", \"projectCount\": ${tpc}"; fi
+    [ "$first_t" -eq 1 ] && first_t=0 || printf ',\n'
+    printf '%s  { "kind": "%s", "path": "%s", "exists": %s%s%s }' "$indent" "$(json_escape "$tk")" "$(json_escape "$tp")" "$ex_json" "$emp_part" "$pc_part"
   done <<EOF_RES_TELEM_JSON
 $RESIDUE_TELEM_ROWS
 EOF_RES_TELEM_JSON
@@ -1559,17 +1744,18 @@ EOF_RES_TELEM_JSON
   local first_o=1 o_row=""
   while IFS= read -r o_row; do
     [ -z "$o_row" ] && continue
-    local os_st os_it os_ex
+    local os_st os_it os_ex oex_json
     os_st="$(printf '%s' "$o_row" | awk -F"$US_SEP" '{print $1}')"
     os_it="$(printf '%s' "$o_row" | awk -F"$US_SEP" '{print $2}')"
     os_ex="$(printf '%s' "$o_row" | awk -F"$US_SEP" '{print $3}')"
+    if [ "$os_ex" = "2" ]; then oex_json="null"; elif [ "$os_ex" = "1" ]; then oex_json="true"; else oex_json="false"; fi
     if [ "$first_o" -eq 1 ]; then
       printf '\n'
       first_o=0
     else
       printf ',\n'
     fi
-    printf '%s  { "store": "%s", "item": "%s", "exists": %s }' "$indent" "$(json_escape "$os_st")" "$(json_escape "$os_it")" "$([ "$os_ex" = "1" ] && echo true || echo false)"
+    printf '%s  { "store": "%s", "item": "%s", "exists": %s }' "$indent" "$(json_escape "$os_st")" "$(json_escape "$os_it")" "$oex_json"
   done <<EOF_RES_OSCRED_JSON
 $RESIDUE_OSCRED_ROWS
 EOF_RES_OSCRED_JSON
@@ -1580,12 +1766,19 @@ EOF_RES_OSCRED_JSON
   local first_d=1 d_row=""
   while IFS= read -r d_row; do
     [ -z "$d_row" ] && continue
-    local dn dp de
+    local dn dp de dem dex_json demp_part
     dn="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $1}')"
     dp="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $2}')"
     de="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $3}')"
+    dem="$(printf '%s' "$d_row" | awk -F"$US_SEP" '{print $4}')"
+    if [ "$de" = "2" ]; then dex_json="null"; elif [ "$de" = "1" ]; then dex_json="true"; else dex_json="false"; fi
+    demp_part=""
+    if [ "$dem" = "1" ]; then demp_part=', "empty": true'
+    elif [ "$dem" = "0" ]; then demp_part=', "empty": false'
+    elif [ "$dem" = "2" ]; then demp_part=', "empty": null'
+    fi
     [ "$first_d" -eq 1 ] && first_d=0 || printf ',\n'
-    printf '%s  { "name": "%s", "path": "%s", "exists": %s }' "$indent" "$(json_escape "$dn")" "$(json_escape "$dp")" "$([ "$de" = "1" ] && echo true || echo false)"
+    printf '%s  { "name": "%s", "path": "%s", "exists": %s%s }' "$indent" "$(json_escape "$dn")" "$(json_escape "$dp")" "$dex_json" "$demp_part"
   done <<EOF_RES_DESK_JSON
 $RESIDUE_DESKTOP_ROWS
 EOF_RES_DESK_JSON
@@ -1594,7 +1787,11 @@ EOF_RES_DESK_JSON
 
 run_cleanup_check() {
   run_residue_quick_check
-  local procs_list="" proc_count=0 incomplete=0 proc_failed=0
+  local procs_list="" proc_count=0 incomplete=0 proc_failed=0 audit_missing="$RESIDUE_MISSING"
+  add_audit_missing() {
+    case ", ${audit_missing}, " in *", $1, "*) return ;; esac
+    audit_missing="${audit_missing:+$audit_missing, }$1"
+  }
   if command -v ps >/dev/null 2>&1; then
     procs_list="$(set -o pipefail; ps -eo pid=,comm= 2>/dev/null | LC_ALL=C awk -v self="$$" '
       {
@@ -1618,7 +1815,7 @@ run_cleanup_check() {
   else
     proc_failed=1
   fi
-  incomplete=$proc_failed
+  [ "$proc_failed" -eq 1 ] && add_audit_missing processes
   if [ -n "$procs_list" ]; then
     proc_count="$(printf '%s' "$procs_list" | awk -F', ' '{print NF}')"
   fi
@@ -1632,6 +1829,9 @@ ${HOME}/.config/claude-code"
     cand_paths="${cand_paths}
 ${HOME}/Library/Application Support/Claude
 ${HOME}/Library/Logs/Claude"
+    if [ -d "${HOME}/Library/Caches" ] && { [ ! -r "${HOME}/Library/Caches" ] || [ ! -x "${HOME}/Library/Caches" ]; }; then
+      add_audit_missing caches
+    fi
     local found_cache=0
     for cp in "${HOME}"/Library/Caches/com.anthropic.claudefordesktop*; do
       if [ -e "$cp" ]; then
@@ -1668,10 +1868,8 @@ ${HOME}/.cache/Claude"
     case "$p" in
       "${HOME}"*) disp_p="~${p#"${HOME}"}" ;;
     esac
-    local parent="${p%/*}"
-    while [ ! -d "$parent" ] && [ "$parent" != "$HOME" ] && [ -n "$parent" ]; do parent="${parent%/*}"; done
-    if [ ! -x "$parent" ]; then
-      incomplete=1
+    if ! is_path_parent_traversable "$p"; then
+      add_audit_missing paths
       path_rows="${path_rows}2${US_SEP}${disp_p}
 "
     elif [ -e "$p" ]; then
@@ -1689,7 +1887,9 @@ EOF_CAND_PATHS
   local backup_rows=""
   local backup_csv=""
   for bp in "${HOME}/.claude/CLAUDE.md" "${HOME}/.claude/skills" "${HOME}/.claude/settings.json" "${HOME}/.claude/settings.local.json" "${HOME}/.claude/mcp.json" "${HOME}/.claude/agents" "${HOME}/.claude/commands"; do
-    if [ -e "$bp" ]; then
+    if ! is_path_parent_traversable "$bp"; then
+      add_audit_missing backups
+    elif [ -e "$bp" ]; then
       local disp_b="~${bp#"${HOME}"}"
       backup_rows="${backup_rows}${disp_b}
 "
@@ -1728,6 +1928,10 @@ EOF_CAND_PATHS
     rc_file="${rc_spec#*|}"
     rc_disp="${rc_file#*|}"
     rc_file="${rc_file%%|*}"
+    if ! is_path_parent_traversable "$rc_file" || [ -d "$rc_file" ] || { [ -e "$rc_file" ] && [ ! -r "$rc_file" ]; }; then
+      add_audit_missing shell_profile
+      continue
+    fi
     [ -r "$rc_file" ] || continue
     rc_hits="$(LC_ALL=C awk -v style="$rc_style" -v disp="$rc_disp" -v sep="$US_SEP" '
       {
@@ -1820,7 +2024,8 @@ EOF_CAND_PATHS
   local display_residue_count="$residue_count"
   [ "$display_residue_count" -eq 0 ] && [ "$RESIDUE_HIGH_RISK_COUNT" -gt 0 ] && display_residue_count="$RESIDUE_HIGH_RISK_COUNT"
   local is_clean=0
-  if [ -d "$HOME/.claude" ] && [ ! -x "$HOME/.claude" ]; then incomplete=1; fi
+  if [ -d "$HOME/.claude" ] && [ ! -x "$HOME/.claude" ]; then add_audit_missing paths; fi
+  [ -n "$audit_missing" ] && incomplete=1
   [ "$residue_count" -eq 0 ] && [ "$RESIDUE_HIGH_RISK_COUNT" -eq 0 ] && [ "$incomplete" -eq 0 ] && is_clean=1
 
   if [ "$JSON_MODE" -eq 1 ]; then
@@ -1832,7 +2037,7 @@ EOF_CAND_PATHS
     printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
     printf '  "runtime": "bash",\n'
 
-    printf '  "coverage": {"complete": %s},\n' "$([ "$incomplete" -eq 0 ] && echo true || echo false)"
+    printf '  "coverage": {"complete": %s, "missing": %s, "skipped": []},\n' "$([ "$incomplete" -eq 0 ] && echo true || echo false)" "$(print_json_string_array "$audit_missing")"
     printf '  "clean": %s,\n' "$([ "$is_clean" -eq 1 ] && echo true || echo false)"
     printf '  "residueCount": %d,\n' "$residue_count"
     printf '  "highRiskCount": %d,\n' "$RESIDUE_HIGH_RISK_COUNT"
@@ -1893,7 +2098,7 @@ EOF_JSON_ENVS
   fi
 
   local c_title c_sub c_stat c_sec_live c_sec_telem c_sec_creds c_sec_paths c_sec_env c_sec_badv c_sec_cmd c_sec_man
-  local c_no_proc c_found_proc c_no_keys c_found_keys c_no_creds c_no_desk c_desk_hit c_kc_lbl c_exists c_no_env c_footer
+  local c_no_proc c_found_proc c_no_keys c_found_keys c_no_creds c_no_desk c_desk_hit c_kc_lbl c_exists c_empty c_incomplete c_no_env c_footer
   if [ "$LANG_MODE" = "en" ]; then
     c_title="Claude Pre-Login / Post-Ban Residue Audit (Read-Only)"
     c_sub="100% read-only · checks paths & var names only, never reads secrets"
@@ -1919,6 +2124,8 @@ EOF_JSON_ENVS
     c_desk_hit="Desktop storage present: ${RESIDUE_DESKTOP_HIT_NAMES}"
     c_kc_lbl="macOS Keychain"
     c_exists="EXISTS"
+    c_empty="EMPTY"
+    c_incomplete="Incomplete checks"
     c_no_env="No leftover ANTHROPIC_* / CLAUDE_* env vars found"
     c_footer="100% read-only · Use --zh for Chinese · Use --json for structured JSON"
   else
@@ -1946,12 +2153,14 @@ EOF_JSON_ENVS
     c_desk_hit="桌面端存储库存在: ${RESIDUE_DESKTOP_HIT_NAMES}"
     c_kc_lbl="macOS 钥匙串"
     c_exists="存在"
+    c_empty="空目录"
+    c_incomplete="检查不完整"
     c_no_env="未检测到残留 ANTHROPIC_* / CLAUDE_* 变量"
     c_footer="100% 只读检查 · 如需英文请加 --en · 输出 JSON 请加 --json"
   fi
 
   if [ "$incomplete" -eq 1 ]; then
-    [ "$LANG_MODE" = en ] && c_stat="Incomplete checks" || c_stat="检查不完整"
+    c_stat="$c_incomplete"
   fi
   {
     printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$c_title" "$US_SEP" "$VERSION"
@@ -1965,27 +2174,41 @@ EOF_JSON_ENVS
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_live"
     if [ "$proc_failed" -eq 1 ]; then
-      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_stat"
+      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_incomplete"
     elif [ "$proc_count" -eq 0 ]; then
       printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_proc"
     else
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_proc"
     fi
-    if [ "$RESIDUE_KEY_COUNT" -eq 0 ]; then
-      printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_keys"
-    else
-      printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_keys"
-    fi
+    case ", ${audit_missing}, " in
+      *", tracking_keys, "*)
+        printf 'GLYPH_LINE%swarn%s%s (~/.claude.json)\n' "$US_SEP" "$US_SEP" "$c_incomplete"
+        ;;
+      *)
+        if [ "$RESIDUE_KEY_COUNT" -eq 0 ]; then
+          printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_keys"
+        else
+          printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_found_keys"
+        fi
+        ;;
+    esac
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_telem"
     local trow="" t_hit_cnt=0 t_clean_cnt=0
     while IFS= read -r trow; do
       [ -z "$trow" ] && continue
-      local tp te tpc tlbl
+      local tp te tpc tem tlbl
       tp="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $2}')"
       te="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $3}')"
       tpc="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $4}')"
-      if [ "$te" = "1" ]; then
+      tem="$(printf '%s' "$trow" | awk -F"$US_SEP" '{print $5}')"
+      if [ "$te" = "2" ] || [ "$tem" = "2" ]; then
+        t_hit_cnt=$((t_hit_cnt + 1))
+        printf 'TAG_ROW%swarn%s?%s%s\n' "$US_SEP" "$US_SEP" "$US_SEP" "$tp"
+      elif [ "$te" = "1" ] && [ "$tem" = "1" ]; then
+        t_hit_cnt=$((t_hit_cnt + 1))
+        printf 'TAG_ROW%sinfo%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_empty" "$US_SEP" "$tp"
+      elif [ "$te" = "1" ]; then
         t_hit_cnt=$((t_hit_cnt + 1))
         tlbl="$tp"
         if [ "$tpc" != "-1" ]; then
@@ -2020,13 +2243,16 @@ EOF_TXT_TELEM
     printf 'SEP\n'
     printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_creds"
     if [ -n "$RESIDUE_OSCRED_ROWS" ]; then
-      local orow="" o_hit_cnt=0 o_clean_cnt=0
+      local orow="" o_hit_cnt=0 o_unk_cnt=0 o_clean_cnt=0
       while IFS= read -r orow; do
         [ -z "$orow" ] && continue
         local oi oe
         oi="$(printf '%s' "$orow" | awk -F"$US_SEP" '{print $2}')"
         oe="$(printf '%s' "$orow" | awk -F"$US_SEP" '{print $3}')"
-        if [ "$oe" = "1" ]; then
+        if [ "$oe" = "2" ]; then
+          o_unk_cnt=$((o_unk_cnt + 1))
+          printf 'TAG_ROW%swarn%s?%s%s: %s\n' "$US_SEP" "$US_SEP" "$US_SEP" "$c_kc_lbl" "$oi"
+        elif [ "$oe" = "1" ]; then
           o_hit_cnt=$((o_hit_cnt + 1))
           printf 'TAG_ROW%swarn%s%s%s%s: %s\n' "$US_SEP" "$US_SEP" "$c_exists" "$US_SEP" "$c_kc_lbl" "$oi"
         else
@@ -2035,7 +2261,7 @@ EOF_TXT_TELEM
       done <<EOF_TXT_OSCREDS
 $RESIDUE_OSCRED_ROWS
 EOF_TXT_OSCREDS
-      if [ "$o_hit_cnt" -eq 0 ]; then
+      if [ "$o_hit_cnt" -eq 0 ] && [ "$o_unk_cnt" -eq 0 ]; then
         printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_creds"
       elif [ "$o_clean_cnt" -gt 0 ]; then
         if [ "$LANG_MODE" = "en" ]; then
@@ -2045,9 +2271,14 @@ EOF_TXT_OSCREDS
         fi
       fi
     fi
+    if [ -n "$RESIDUE_DESKTOP_UNKNOWN_NAMES" ]; then
+      printf 'TAG_ROW%swarn%s?%s%s (%s)\n' "$US_SEP" "$US_SEP" "$US_SEP" "$c_incomplete" "$RESIDUE_DESKTOP_UNKNOWN_NAMES"
+    fi
     if [ "$RESIDUE_DESKTOP_HITS" -gt 0 ]; then
       printf 'GLYPH_LINE%swarn%s%s\n' "$US_SEP" "$US_SEP" "$c_desk_hit"
-    else
+    elif [ -n "$RESIDUE_DESKTOP_EMPTY_NAMES" ]; then
+      printf 'TAG_ROW%sinfo%s%s%s%s\n' "$US_SEP" "$US_SEP" "$c_empty" "$US_SEP" "$RESIDUE_DESKTOP_EMPTY_NAMES"
+    elif [ -z "$RESIDUE_DESKTOP_UNKNOWN_NAMES" ]; then
       printf 'GLYPH_LINE%spass%s%s\n' "$US_SEP" "$US_SEP" "$c_no_desk"
     fi
     printf 'SEP\n'
@@ -2115,6 +2346,11 @@ EOF_TXT_PATHS
 $rc_rows
 EOF_TXT_RC
     fi
+    case ", ${audit_missing}, " in
+      *", shell_profile, "*)
+        printf 'GLYPH_LINE%swarn%s%s (shell profile)\n' "$US_SEP" "$US_SEP" "$c_incomplete"
+        ;;
+    esac
     if [ -n "$single_prof_csv" ] || [ -n "$antidetect_csv" ]; then
       printf 'SEP\n'
       printf 'BOLD%s%s\n' "$US_SEP" "$c_sec_badv"
@@ -3905,6 +4141,8 @@ SCORE=100
 CAP_RELAY_VPS=60
 CAP_VPN=60
 CAP_UNVERIFIED=85
+RESIDUE_HEAVY_HITS=5
+RESIDUE_HEAVY_TAGS=3
 CANDIDATE_CAP_VAL=101
 CANDIDATE_CAP_REASON=""
 apply_cap_candidate() {
@@ -4539,7 +4777,7 @@ if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
   for rtag in ${RESIDUE_TAGS_CSV//,/ }; do
     [ -n "$rtag" ] && res_tag_total=$((res_tag_total + 1))
   done
-  if [ "$RESIDUE_HIGH_RISK_COUNT" -ge 5 ] && [ "$res_tag_total" -ge 3 ]; then
+  if [ "$RESIDUE_HIGH_RISK_COUNT" -ge "$RESIDUE_HEAVY_HITS" ] && [ "$res_tag_total" -ge "$RESIDUE_HEAVY_TAGS" ]; then
     RESIDUE_IS_HEAVY=1
   fi
   if [ "$LANG_MODE" = "en" ]; then
@@ -4622,6 +4860,7 @@ fi
 [ "$SETTINGS_PARSE_ERROR" -eq 1 ] && missing_check settings
 if [[ "$BASE_URL_KIND" = *_gateway ]] || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then missing_check upstream; fi
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || { [ -n "$SETTINGS_PROXY" ] && [ "$ENV_PROXY_ENABLED" -eq 0 ]; }; then missing_check settings_proxy; fi
+[ -n "$RESIDUE_MISSING" ] && missing_check residue
 
 SCORED=0
 if [ "$OFFLINE_MODE" -eq 0 ] && [ "$ACTIVE_SOURCE" != "unverified" ]; then
@@ -4757,6 +4996,7 @@ EOF_DEDUCTIONS_JSON
     "$([ "$AUTH_ENV_CONFLICT" -eq 1 ] && echo true || echo false)" "$(print_json_string_array "$CLOUD_OVERRIDE_KEYS")" "$LOCAL_GW_REACHABLE" "$ENV_STATUS"
   printf '    "residue": {\n'
   printf '      "status": "%s",\n' "$RESIDUE_STATUS"
+  printf '      "coverage": { "complete": %s, "missing": %s },\n' "$([ -z "$RESIDUE_MISSING" ] && echo true || echo false)" "$(print_json_string_array "$RESIDUE_MISSING")"
   printf '      "hasResidue": %s,\n' "$([ "$RESIDUE_HAS_RESIDUE" -eq 1 ] && echo true || echo false)"
   printf '      "highRiskCount": %d,\n' "$RESIDUE_HIGH_RISK_COUNT"
   printf '      "summaryTags": '
@@ -5051,6 +5291,7 @@ coverage_label() {
     settings) [ "$LANG_MODE" = en ] && printf %s 'settings' || printf %s '配置文件' ;;
     upstream) [ "$LANG_MODE" = en ] && printf %s 'upstream route' || printf %s '上游链路' ;;
     settings_proxy) [ "$LANG_MODE" = en ] && printf %s 'proxy in settings' || printf %s '配置文件中的代理' ;;
+    residue) [ "$LANG_MODE" = en ] && printf %s 'local residue' || printf %s '本机残留' ;;
     hint_tun) [ "$LANG_MODE" = en ] && printf %s 'Default TUN route detected; default mode uses explicit proxy only. Add --tun to probe via TUN or --full for full audit.' || printf %s '检测到默认 TUN 路由；默认仅走显式代理防裸连，加 --tun 经 TUN 体检或 --full 完整排查' ;;
     hint_tun_missing) [ "$LANG_MODE" = en ] && printf %s 'No full-default TUN route detected (Fake-IP-only route is unsafe); enable full TUN or configure an explicit proxy.' || printf %s '未检测到接管默认路由的 TUN 网卡（仅 Fake-IP 路由无法防裸连）；请开启全局 TUN 或配置显式代理' ;;
     hint_tun_probed) [ "$LANG_MODE" = en ] && printf %s 'Probed exit & reachability via TUN; add --full for IPv6 & DNS leak audit.' || printf %s '已通过 TUN 检测出口与连通性；加 --full 额外排查 IPv6 与 DNS 泄露' ;;
@@ -5095,7 +5336,7 @@ fi
 if [ -n "$VISIBLE_MISSING" ]; then
   [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
   for key in ${VISIBLE_MISSING//,/ }; do
-    if [ "$key" = "settings" ]; then
+    if [ "$key" = "settings" ] || [ "$key" = "residue" ]; then
       LOCAL_MISSING_LABELS="${LOCAL_MISSING_LABELS:+$LOCAL_MISSING_LABELS$joiner}$(coverage_label "$key")"
     fi
     MISSING_LABELS="${MISSING_LABELS:+$MISSING_LABELS$joiner}$(coverage_label "$key")"
@@ -5163,6 +5404,13 @@ if [ "$RESIDUE_HAS_RESIDUE" -eq 1 ]; then
     else
       V_RESIDUE="${RESIDUE_HIGH_RISK_COUNT} 项（在用无需处理，换号需清场）"
     fi
+  fi
+elif [ -n "$RESIDUE_MISSING" ]; then
+  RESIDUE_DISPLAY_STATUS="warn"
+  if [ "$LANG_MODE" = "en" ]; then
+    V_RESIDUE="Some local residue paths unreadable"
+  else
+    V_RESIDUE="部分本机残留路径不可读（未完全核验）"
   fi
 fi
 

@@ -175,6 +175,12 @@ test('rules.json, check.sh, and check.ps1 share exact region, ASN, and domestic 
   );
   assert.deepEqual(shDomDns, sortedUnique(rules.domesticCnDns), 'check.sh domestic DNS IPs drifted');
   assert.deepEqual(parsePsArrayStrings(ps1, 'DomesticDnsIps'), sortedUnique(rules.domesticCnDns));
+
+  // Heavy residue thresholds parity
+  assert.equal(Number(sh.match(/RESIDUE_HEAVY_HITS=(\d+)/)?.[1]), rules.residueThresholds.heavyHits);
+  assert.equal(Number(sh.match(/RESIDUE_HEAVY_TAGS=(\d+)/)?.[1]), rules.residueThresholds.heavyTags);
+  assert.equal(Number(ps1.match(/\$ResidueHeavyHits = (\d+)/)?.[1]), rules.residueThresholds.heavyHits);
+  assert.equal(Number(ps1.match(/\$ResidueHeavyTags = (\d+)/)?.[1]), rules.residueThresholds.heavyTags);
 });
 
 test('security audit: zero plaintext http:// external probe URLs and valid PowerShell 5.1 syntax balance', async () => {
@@ -219,6 +225,7 @@ test(
     try {
       await fs.mkdir(fakeBin, { recursive: true });
       await fs.mkdir(path.join(tmpDir, '.claude', 'telemetry'), { recursive: true });
+      await fs.writeFile(path.join(tmpDir, '.claude', 'telemetry', 'ev.json'), '{}', 'utf8');
       await fs.writeFile(
         path.join(tmpDir, '.claude.json'),
         JSON.stringify({ userID: 'PARITY-SECRET-UUID', oauthAccount: { emailAddress: 'PARITY-SECRET@example.com' } }),
@@ -348,6 +355,91 @@ test(
       assert.ok(bc.envVarNames.includes('ANTHROPIC_API_KEY'));
       assert.ok(!nodeClean.includes('PARITY-SECRET') && !nodeClean.includes('PARITY-RC-SECRET'));
       assert.ok(!bashClean.includes('PARITY-SECRET') && !bashClean.includes('PARITY-RC-SECRET'));
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+);
+
+test(
+  'P1-4 & P2-1 cross-runtime parity: Node CLI and check.sh agree on nested JSON keys, empty dirs, score, grade, and --strict exit code',
+  { skip: process.platform === 'win32' },
+  async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-parity-nested-'));
+    const fakeBin = path.join(tmpDir, 'bin');
+    try {
+      await fs.mkdir(fakeBin, { recursive: true });
+      // 5 empty dirs (including .DS_Store) + nested tracking keys inside sub-objects + one real top-level key
+      for (const rel of [
+        ['.claude', 'telemetry'],
+        ['.claude', 'statsig'],
+        ['.claude', 'projects'],
+        ['.claude', 'session-env'],
+        ['.claude', 'backups'],
+        ['Library', 'Application Support', 'Claude', 'Local Storage'],
+      ]) {
+        await fs.mkdir(path.join(tmpDir, ...rel), { recursive: true });
+      }
+      await fs.writeFile(path.join(tmpDir, '.claude', 'telemetry', '.DS_Store'), 'x', 'utf8');
+      await fs.writeFile(
+        path.join(tmpDir, '.claude.json'),
+        JSON.stringify({
+          projects: {
+            '/repo': {
+              userID: 'nested-user-ignore',
+              oauthAccount: { emailAddress: 'nested@ignore.invalid' },
+              machineID: 'nested-machine-ignore',
+              firstStartTime: '2026-01-01T00:00:00Z',
+              cachedStatsigGates: { a: true },
+            },
+          },
+          quoted: 'text with "userID": "fake" and } brace',
+          anonymousId: '',
+          cachedGrowthBookFeatures: {},
+        }, null, 2),
+        'utf8'
+      );
+      await fs.writeFile(path.join(fakeBin, 'scutil'), '#!/bin/sh\nif [ "$1" = "--proxy" ]; then printf "<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n"; elif [ "$1" = "--dns" ]; then printf "DNS configuration\\n  nameserver[0] : 1.1.1.1\\n"; fi\n', { mode: 0o755 });
+      await fs.writeFile(path.join(fakeBin, 'gsettings'), '#!/bin/sh\necho "\'none\'"\n', { mode: 0o755 });
+      await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 192.168.1.1 UGSc en0"\n', { mode: 0o755 });
+      await fs.writeFile(path.join(fakeBin, 'ip'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+      await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+
+      const sharedEnv = {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH || ''}`,
+        HOME: tmpDir,
+        HTTPS_PROXY: '',
+        HTTP_PROXY: '',
+        ALL_PROXY: '',
+        NO_PROXY: '',
+        TZ: 'UTC',
+      };
+
+      const [{ stdout: nodeOut }, { stdout: bashOut }] = await Promise.all([
+        execFile(process.execPath, [path.join(ROOT, 'bin', 'claude-env-check.mjs'), '--offline', '--json'], { cwd: tmpDir, env: sharedEnv }),
+        execFile('/bin/bash', [path.join(ROOT, 'check.sh'), '--offline', '--json'], { cwd: tmpDir, env: sharedEnv }),
+      ]);
+      const n = JSON.parse(nodeOut);
+      const b = JSON.parse(bashOut);
+
+      assert.deepEqual(n.checks.residue.claudeJsonTrackingKeys, []);
+      assert.deepEqual(b.checks.residue.claudeJsonTrackingKeys, []);
+      assert.equal(n.checks.residue.highRiskCount, 0);
+      assert.equal(b.checks.residue.highRiskCount, 0);
+      assert.equal(n.checks.residue.hasResidue, false);
+      assert.equal(b.checks.residue.hasResidue, false);
+      assert.deepEqual(b.checks.residue.summaryTags, n.checks.residue.summaryTags);
+      assert.equal(b.checks.residue.coverage.complete, true);
+      assert.equal(n.checks.residue.coverage.complete, true);
+      assert.equal(b.scored, false);
+      assert.equal(n.scored, false);
+      assert.equal(b.score, null);
+      assert.equal(n.score, null);
+      assert.equal(b.grade, n.grade);
+      assert.ok(!n.findings.some((f) => f.id === 'local_account_residue_heavy'));
+      assert.ok(!b.findings.some((f) => f.id === 'local_account_residue_heavy'));
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

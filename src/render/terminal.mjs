@@ -220,7 +220,7 @@ export function renderTerminalReport(report, options = {}) {
   }
   if (visibleIncomplete) {
     if (noNetworkProbe) {
-      const localNames = visibleMissing.filter((k) => k === 'settings').map((k) => t.coverage[k] || k);
+      const localNames = visibleMissing.filter((k) => k === 'settings' || k === 'residue').map((k) => t.coverage[k] || k);
       if (!isUnscoredGrade) {
         const base = report.offline ? t.coverage.offline : t.coverage.unscored;
         const text = localNames.length > 0
@@ -406,12 +406,15 @@ export function renderTerminalReport(report, options = {}) {
     const heavyResidue = (report.findings || []).some(
       (f) => f.id === 'local_account_residue_heavy' && (f.deduction || 0) > 0
     );
-    const residueVisualStatus = !residueCheck.hasResidue ? 'pass' : heavyResidue ? 'warn' : 'info';
-    const residueVal = !residueCheck.hasResidue
-      ? t.labels.residueClean
-      : heavyResidue
-        ? t.labels.residueHeavy(residueCheck.highRiskCount)
-        : t.labels.residueActive(residueCheck.highRiskCount);
+    const residueUnverified = !residueCheck.hasResidue && residueCheck.coverage?.complete === false;
+    const residueVisualStatus = residueUnverified ? 'warn' : !residueCheck.hasResidue ? 'pass' : heavyResidue ? 'warn' : 'info';
+    const residueVal = residueUnverified
+      ? t.labels.residueUnverified
+      : !residueCheck.hasResidue
+        ? t.labels.residueClean
+        : heavyResidue
+          ? t.labels.residueHeavy(residueCheck.highRiskCount)
+          : t.labels.residueActive(residueCheck.highRiskCount);
     pushLine(
       formatRow({
         status: residueVisualStatus,

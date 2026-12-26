@@ -91,6 +91,7 @@
   },
   "thresholds": { "medium": 60, "low": 85 },
   "caps": { "relayVps": 60, "vpn": 60, "unverified": 85 },
+  "residueThresholds": { "heavyHits": 5, "heavyTags": 3 },
   "findings": {
     "egress_unsupported_region": {"severity": "fail", "category": "egress", "points": 45, "critical": true},
     "proxy_system_unreachable": {"severity": "fail", "category": "proxy", "points": 15},

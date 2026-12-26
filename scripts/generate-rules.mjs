@@ -4,7 +4,7 @@ import { getMessages } from '../src/i18n/index.mjs';
 const root = new URL('../', import.meta.url);
 const read = file => readFileSync(new URL(file, root), 'utf8').replace(/\r\n/g, '\n');
 const rules = JSON.parse(read('src/data/rules.json'));
-const { asns, keywords, regions, domesticCnDns, findings, thresholds, caps } = rules;
+const { asns, keywords, regions, domesticCnDns, findings, thresholds, caps, residueThresholds } = rules;
 const en = getMessages('en');
 const zh = getMessages('zh');
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -76,6 +76,8 @@ function generateBash(text) {
   text = replace(text, /CAP_RELAY_VPS=\d+/, () => 'CAP_RELAY_VPS=' + caps.relayVps);
   text = replace(text, /CAP_VPN=\d+/, () => 'CAP_VPN=' + caps.vpn);
   text = replace(text, /CAP_UNVERIFIED=\d+/, () => 'CAP_UNVERIFIED=' + caps.unverified);
+  text = replace(text, /RESIDUE_HEAVY_HITS=\d+/, () => 'RESIDUE_HEAVY_HITS=' + residueThresholds.heavyHits);
+  text = replace(text, /RESIDUE_HEAVY_TAGS=\d+/, () => 'RESIDUE_HEAVY_TAGS=' + residueThresholds.heavyTags);
   text = replace(text, /(\[ "\$CRITICAL" -eq 1 \] \|\| \[ "\$SCORE" -lt )\d+/, (_, prefix) => prefix + thresholds.medium);
   text = replace(text, /(elif \[ "\$SCORE" -lt )\d+/, (_, prefix) => prefix + thresholds.low);
   return generateCoverage(generateFindings(text, false), false);
@@ -99,6 +101,8 @@ function generatePowerShell(text) {
   text = replace(text, /\$CapRelayVps = \d+/, () => '$CapRelayVps = ' + caps.relayVps);
   text = replace(text, /\$CapVpn = \d+/, () => '$CapVpn = ' + caps.vpn);
   text = replace(text, /\$CapUnverified = \d+/, () => '$CapUnverified = ' + caps.unverified);
+  text = replace(text, /\$ResidueHeavyHits = \d+/, () => '$ResidueHeavyHits = ' + residueThresholds.heavyHits);
+  text = replace(text, /\$ResidueHeavyTags = \d+/, () => '$ResidueHeavyTags = ' + residueThresholds.heavyTags);
   text = replace(text, /(\$script:critical -or \$finalScore -lt )\d+/, (_, prefix) => prefix + thresholds.medium);
   text = replace(text, /(elseif \(\$finalScore -lt )\d+/, (_, prefix) => prefix + thresholds.low);
   return generateCoverage(generateFindings(text, true), true);

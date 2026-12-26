@@ -958,6 +958,7 @@ test('check.sh v0.5.0: 6th residue row & deep --cleanup-check detect tracking ke
   try {
     await fs.mkdir(fakeBin, { recursive: true });
     await fs.mkdir(path.join(tmpDir, '.claude', 'telemetry'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.claude', 'telemetry', 'event.json'), '{}', 'utf8');
     await fs.mkdir(path.join(tmpDir, '.claude', 'projects', 'p1'), { recursive: true });
     await fs.mkdir(path.join(tmpDir, '.claude', 'projects', 'p2'), { recursive: true });
     await fs.mkdir(path.join(tmpDir, '.claude', 'projects', '.dot'), { recursive: true });
@@ -1175,6 +1176,7 @@ test('check.sh v0.7.0: relay VPS + heavy host residue drops to 55 high_risk, and
   try {
     await fs.mkdir(fakeBin, { recursive: true });
     await fs.mkdir(path.join(tmpDir, '.claude', 'statsig'), { recursive: true });
+    await fs.writeFile(path.join(tmpDir, '.claude', 'statsig', 'cache.json'), '{}', 'utf8');
     await fs.mkdir(path.join(tmpDir, '.claude', 'projects', 'p1'), { recursive: true });
     await fs.mkdir(path.join(tmpDir, 'Library', 'Application Support', 'Claude', 'Network'), { recursive: true });
     await fs.writeFile(path.join(tmpDir, 'Library', 'Application Support', 'Claude', 'Network', 'Cookies'), 'x', 'utf8');
@@ -1361,6 +1363,103 @@ exit 22
     assert.equal(dualRep.coverage.complete, false);
     assert.ok(dualRep.coverage.missing.includes('system_proxy'), `Missing system_proxy in ${JSON.stringify(dualRep.coverage.missing)}`);
     assert.equal(dualRep.score, 85);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('check.sh P1-3 / P1-4 / P2-1: ignores nested JSON keys, ignores empty dirs for heavy-residue penalty, and reports keychain/permission errors', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-residue-harden-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    for (const rel of [
+      ['.claude', 'telemetry'],
+      ['.claude', 'statsig'],
+      ['.claude', 'projects'],
+      ['.claude', 'session-env'],
+      ['.claude', 'backups'],
+      ['Library', 'Application Support', 'Claude', 'Local Storage'],
+    ]) {
+      await fs.mkdir(path.join(tmpDir, ...rel), { recursive: true });
+    }
+    await fs.writeFile(path.join(tmpDir, '.claude', 'telemetry', '.DS_Store'), 'x', 'utf8');
+    await fs.writeFile(
+      path.join(tmpDir, '.claude.json'),
+      JSON.stringify({
+        projects: {
+          '/work': {
+            userID: 'nested-ignore-id',
+            oauthAccount: { emailAddress: 'nested@ignore.invalid' },
+            machineID: 'nested-ignore-machine',
+            firstStartTime: '2026-01-01',
+          },
+        },
+        note: 'escaped \\"quote\\" and } brace "userID": "fake"',
+        anonymousId: '',
+        cachedStatsigGates: {},
+      }, null, 2),
+      'utf8'
+    );
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'scutil'), '#!/bin/sh\nprintf "<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\nprintf "default 198.18.0.1 UGSc utun4\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+case "$*" in
+  *" -I "*) printf '403 0.120'; exit 0 ;;
+  *cdn-cgi/trace*) printf 'ip=107.148.216.65\\nloc=US\\ncolo=SJC\\n'; exit 0 ;;
+  *ipwho.is/107.148.216.65*) printf '{"success":true,"ip":"107.148.216.65","country_code":"US","connection":{"asn":54600,"org":"PEG TECH INC"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+
+    const baseEnv = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: tmpDir, TZ: 'UTC' };
+
+    // 1) Nested JSON + 5 empty dirs + AS54600 relay VPS => 0 residue hits, stays 60 medium_risk (NOT 55 high_risk)
+    const { stdout: j1 } = await execFile('/bin/bash', [SCRIPT_PATH, '--tun', '--json'], { cwd: tmpDir, env: baseEnv });
+    const p1 = JSON.parse(j1);
+    assert.deepEqual(p1.checks.residue.claudeJsonTrackingKeys, []);
+    assert.equal(p1.checks.residue.highRiskCount, 0);
+    assert.equal(p1.checks.residue.hasResidue, false);
+    assert.equal(p1.checks.residue.coverage.complete, true);
+    assert.equal(p1.score, 60);
+    assert.equal(p1.grade, 'medium_risk');
+    assert.ok(!p1.findings.some((f) => f.id === 'local_account_residue_heavy'));
+    const telem = p1.checks.residue.telemetryAndSessions.find((t) => t.kind === 'telemetry');
+    assert.equal(telem.exists, true);
+    assert.equal(telem.empty, true);
+
+    // 2) macOS security exits 36 (keychain locked/denied) => osCredentials exists=null, cleanup clean=false + coverage.missing includes credentials, main missing includes residue & --strict exits 1
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 36\n', { mode: 0o755 });
+    const cleanErr = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--json', '--strict'], { cwd: tmpDir, env: baseEnv }).catch((e) => e);
+    assert.equal(cleanErr.code, 1);
+    const cleanRep = JSON.parse(cleanErr.stdout);
+    assert.equal(cleanRep.clean, false);
+    assert.equal(cleanRep.coverage.complete, false);
+    assert.ok(cleanRep.coverage.missing.includes('credentials'), `Expected credentials in ${JSON.stringify(cleanRep.coverage.missing)}`);
+    assert.ok(cleanRep.osCredentials.every((c) => c.exists === null));
+
+    const mainErr = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--json', '--strict'], { cwd: tmpDir, env: baseEnv }).catch((e) => e);
+    assert.equal(mainErr.code, 1);
+    const mainRep = JSON.parse(mainErr.stdout);
+    assert.equal(mainRep.checks.residue.coverage.complete, false);
+    assert.ok(mainRep.coverage.missing.includes('residue'), `Expected residue in ${JSON.stringify(mainRep.coverage.missing)}`);
+
+    // Cleanup text card renders 74 columns with [?] and [空目录]/[EMPTY]
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout: card } = await execFile('/bin/bash', [SCRIPT_PATH, '--cleanup-check', '--no-color', langFlag], { cwd: tmpDir, env: baseEnv });
+      assert.ok(card.includes('[?]'));
+      assert.ok(card.includes(langFlag === '--en' ? '[EMPTY]' : '[空目录]'));
+      for (const [idx, line] of card.trimEnd().split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `Hardened cleanup card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

@@ -63,18 +63,195 @@ async function pathExists(targetPath, accessFn) {
   }
 }
 
+const TELEMETRY_DIR_KINDS = new Set([
+  'telemetry',
+  'statsig',
+  'projects',
+  'session_env',
+  'config_backups_dir',
+]);
+
+const DESKTOP_DIR_ENTRIES = new Set([
+  'Local Storage',
+  'IndexedDB',
+  'Session Storage',
+]);
+
+const IGNORED_DIR_ENTRIES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
+
+function isActiveResidueItem(item) {
+  return Boolean(item && item.exists === true && item.empty !== true && item.empty !== null);
+}
+
+/**
+ * Brace-depth + string-escape-aware top-level JSON key scanner for truncated/corrupted JSON.
+ * Matches ONLY depth-1 tracking keys with non-null, non-empty values; never reads/returns values.
+ */
+function extractTopLevelTrackingKeysFallback(raw) {
+  const targets = new Set(CLAUDE_JSON_TRACKING_KEYS);
+  const found = new Set();
+  const s = String(raw || '');
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  let expect = 'root';
+  let capKey = false;
+  let curStr = '';
+  let curKey = '';
+  let valMode = '';
+  let valKey = '';
+  let valNonEmpty = false;
+  let prim = '';
+
+  const finishPrim = () => {
+    if (targets.has(curKey) && prim !== '' && prim !== 'null') {
+      found.add(curKey);
+    }
+    prim = '';
+  };
+
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (inStr) {
+      if (esc) {
+        if (capKey && curStr.length < 40) curStr += c;
+        else if (valMode === 'str') valNonEmpty = true;
+        esc = false;
+        continue;
+      }
+      if (c === '\\') {
+        esc = true;
+        continue;
+      }
+      if (c === '"') {
+        inStr = false;
+        if (capKey) {
+          capKey = false;
+          curKey = curStr;
+          expect = 'colon';
+        } else if (valMode === 'str') {
+          if (valNonEmpty) found.add(valKey);
+          valMode = '';
+          valKey = '';
+          expect = 'comma';
+        }
+        continue;
+      }
+      if (capKey) {
+        if (curStr.length < 40) curStr += c;
+      } else if (valMode === 'str') {
+        valNonEmpty = true;
+      }
+      continue;
+    }
+
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') continue;
+
+    if (depth === 0) {
+      if (c === '{') {
+        depth = 1;
+        expect = 'key';
+      } else {
+        break;
+      }
+    } else if (depth === 1) {
+      if (expect === 'key') {
+        if (c === '"') {
+          inStr = true;
+          capKey = true;
+          curStr = '';
+        } else if (c === '}') {
+          depth = 0;
+          break;
+        }
+      } else if (expect === 'colon') {
+        if (c === ':') expect = 'val';
+      } else if (expect === 'val') {
+        if (c === '"') {
+          inStr = true;
+          capKey = false;
+          if (targets.has(curKey)) {
+            valMode = 'str';
+            valKey = curKey;
+            valNonEmpty = false;
+          } else {
+            expect = 'comma';
+          }
+        } else if (c === '{' || c === '[') {
+          depth = 2;
+          if (targets.has(curKey)) {
+            valMode = c === '{' ? 'obj' : 'arr';
+            valKey = curKey;
+            valNonEmpty = false;
+          } else {
+            expect = 'comma';
+          }
+        } else {
+          expect = 'prim';
+          prim = c;
+        }
+      } else if (expect === 'prim') {
+        if (c === ',') {
+          finishPrim();
+          expect = 'key';
+        } else if (c === '}') {
+          finishPrim();
+          depth = 0;
+          break;
+        } else if (prim.length < 16) {
+          prim += c;
+        }
+      } else if (expect === 'comma') {
+        if (c === ',') expect = 'key';
+        else if (c === '}') {
+          depth = 0;
+          break;
+        }
+      }
+    } else {
+      if (depth === 2 && valMode === 'obj' && c !== '}') valNonEmpty = true;
+      if (depth === 2 && valMode === 'arr' && c !== ']') valNonEmpty = true;
+      if (c === '"') {
+        inStr = true;
+        capKey = false;
+      } else if (c === '{' || c === '[') {
+        depth += 1;
+      } else if (c === '}' || c === ']') {
+        depth -= 1;
+        if (depth === 1) {
+          if (valMode === 'obj' || valMode === 'arr') {
+            if (valNonEmpty) found.add(valKey);
+            valMode = '';
+            valKey = '';
+          }
+          expect = 'comma';
+        }
+      }
+    }
+  }
+  if (depth === 1 && expect === 'prim') finishPrim();
+  if ((valMode === 'str' || valMode === 'obj' || valMode === 'arr') && valNonEmpty && valKey) {
+    found.add(valKey);
+  }
+  return found;
+}
+
 /**
  * Inspect top-level tracking key NAMES in ~/.claude.json and ~/.claude.ai.json.
  * Strictly read-only; NEVER retains, hashes, or returns any key values.
  */
 async function scanClaudeJsonTrackingKeys(homeDir, readFileFn) {
   const found = new Set();
+  let unreadable = false;
   for (const name of ['.claude.json', '.claude.ai.json']) {
     const filePath = path.join(homeDir, name);
     let raw;
     try {
       raw = await readFileFn(filePath, 'utf8');
-    } catch {
+    } catch (err) {
+      if (!err || !['ENOENT', 'ENOTDIR'].includes(err.code)) {
+        unreadable = true;
+      }
       continue;
     }
     if (!raw || !raw.trim()) continue;
@@ -90,15 +267,16 @@ async function scanClaudeJsonTrackingKeys(homeDir, readFileFn) {
         continue;
       }
     } catch {
-      // Fallback to top-level key-name pattern if JSON is truncated/corrupted
+      // Fallback to top-level-only brace-depth scanner if JSON is truncated/corrupted
     }
-    for (const key of CLAUDE_JSON_TRACKING_KEYS) {
-      if (new RegExp(`"${key}"\\s*:`).test(raw)) {
-        found.add(key);
-      }
+    for (const key of extractTopLevelTrackingKeysFallback(raw)) {
+      found.add(key);
     }
   }
-  return CLAUDE_JSON_TRACKING_KEYS.filter((k) => found.has(k));
+  return {
+    keys: CLAUDE_JSON_TRACKING_KEYS.filter((k) => found.has(k)),
+    unreadable,
+  };
 }
 
 /**
@@ -120,20 +298,33 @@ async function scanTelemetryAndSessions(homeDir, accessFn, readdirFn) {
 
   return Promise.all(
     items.map(async (item) => {
-      const exists = await pathExists(item.fullPath, accessFn);
+      let exists = await pathExists(item.fullPath, accessFn);
       let projectCount = null;
-      if (item.kind === 'projects' && exists === true) {
+      let empty = undefined;
+      if (exists === true && TELEMETRY_DIR_KINDS.has(item.kind)) {
         try {
           const entries = await readdirFn(item.fullPath);
-          projectCount = entries.filter((e) => !String(e).startsWith('.')).length;
-        } catch {
-          projectCount = null;
+          if (item.kind === 'projects') {
+            projectCount = entries.filter((e) => !String(e).startsWith('.')).length;
+            empty = projectCount === 0;
+          } else {
+            empty = entries.filter((e) => !IGNORED_DIR_ENTRIES.has(String(e))).length === 0;
+          }
+        } catch (err) {
+          if (err?.code === 'ENOTDIR') {
+            empty = false;
+          } else if (err?.code === 'ENOENT') {
+            exists = false;
+          } else {
+            empty = null;
+          }
         }
       }
       return {
         kind: item.kind,
         path: formatDisplayPath(item.fullPath, homeDir),
         exists,
+        ...(empty !== undefined ? { empty } : {}),
         ...(projectCount !== null ? { projectCount } : {}),
       };
     })
@@ -151,7 +342,7 @@ async function scanOsCredentials({ platform, execFile }) {
         try {
           // Omitting `-w` queries metadata attributes only — never prompts for password and never prints secrets.
           const { stdout } = await execFile('security', ['find-generic-password', '-s', service], {
-            timeout: 2000,
+            timeout: 4000,
           });
           const out = String(stdout || '');
           const matched = out.includes(service) || /"svce"<blob>=/i.test(out);
@@ -160,7 +351,7 @@ async function scanOsCredentials({ platform, execFile }) {
           if (err && (err.code === 44 || /could not be found/i.test(String(err.stderr || err.message || '')))) {
             return { store: 'macos_keychain', item: service, exists: false };
           }
-          return { store: 'macos_keychain', item: service, exists: false };
+          return { store: 'macos_keychain', item: service, exists: null };
         }
       })
     );
@@ -168,11 +359,11 @@ async function scanOsCredentials({ platform, execFile }) {
   if (platform === 'win32') {
     try {
       // `cmdkey /list` prints target names only (never passwords).
-      const { stdout } = await execFile('cmdkey', ['/list'], { timeout: 2000 });
+      const { stdout } = await execFile('cmdkey', ['/list'], { timeout: 4000 });
       const matched = /(claude|anthropic)/i.test(String(stdout || ''));
       return [{ store: 'windows_credman', item: 'claude / anthropic', exists: matched }];
     } catch {
-      return [{ store: 'windows_credman', item: 'claude / anthropic', exists: false }];
+      return [{ store: 'windows_credman', item: 'claude / anthropic', exists: null }];
     }
   }
   return [];
@@ -181,7 +372,7 @@ async function scanOsCredentials({ platform, execFile }) {
 /**
  * Check concrete Electron storage artifacts inside Claude Desktop's user data directory.
  */
-async function scanDesktopStorage({ platform, homeDir, env, accessFn }) {
+async function scanDesktopStorage({ platform, homeDir, env, accessFn, readdirFn }) {
   let baseDir = null;
   if (platform === 'darwin') {
     baseDir = path.join(homeDir, 'Library', 'Application Support', 'Claude');
@@ -195,11 +386,23 @@ async function scanDesktopStorage({ platform, homeDir, env, accessFn }) {
   return Promise.all(
     DESKTOP_STORAGE_ENTRIES.map(async (name) => {
       const fullPath = path.join(baseDir, ...name.split('/'));
-      const exists = await pathExists(fullPath, accessFn);
+      let exists = await pathExists(fullPath, accessFn);
+      let empty = undefined;
+      if (exists === true && DESKTOP_DIR_ENTRIES.has(name)) {
+        try {
+          const entries = await readdirFn(fullPath);
+          empty = entries.filter((e) => !IGNORED_DIR_ENTRIES.has(String(e))).length === 0;
+        } catch (err) {
+          if (err?.code === 'ENOTDIR') empty = false;
+          else if (err?.code === 'ENOENT') exists = false;
+          else empty = null;
+        }
+      }
       return {
         name,
         path: formatDisplayPath(fullPath, homeDir),
         exists,
+        ...(empty !== undefined ? { empty } : {}),
       };
     })
   );
@@ -210,7 +413,7 @@ async function scanDesktopStorage({ platform, homeDir, env, accessFn }) {
  * ANTHROPIC_* / CLAUDE_* / NODE_TLS_REJECT_UNAUTHORIZED entries.
  * 100% READ-ONLY: extracts ONLY file path, line number, and variable NAME. NEVER retains values.
  */
-export async function scanShellProfileVars({ platform, homeDir, readFileFn, execFile }) {
+export async function scanShellProfileVars({ platform, homeDir, readFileFn, execFile, onUnreadable }) {
   const hits = [];
   const seen = new Set();
 
@@ -241,7 +444,10 @@ export async function scanShellProfileVars({ platform, homeDir, readFileFn, exec
       let raw;
       try {
         raw = await readFileFn(fullPath, 'utf8');
-      } catch {
+      } catch (err) {
+        if (!err || !['ENOENT', 'ENOTDIR'].includes(err.code)) {
+          onUnreadable?.();
+        }
         return;
       }
       if (!raw || typeof raw !== 'string') return;
@@ -279,7 +485,7 @@ export async function scanShellProfileVars({ platform, homeDir, readFileFn, exec
         }
       }
     } catch {
-      // Non-fatal fallback
+      onUnreadable?.();
     }
   }
 
@@ -374,26 +580,26 @@ function buildSummaryTags({ claudeJsonTrackingKeys, telemetryAndSessions, osCred
     claudeJsonTrackingKeys.includes('userID') ||
     claudeJsonTrackingKeys.includes('machineID') ||
     claudeJsonTrackingKeys.includes('anonymousId') ||
-    telemetryAndSessions.some((t) => ['config_backup', 'config_backups_dir'].includes(t.kind) && t.exists === true)
+    telemetryAndSessions.some((t) => ['config_backup', 'config_backups_dir'].includes(t.kind) && isActiveResidueItem(t))
   ) {
     tags.push('device_id');
   }
   if (claudeJsonTrackingKeys.includes('oauthAccount')) {
     tags.push('oauth_account');
   }
-  if (telemetryAndSessions.some((t) => ['telemetry', 'statsig', 'stats_cache'].includes(t.kind) && t.exists === true)) {
+  if (telemetryAndSessions.some((t) => ['telemetry', 'statsig', 'stats_cache'].includes(t.kind) && isActiveResidueItem(t))) {
     tags.push('telemetry');
   }
-  if (telemetryAndSessions.some((t) => ['projects', 'history_file', 'session_env'].includes(t.kind) && t.exists === true)) {
+  if (telemetryAndSessions.some((t) => ['projects', 'history_file', 'session_env'].includes(t.kind) && isActiveResidueItem(t))) {
     tags.push('sessions');
   }
   if (
-    telemetryAndSessions.some((t) => t.kind === 'credentials_file' && t.exists === true) ||
+    telemetryAndSessions.some((t) => t.kind === 'credentials_file' && isActiveResidueItem(t)) ||
     osCredentials.some((c) => c.exists === true)
   ) {
     tags.push('credentials');
   }
-  if (desktopStorage.some((d) => d.exists === true)) {
+  if (desktopStorage.some((d) => isActiveResidueItem(d))) {
     tags.push('desktop_storage');
   }
   return tags;
@@ -411,16 +617,45 @@ export async function runResidueQuickCheck(deps = {}) {
   const readFileFn = deps.readFile || fs.readFile;
   const execFile = deps.execFile || execFileAsync;
 
-  const [claudeJsonTrackingKeys, telemetryAndSessions, osCredentials, desktopStorage] = await Promise.all([
+  const [trackingRes, telemetryAndSessions, osCredentials, desktopStorage] = await Promise.all([
     scanClaudeJsonTrackingKeys(homeDir, readFileFn),
     scanTelemetryAndSessions(homeDir, accessFn, readdirFn),
     scanOsCredentials({ platform, execFile }),
-    scanDesktopStorage({ platform, homeDir, env, accessFn }),
+    scanDesktopStorage({ platform, homeDir, env, accessFn, readdirFn }),
   ]);
 
-  const telemetryHitCount = telemetryAndSessions.filter((t) => t.exists === true).length;
+  const claudeJsonTrackingKeys = trackingRes.keys;
+  const missing = [];
+  if (trackingRes.unreadable) missing.push('tracking_keys');
+  if (
+    telemetryAndSessions.some(
+      (t) =>
+        ['telemetry', 'statsig', 'stats_cache', 'alt_config', 'config_backup', 'config_backups_dir'].includes(t.kind) &&
+        (t.exists === null || t.empty === null)
+    )
+  ) {
+    missing.push('telemetry');
+  }
+  if (
+    telemetryAndSessions.some(
+      (t) => ['projects', 'history_file', 'session_env'].includes(t.kind) && (t.exists === null || t.empty === null)
+    )
+  ) {
+    missing.push('sessions');
+  }
+  if (
+    telemetryAndSessions.some((t) => t.kind === 'credentials_file' && t.exists === null) ||
+    osCredentials.some((c) => c.exists === null)
+  ) {
+    missing.push('credentials');
+  }
+  if (desktopStorage.some((d) => d.exists === null || d.empty === null)) {
+    missing.push('desktop_storage');
+  }
+
+  const telemetryHitCount = telemetryAndSessions.filter(isActiveResidueItem).length;
   const osCredHitCount = osCredentials.filter((c) => c.exists === true).length;
-  const desktopHitCount = desktopStorage.filter((d) => d.exists === true).length;
+  const desktopHitCount = desktopStorage.filter(isActiveResidueItem).length;
   const highRiskCount = claudeJsonTrackingKeys.length + telemetryHitCount + osCredHitCount + desktopHitCount;
   const summaryTags = buildSummaryTags({
     claudeJsonTrackingKeys,
@@ -430,7 +665,8 @@ export async function runResidueQuickCheck(deps = {}) {
   });
 
   return {
-    status: highRiskCount > 0 ? 'warn' : 'pass',
+    status: highRiskCount > 0 ? 'warn' : missing.length > 0 ? 'info' : 'pass',
+    coverage: { complete: missing.length === 0, missing },
     hasResidue: highRiskCount > 0,
     highRiskCount,
     summaryTags,
@@ -569,6 +805,7 @@ export async function runCleanupAudit(deps = {}) {
     );
   }
 
+  let shellProfileUnreadable = false;
   const [paths, deep, shellProfileVars, browserAdvisory] = await Promise.all([
     Promise.all(
       candidatePaths.map(async (item) => ({
@@ -578,7 +815,15 @@ export async function runCleanupAudit(deps = {}) {
       }))
     ),
     runResidueQuickCheck({ platform, homeDir, env, access: accessFn, readdir: readdirFn, readFile: readFileFn, execFile }),
-    scanShellProfileVars({ platform, homeDir, readFileFn, execFile }),
+    scanShellProfileVars({
+      platform,
+      homeDir,
+      readFileFn,
+      execFile,
+      onUnreadable: () => {
+        shellProfileUnreadable = true;
+      },
+    }),
     scanBrowserAdvisory({ platform, homeDir, env, accessFn, readdirFn, appDirs: deps.appDirs }),
   ]);
 
@@ -595,8 +840,13 @@ export async function runCleanupAudit(deps = {}) {
   const backupChecks = await Promise.all(
     backupTargets.map((p) => pathExists(p, accessFn))
   );
-  if (paths.some((p) => p.exists === null)) missing.push('paths');
-  if (backupChecks.includes(null)) missing.push('backups');
+  const addMissing = (k) => {
+    if (!missing.includes(k)) missing.push(k);
+  };
+  for (const m of deep.coverage?.missing || []) addMissing(m);
+  if (shellProfileUnreadable) addMissing('shell_profile');
+  if (paths.some((p) => p.exists === null)) addMissing('paths');
+  if (backupChecks.includes(null)) addMissing('backups');
   const backupRecommended = backupTargets.filter((p, i) => backupChecks[i]).map((p) => formatDisplayPath(p, homeDir));
 
   // Report names only for nonempty environment variables
@@ -611,7 +861,7 @@ export async function runCleanupAudit(deps = {}) {
     .sort();
 
   const detected = await detectRunningClaudeProcesses({ platform, execFile, ownPid });
-  if (!detected) missing.push('processes');
+  if (!detected) addMissing('processes');
   const processes = detected || [];
 
   const existingPathsCount = paths.filter((p) => p.exists === true).length;

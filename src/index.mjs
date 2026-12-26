@@ -140,6 +140,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
   if (full && (!dns.dnsEgress?.countryCode || primaryEps.some(ep => !ep.resolvedIps.length))) missing.push('dns');
   if (full && ['ipv6_local_enabled', 'ipv6_unknown_region', 'ipv6_unverified'].includes(ipv6.code)) missing.push('ipv6');
   if (code.parseError) missing.push('settings');
+  if (residue.coverage?.complete === false) missing.push('residue');
   if (code.baseUrlKind?.endsWith('_gateway') || code.cloudProviderOverride.length) missing.push('upstream');
   if (code.settingsProxy && (code.proxyConflict || !proxyConfig.env.enabled)) missing.push('settings_proxy');
   const coverage = {
