@@ -1507,6 +1507,7 @@ function Invoke-ClaudeEnvCheck {
     }
   } elseif ($sysEnabled -and $envEnabled) {
     if ($envEgress -and $sysEgress -and $envEgress.cc -and $sysEgress.cc -and $envEgress.cc -ne $sysEgress.cc) { $proxyStatus = 'warn'; $proxyCode = 'system_env_region_mismatch' }
+    elseif ($envEgress.evidence -ne 'verified' -or $sysEgress.evidence -ne 'verified') { $proxyStatus = 'info'; $proxyCode = 'unverified' }
     else { $proxyStatus = 'pass'; $proxyCode = 'aligned_both_enabled' }
   } elseif (-not $sysEnabled -and $envEnabled) {
     if ($directEgress -and $directEgress.regionStatus -eq 'unsupported') { $proxyStatus = 'warn'; $proxyCode = 'env_on_system_off_direct_unsupported' }
@@ -2206,8 +2207,9 @@ function Invoke-ClaudeEnvCheck {
   $missing = @(); $skipped = @()
   if ($activeEgress.evidence -ne 'verified') { $missing += 'web_trace' }
   if (-not $apiIp) { $missing += 'api_trace' }
-  if ($envProxyFailed) { $missing += 'env_proxy' }
-  if ($sysProxyFailed) { $missing += 'system_proxy' }
+  if ($Full -and (-not $directEgress -or -not $directEgress.ok)) { $missing += 'direct' }
+  if ($envProxyFailed -or ($probeEnabled -and $envRawPrimary -and $envRawPrimary -ne $activeProxyUrl -and $envEgress.evidence -ne 'verified')) { $missing += 'env_proxy' }
+  if ($sysProxyFailed -or ($probeEnabled -and $sysRawUrl -and $sysRawUrl -ne $activeProxyUrl -and $sysEgress.evidence -ne 'verified')) { $missing += 'system_proxy' }
   if ($sysPac) { $missing += 'pac' }
   if (-not $probeEnabled -or $dnsHijack -or $dnsTlsErr -or $dnsUnreach.Count) { $missing += 'connectivity' }
   if ($Full) {
@@ -2221,13 +2223,14 @@ function Invoke-ClaudeEnvCheck {
   if ($baseUrlKind -like '*_gateway' -or $cloudOverrides.Count) { $missing += 'upstream' }
   if ($sProxyConflict -or ($settingsProxy -and -not $envEnabled)) { $missing += 'settings_proxy' }
   $coverage = @{ complete = ($missing.Count -eq 0); missing = $missing; skipped = $skipped }
-  if ((-not $Offline) -and ($activeSource -ne 'unverified') -and ($skipped.Count -gt 0 -or $missing.Count -gt 0)) {
+  $scored = (-not $Offline) -and ($activeSource -ne 'unverified')
+  if ($scored -and ($skipped.Count -gt 0 -or $missing.Count -gt 0)) {
     $capCandidates += @{ value = $CapUnverified; reason = 'unverified'; prio = 2 }
   }
   $rawScore = [math]::Max(0, [math]::Min(100, $script:score))
   $scoreCap = $null
   $finalScore = $rawScore
-  if ($capCandidates.Count -gt 0) {
+  if ($scored -and $capCandidates.Count -gt 0) {
     $bestCap = @($capCandidates | Sort-Object @{ Expression = { [int]$_.value } }, @{ Expression = { [int]$_.prio } })[0]
     if ($rawScore -gt [int]$bestCap.value) {
       $finalScore = [int]$bestCap.value
@@ -2235,6 +2238,8 @@ function Invoke-ClaudeEnvCheck {
     }
   }
   $grade = if ($script:critical -or $finalScore -lt 60) { 'high_risk' } elseif ($finalScore -lt 85) { 'medium_risk' } else { 'low_risk' }
+  if (-not $scored -and $grade -eq 'low_risk') { $grade = 'unscored' }
+  $jsonScore = if ($scored) { $finalScore } else { $null }
 
   if ($JsonMode) {
     $activeJson = $null
@@ -2261,7 +2266,7 @@ function Invoke-ClaudeEnvCheck {
     $payload = @{
       version = $Version; timestamp = (Get-Date).ToUniversalTime().ToString('o'); platform = 'win32'; runtime = 'powershell'
       mode = $modeName; coverage = $coverage
-      offline = $Offline; masked = $MaskIp; score = $finalScore; grade = $grade; scoreCap = $scoreCap
+      offline = $Offline; masked = $MaskIp; scored = $scored; score = $jsonScore; grade = $grade; scoreCap = $scoreCap
       deductions = @($script:deductions)
       checks = @{
         egress = @{ offline = $Offline; activeSource = $activeSource; status = $egressStatus; active = $activeJson; direct = $directJson; webApiSplit = $webApiSplit }
@@ -2286,9 +2291,10 @@ function Invoke-ClaudeEnvCheck {
   Write-Host $mid
   $filled = [int][math]::Round(($finalScore / 100.0) * 16)
   $bar = (([string][char]0x2588) * $filled) + (([string][char]0x2591) * (16 - $filled))
-  $gColor = switch ($grade) { 'low_risk' { '32' }; 'medium_risk' { '33' }; default { '31' } }
+  $gColor = switch ($grade) { 'low_risk' { '32' }; 'medium_risk' { '33' }; 'unscored' { '33' }; default { '31' } }
   $issueNoun = if ($script:deductedCount -eq 1) { 'issue' } else { 'issues' }
   $gText = switch ($grade) {
+    'unscored' { if($isEn){'Unscored'}else{(_U '\u672a\u6d4b\u7f51\u7edc')} }
     'low_risk' {
       if ($scoreCap -and $scoreCap.reason -eq 'unverified') {
         if($isEn){"Low Risk (capped $($scoreCap.value))"}else{(_U "\u4f4e\u98ce\u9669\uff08\u672a\u5168\u68c0\u5c01\u9876 $($scoreCap.value)\uff09")}
@@ -2325,6 +2331,7 @@ function Invoke-ClaudeEnvCheck {
     missing = @('Unverified', '\u672a\u6838\u9a8c\u9879')
     web_trace = @('Web exit', '\u7f51\u9875\u51fa\u53e3')
     api_trace = @('API exit', 'API\u51fa\u53e3')
+    direct = @('direct IPv4', '\u76f4\u8fde\u5bf9\u6bd4')
     env_proxy = @('terminal proxy', '\u7ec8\u7aef\u4ee3\u7406')
     system_proxy = @('system proxy', '\u7cfb\u7edf\u4ee3\u7406')
     pac = @('PAC rules', 'PAC\u89c4\u5219')
@@ -2356,10 +2363,11 @@ function Invoke-ClaudeEnvCheck {
   $onlyLocalGwUpstream = ($missing.Count -eq 1 -and $missing[0] -eq 'upstream' -and $baseUrlKind -eq 'local_gateway' -and $localGwReachable -ne $false)
   $visMissing = if ($onlyLocalGwUpstream) { @() } else { @($missing) }
   $visIncomplete = (-not $coverage.complete) -and (-not $onlyLocalGwUpstream)
-  $noNetProbe = ($Offline -or $activeSource -eq 'unverified')
-  $unscored = ($noNetProbe -and $grade -eq 'low_risk')
+  $noNetProbe = (-not $scored)
+  $isUnscoredGrade = ($grade -eq 'unscored') -or ($noNetProbe -and $grade -eq 'low_risk')
+  $unscoredBar = (-not $scored) -or $isUnscoredGrade
   $coverageNote = ''
-  if ($unscored) {
+  if ($isUnscoredGrade) {
     $gColor = '33'
     $gText = if ($Offline) { Coverage-Label offline_unscored } else { Coverage-Label unscored }
   } elseif ($visIncomplete) {
@@ -2371,9 +2379,9 @@ function Invoke-ClaudeEnvCheck {
     }
   }
   Clear-Progress
-  if ($unscored) {
+  if ($unscoredBar) {
     $emptyBar = ([string][char]0x2591) * 16
-    Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap '2' ' -- / 100')  $(C-Wrap '90' $emptyBar)  $(C-Wrap '33' $gText)")
+    Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap '2' ' -- / 100')  $(C-Wrap '90' $emptyBar)  $(C-Wrap $gColor $gText)")
   } else {
     Box-Line ("$(if($isEn){'Health Score'}else{(_U '\u5065\u5eb7\u8bc4\u5206')}): $(C-Wrap $gColor ($finalScore.ToString().PadLeft(3) + ' / 100'))  $(C-Wrap $gColor $bar)  $(C-Wrap $gColor $gText)")
   }
@@ -2431,7 +2439,7 @@ function Invoke-ClaudeEnvCheck {
     $joiner = if ($isEn) { ', ' } else { (_U '\u3001') }
     if ($noNetProbe) {
       $localMissing = @($visMissing | Where-Object { $_ -eq 'settings' } | ForEach-Object { Coverage-Label $_ }) -join $joiner
-      if ($grade -ne 'low_risk') {
+      if (-not $isUnscoredGrade) {
         $baseLbl = if ($Offline) { Coverage-Label offline } else { Coverage-Label unscored }
         $warnTxt = if ($localMissing) { $baseLbl + (_U ' \u00b7 ') + (Coverage-Label missing) + ': ' + $localMissing } else { $baseLbl }
         Wrap-Emit $warnTxt ($INNER - 2) ((_U '\u25b2 ')) '  ' '33'

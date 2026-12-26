@@ -6,7 +6,7 @@ export const zh = {
     offline: '仅本地检查', offline_unscored: '仅本地检查（未测网络）',
     incomplete: '检测不完整', unscored: '未做网络检测', skipped: '未检测',
     proxy: '安全代理模式（跳过直连/IPv6/本地 DNS）；加 --full 可做完整防封体检', reference: '第三方参考',
-    missing: '未核验项', web_trace: '网页出口', api_trace: 'API出口',
+    missing: '未核验项', web_trace: '网页出口', api_trace: 'API出口', direct: '直连对比',
     env_proxy: '终端代理', system_proxy: '系统代理', pac: 'PAC规则',
     connectivity: '站点连通性', dns: 'DNS', ipv6: 'IPv6', settings: '配置文件',
     upstream: '上游链路', settings_proxy: '配置文件中的代理',
@@ -24,6 +24,7 @@ export const zh = {
     cap_unverified_generic: '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认',
   },
   grades: {
+    unscored: '未测网络',
     low_risk: '低风险（已检测项）',
     medium_risk: '中风险（建议排查）',
     high_risk: '高风险',

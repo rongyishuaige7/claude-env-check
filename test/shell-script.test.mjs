@@ -1264,3 +1264,104 @@ esac
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('check.sh P1-1 & P1-2: full direct IPv4 timeout caps at 85 & fails strict; secondary ref proxy marks system_proxy missing; unscored runs emit scored=false score=null', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-p1-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\nprintf "default 198.18.0.1 UGSc utun4\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\nprintf "en0: flags=8863\\n"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'dscacheutil'), '#!/bin/sh\necho "ip_address: 160.79.104.10"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'dig'), '#!/bin/sh\necho "\\"ns\\" \\"1.1.1.1\\""\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      '#!/bin/sh\nif [ "$1" = "--dns" ]; then printf "nameserver[0] : 1.1.1.1\\n"; else printf "<dictionary> {\\n  HTTPEnable : 0\\n}\\n"; fi\n',
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+proxy=""
+is_head=0
+is_v6=0
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -x) proxy="$2"; shift 2 ;;
+    -I) is_head=1; shift ;;
+    -6) is_v6=1; shift ;;
+    -w|-o|--max-time|--noproxy) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+[ "$is_v6" -eq 1 ] && exit 7
+if [ -z "$proxy" ]; then exit 28; fi
+if [ "$proxy" = "http://127.0.0.1:7890" ]; then
+  case "$url" in
+    https://ipwho.is/*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; exit 0 ;;
+    *) exit 22 ;;
+  esac
+fi
+if [ "$is_head" -eq 1 ]; then printf '403 0.080'; exit 0; fi
+case "$url" in
+  *cdn-cgi/trace*) printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n'; exit 0 ;;
+  *ipwho.is/73.15.20.10*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; exit 0 ;;
+  *ipwho.is/1.1.1.1*) printf '{"success":true,"ip":"1.1.1.1","country_code":"US","connection":{"asn":13335,"org":"Cloudflare"}}'; exit 0 ;;
+esac
+exit 22
+`,
+      { mode: 0o755 }
+    );
+
+    const baseEnv = { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: tmpDir, TZ: 'UTC', HTTPS_PROXY: '', HTTP_PROXY: '', ALL_PROXY: '', NO_PROXY: '' };
+
+    // 1) Unscored offline & no-proxy runs emit scored=false, score=null, grade=unscored
+    const { stdout: offJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--offline', '--json'], { cwd: tmpDir, env: baseEnv });
+    const off = JSON.parse(offJson);
+    assert.equal(off.scored, false);
+    assert.equal(off.score, null);
+    assert.equal(off.grade, 'unscored');
+
+    const { stdout: noProxyJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--json'], { cwd: tmpDir, env: baseEnv });
+    const noP = JSON.parse(noProxyJson);
+    assert.equal(noP.scored, false);
+    assert.equal(noP.score, null);
+    assert.equal(noP.grade, 'unscored');
+
+    // 2) --full with direct IPv4 timeout -> direct missing, score capped 85, --strict exits 1
+    const fullErr = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json', '--strict'], {
+      cwd: tmpDir,
+      env: { ...baseEnv, HTTPS_PROXY: 'http://127.0.0.1:8000', NO_PROXY: 'localhost,127.0.0.1' },
+    }).catch((e) => e);
+    assert.equal(fullErr.code, 1);
+    const fullRep = JSON.parse(fullErr.stdout);
+    assert.equal(fullRep.scored, true);
+    assert.equal(fullRep.coverage.complete, false);
+    assert.ok(fullRep.coverage.missing.includes('direct'), `Missing direct in ${JSON.stringify(fullRep.coverage.missing)}`);
+    assert.equal(fullRep.score, 85);
+    assert.deepEqual(fullRep.scoreCap, { value: 85, reason: 'unverified' });
+
+    // 3) Dual proxy: system proxy falls back to reference-only -> proxy.code=unverified, system_proxy in missing, --strict exits 1
+    await fs.writeFile(
+      path.join(fakeBin, 'scutil'),
+      '#!/bin/sh\nif [ "$1" = "--proxy" ]; then printf "<dictionary> {\\n  HTTPEnable : 1\\n  HTTPProxy : 127.0.0.1\\n  HTTPPort : 7890\\n  ExcludeSimpleHostnames : 1\\n  ExceptionsList : <array> {\\n    0 : 127.0.0.1\\n  }\\n}\\n"; fi\n',
+      { mode: 0o755 }
+    );
+    const dualErr = await execFile('/bin/bash', [SCRIPT_PATH, '--json', '--strict'], {
+      cwd: tmpDir,
+      env: { ...baseEnv, HTTPS_PROXY: 'http://127.0.0.1:8000', NO_PROXY: 'localhost,127.0.0.1' },
+    }).catch((e) => e);
+    assert.equal(dualErr.code, 1);
+    const dualRep = JSON.parse(dualErr.stdout);
+    assert.equal(dualRep.checks.proxy.code, 'unverified');
+    assert.equal(dualRep.coverage.complete, false);
+    assert.ok(dualRep.coverage.missing.includes('system_proxy'), `Missing system_proxy in ${JSON.stringify(dualRep.coverage.missing)}`);
+    assert.equal(dualRep.score, 85);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

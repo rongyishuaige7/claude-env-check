@@ -298,3 +298,74 @@ test('P0: default mode and default watch never send unproxied requests even with
   await assert.rejects(runEnvCheck({ tun: true, full: true }), /full/);
   await assert.rejects(runWatchMode({ tun: true, full: true }), /full/);
 });
+
+test('P1-1 & P1-2: full direct IPv4 failure caps at 85 and fails strict; reference-only secondary proxy cannot claim aligned; unscored runs return score=null', async () => {
+  // 1) --full with healthy residential proxy, API, DNS & IPv6, but direct IPv4 times out
+  const directTimeout = await runEnvCheck({ full: true }, {
+    ...local,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: 'localhost,127.0.0.1' },
+    execFile: async (cmd, args) => {
+      if (cmd === 'netstat') return { stdout: 'default 198.18.0.1 UGSc utun4\n' };
+      if (cmd === 'scutil' && args?.[0] === '--dns') return { stdout: 'nameserver[0] : 1.1.1.1\n' };
+      return { stdout: '' };
+    },
+    dnsLookup: async () => [{ address: '160.79.104.10', family: 4 }],
+    dnsResolveTxt: async () => [['ns', '1.1.1.1']],
+    httpClient: async (url, opts = {}) => {
+      if (opts.family === 6) throw new Error('ENETUNREACH');
+      if (!opts.proxyUrl) throw new Error('ETIMEDOUT');
+      if (url.includes('/cdn-cgi/trace')) return { statusCode: 200, body: 'ip=73.15.20.10\nloc=US\ncolo=SJC\n', timingMs: 80 };
+      if (url.includes('ipwho.is/73.15.20.10')) return { statusCode: 200, body: '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}', timingMs: 60 };
+      if (url.includes('ipwho.is/1.1.1.1')) return { statusCode: 200, body: '{"success":true,"ip":"1.1.1.1","country_code":"US","connection":{"asn":13335,"org":"Cloudflare"}}', timingMs: 60 };
+      return { statusCode: 403, body: '', timingMs: 90, tlsAuthorized: true };
+    },
+  });
+  assert.equal(directTimeout.scored, true);
+  assert.equal(directTimeout.coverage.complete, false);
+  assert.ok(directTimeout.coverage.missing.includes('direct'), `Expected direct in missing: ${JSON.stringify(directTimeout.coverage.missing)}`);
+  assert.equal(directTimeout.score, 85);
+  assert.deepEqual(directTimeout.scoreCap, { value: 85, reason: 'unverified' });
+
+  // 2) Dual proxy: ENV proxy verified (claude.ai), System proxy fails claude.ai and falls back to third-party ipwho.is reference
+  const sysRefOnly = await runEnvCheck({}, {
+    ...local,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:8000', NO_PROXY: 'localhost,127.0.0.1' },
+    execFile: async (cmd) => {
+      if (cmd === 'scutil') return { stdout: 'HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : 7890\nExcludeSimpleHostnames : 1\nExceptionsList : <array> {\n 0 : 127.0.0.1\n}\n' };
+      if (cmd === 'netstat') return { stdout: 'default 198.18.0.1 UGSc utun4\n' };
+      return { stdout: '' };
+    },
+    httpClient: async (url, opts = {}) => {
+      if (opts.proxyUrl === 'http://127.0.0.1:7890') {
+        if (url.includes('ipwho.is')) return { statusCode: 200, body: '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}' };
+        return { statusCode: 503, body: '' };
+      }
+      if (url.includes('/cdn-cgi/trace')) return { statusCode: 200, body: 'ip=73.15.20.10\nloc=US\ncolo=SJC\n', timingMs: 80 };
+      if (url.includes('ipwho.is/')) return { statusCode: 200, body: '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}', timingMs: 60 };
+      return { statusCode: 403, body: '', timingMs: 90, tlsAuthorized: true };
+    },
+  });
+  assert.equal(sysRefOnly.checks.egress.systemProxy.evidence, 'reference');
+  assert.equal(sysRefOnly.checks.proxy.code, 'unverified');
+  assert.equal(sysRefOnly.checks.proxy.status, 'info');
+  assert.equal(sysRefOnly.coverage.complete, false);
+  assert.ok(sysRefOnly.coverage.missing.includes('system_proxy'), `Expected system_proxy in missing: ${JSON.stringify(sysRefOnly.coverage.missing)}`);
+  assert.equal(sysRefOnly.score, 85);
+
+  // 3) Unscored runs (no proxy default & --offline) emit scored=false, score=null, grade=unscored
+  const noProxy = await runEnvCheck({}, { ...local, httpClient: async () => { throw new Error('unexpected'); } });
+  assert.equal(noProxy.scored, false);
+  assert.equal(noProxy.score, null);
+  assert.equal(noProxy.grade, 'unscored');
+  assert.equal(noProxy.scoreCap, null);
+
+  const offlineRisky = await runEnvCheck({ offline: true }, {
+    ...local,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: '*' },
+    httpClient: async () => { throw new Error('unexpected'); },
+  });
+  assert.equal(offlineRisky.scored, false);
+  assert.equal(offlineRisky.score, null);
+  assert.equal(offlineRisky.grade, 'medium_risk');
+  assert.ok(offlineRisky.findings.some((f) => f.id === 'no_proxy_bypass'));
+});

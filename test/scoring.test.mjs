@@ -429,3 +429,48 @@ test('v0.6.0 scores PAC CLI bypass, auxiliary domain split, Stripe Fake-IP advis
   assert.ok(res.findings.some((f) => f.id === 'system_clock_skew' && f.deduction === 10));
   assert.ok(!res.findings.some((f) => f.id === 'endpoint_high_latency'), 'Slow aux host must not emit endpoint_high_latency');
 });
+
+test('P1-2: unscored runs (offline or unverified activeSource) emit scored=false and score=null while preserving local findings', () => {
+  const cleanOffline = computeScoreAndFindings({
+    offline: true,
+    egress: { offline: true, activeSource: 'offline', active: null },
+    ipv6: { code: 'offline' },
+    proxySplit: { code: 'unverified' },
+    dns: { leakStatus: 'unverified', endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
+  });
+  assert.equal(cleanOffline.scored, false);
+  assert.equal(cleanOffline.score, null);
+  assert.equal(cleanOffline.grade, 'unscored');
+  assert.equal(cleanOffline.scoreCap, null);
+  assert.equal(failsStrict({ ...cleanOffline, coverage: { complete: false, missing: ['web_trace'] } }), true);
+
+  const riskyOffline = computeScoreAndFindings({
+    offline: true,
+    egress: { offline: true, activeSource: 'offline', active: null },
+    ipv6: { code: 'offline' },
+    proxySplit: { code: 'no_proxy_bypass', matchedPatterns: ['*'] },
+    dns: { leakStatus: 'unverified', endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
+  });
+  assert.equal(riskyOffline.scored, false);
+  assert.equal(riskyOffline.score, null);
+  assert.equal(riskyOffline.grade, 'medium_risk');
+  assert.ok(riskyOffline.findings.some((f) => f.id === 'no_proxy_bypass' && f.deduction === 25));
+  assert.ok(riskyOffline.deductions.some((d) => d.id === 'no_proxy_bypass' && d.points === 25));
+
+  const skippedNet = computeScoreAndFindings({
+    offline: false,
+    egress: { offline: false, activeSource: 'unverified', active: null },
+    ipv6: { code: 'unverified', skipped: true },
+    proxySplit: { code: 'unverified' },
+    dns: { leakStatus: 'unverified', endpoints: [] },
+    envConsistency: { timezoneMismatch: false, claudeCode: {} },
+    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
+  });
+  assert.equal(skippedNet.scored, false);
+  assert.equal(skippedNet.score, null);
+  assert.equal(skippedNet.grade, 'unscored');
+});

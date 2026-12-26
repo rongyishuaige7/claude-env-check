@@ -103,20 +103,25 @@ export function renderTerminalReport(report, options = {}) {
   const visibleIncomplete = report.coverage?.complete === false && !onlyHealthyLocalGwUpstream;
 
   // Score Summary: never display a misleading numeric score when zero network checks ran
-  const noNetworkProbe = Boolean(report.offline || egress.activeSource === 'unverified');
-  const unscored = noNetworkProbe && report.grade === 'low_risk';
-  const barGrade = visibleIncomplete && report.grade === 'low_risk' ? 'medium_risk' : report.grade;
-  const gColor = unscored ? s.yellow : gradeColor(barGrade, s);
-  const scoreStr = unscored
+  const noNetworkProbe = Boolean(
+    report.offline || egress.activeSource === 'unverified' || report.scored === false || report.score === null
+  );
+  const isUnscoredGrade = Boolean(
+    report.grade === 'unscored' || (noNetworkProbe && report.grade === 'low_risk')
+  );
+  const unscoredBar = Boolean(report.scored === false || report.score === null || isUnscoredGrade);
+  const barGrade = (isUnscoredGrade || (visibleIncomplete && report.grade === 'low_risk')) ? 'medium_risk' : report.grade;
+  const gColor = isUnscoredGrade ? s.yellow : gradeColor(barGrade, s);
+  const scoreStr = unscoredBar
     ? s.dim(s.bold(' -- / 100'))
     : gColor(s.bold(`${padLeft(String(report.score), 3)} / 100`));
-  const barStr = unscored
+  const barStr = unscoredBar
     ? s.gray('░'.repeat(16))
     : buildProgressBar(report.score, s, barGrade);
   const deductedCount = (report.findings || []).filter((f) => (f.deduction || 0) > 0).length;
   const incompleteLabel = report.offline
-    ? (unscored ? t.coverage.offline_unscored : t.coverage.offline)
-    : (unscored ? t.coverage.unscored : t.coverage.incomplete);
+    ? (isUnscoredGrade ? t.coverage.offline_unscored : t.coverage.offline)
+    : (isUnscoredGrade ? t.coverage.unscored : t.coverage.incomplete);
   let gradeLabel = t.grades[report.grade] || report.grade;
   const cap = report.scoreCap && typeof report.scoreCap.value === 'number' ? report.scoreCap : null;
   if (report.grade === 'low_risk' && cap?.reason === 'unverified') {
@@ -140,7 +145,7 @@ export function renderTerminalReport(report, options = {}) {
         ? `High Risk (${deductedCount} ${deductedCount === 1 ? 'issue' : 'issues'})`
         : `高风险（${deductedCount} 项扣分）`;
   }
-  const verdictLabel = unscored || (visibleIncomplete && report.grade === 'low_risk')
+  const verdictLabel = isUnscoredGrade || (visibleIncomplete && report.grade === 'low_risk')
     ? incompleteLabel
     : gradeLabel;
   const verdictStr = gColor(s.bold(verdictLabel));
@@ -216,7 +221,7 @@ export function renderTerminalReport(report, options = {}) {
   if (visibleIncomplete) {
     if (noNetworkProbe) {
       const localNames = visibleMissing.filter((k) => k === 'settings').map((k) => t.coverage[k] || k);
-      if (report.grade !== 'low_risk') {
+      if (!isUnscoredGrade) {
         const base = report.offline ? t.coverage.offline : t.coverage.unscored;
         const text = localNames.length > 0
           ? `${base} · ${t.coverage.missing}: ${localNames.join(lang === 'en' ? ', ' : '、')}`

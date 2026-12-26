@@ -6,7 +6,7 @@ export const en = {
     offline: 'Local checks only', offline_unscored: 'Local only (no net)',
     incomplete: 'Incomplete checks', unscored: 'Network skipped', skipped: 'Not tested',
     proxy: 'Safe proxy-only mode (direct/IPv6/local DNS skipped); add --full for full audit.', reference: 'Third-party estimate',
-    missing: 'Unverified', web_trace: 'Web exit', api_trace: 'API exit',
+    missing: 'Unverified', web_trace: 'Web exit', api_trace: 'API exit', direct: 'direct IPv4',
     env_proxy: 'terminal proxy', system_proxy: 'system proxy', pac: 'PAC rules',
     connectivity: 'connectivity', dns: 'DNS', ipv6: 'IPv6', settings: 'settings',
     upstream: 'upstream route', settings_proxy: 'proxy in settings',
@@ -24,6 +24,7 @@ export const en = {
     cap_unverified_generic: 'Some critical checks remain unverified; score capped at 85.',
   },
   grades: {
+    unscored: 'Unscored',
     low_risk: 'Low Risk',
     medium_risk: 'Medium Risk (Review)',
     high_risk: 'High Risk',

@@ -246,7 +246,9 @@ test('offline mode skips external network calls cleanly', async () => {
   );
   assert.equal(httpCalled, false);
   assert.equal(report.offline, true);
-  assert.equal(report.score, 100);
+  assert.equal(report.scored, false);
+  assert.equal(report.score, null);
+  assert.equal(report.grade, 'unscored');
 });
 
 test('full mocked pipeline: detects route TUN interface and masks DNS leak resolver IP', async () => {

@@ -126,10 +126,14 @@ export async function runEnvCheck(options = {}, deps = {}) {
 
   const missing = [];
   const code = envConsistency.claudeCode;
+  const networkProbed = Boolean(!offline && resolvedActiveSource !== 'unverified');
+  const secondaryEnv = Boolean(networkProbed && proxyConfig.env.rawPrimary && proxyConfig.env.rawPrimary !== egress.activeProxyUrl);
+  const secondarySys = Boolean(networkProbed && proxyConfig.system.rawUrl && proxyConfig.system.rawUrl !== egress.activeProxyUrl);
   if (egress.active?.evidence !== 'verified') missing.push('web_trace');
   if (!egress.apiTrace?.ok) missing.push('api_trace');
-  if (egress.envProxyFailed) missing.push('env_proxy');
-  if (egress.systemProxyFailed) missing.push('system_proxy');
+  if (full && !egress.direct?.ok) missing.push('direct');
+  if (egress.envProxyFailed || (secondaryEnv && egress.envProxy?.evidence !== 'verified')) missing.push('env_proxy');
+  if (egress.systemProxyFailed || (secondarySys && egress.systemProxy?.evidence !== 'verified')) missing.push('system_proxy');
   if (proxyConfig.system.pacEnabled) missing.push('pac');
   const primaryEps = (dns.endpoints || []).filter(ep => !ep.isAux);
   if (primaryEps.length !== 2 || primaryEps.some(ep => !ep.reachable)) missing.push('connectivity');
@@ -144,7 +148,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     skipped: full ? [] : ['direct', 'ipv6', 'local_dns', ...(egress.active ? [] : ['web', 'api'])],
   };
 
-  const { score, grade, scoreCap, deductions, findings } = computeScoreAndFindings({
+  const { scored, score, grade, scoreCap, deductions, findings } = computeScoreAndFindings({
     egress: correlatedEgress,
     ipv6,
     proxySplit,
@@ -235,6 +239,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     mode,
     coverage,
     masked: shouldMaskIp,
+    scored,
     score,
     grade,
     scoreCap,

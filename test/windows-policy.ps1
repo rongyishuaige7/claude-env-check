@@ -37,7 +37,7 @@ if ($global:requests -lt 5 -or $global:badArgs -or $report.mode -ne 'proxy' -or
     $report.checks.proxy.code -ne 'no_proxy_bypass') { throw 'Proxy isolation check failed' }
 $before = $global:requests
 $local = (& $target --json --offline) -join "`n" | ConvertFrom-Json
-if ($local.coverage.complete -or $before -ne $global:requests) { throw 'Offline probe attempted' }
+if ($local.coverage.complete -or $before -ne $global:requests -or $local.scored -ne $false -or $null -ne $local.score) { throw 'Offline probe or unscored contract failed' }
 $watch = (& $target --json --watch --count 1) -join "`n" | ConvertFrom-Json
 if ($watch.state -ne 'ok' -or $global:badArgs) { throw 'Watch isolation failed' }
 foreach ($flag in @('--watch', '--full')) {
@@ -131,9 +131,55 @@ if ($global:tunNetCalls -ne 0 -or $partialTunRep.checks.proxy.tunActive -or $par
 
 function Get-NetRoute { [pscustomobject]@{ InterfaceAlias = 'Clash'; DestinationPrefix = '0.0.0.0/0'; RouteMetric = 1; InterfaceMetric = 1 } }
 $defaultTunRep = (& $target --json) -join [Environment]::NewLine | ConvertFrom-Json
-if ($global:tunNetCalls -ne 0 -or -not $defaultTunRep.checks.proxy.tunActive -or $defaultTunRep.checks.egress.activeSource -ne 'unverified') {
-  throw "Windows default mode with TUN leaked requests: calls=$global:tunNetCalls"
+if ($global:tunNetCalls -ne 0 -or -not $defaultTunRep.checks.proxy.tunActive -or $defaultTunRep.checks.egress.activeSource -ne 'unverified' -or
+    $defaultTunRep.scored -ne $false -or $null -ne $defaultTunRep.score -or $defaultTunRep.grade -ne 'unscored') {
+  throw "Windows default mode with TUN leaked requests or mis-scored: calls=$global:tunNetCalls"
 }
+
+# P1-1: --full with direct IPv4 timeout leaves direct missing, caps at 85, and fails --strict
+$env:HTTPS_PROXY = 'http://127.0.0.1:8000'
+$env:NO_PROXY = 'localhost,127.0.0.1'
+function Resolve-DnsName { [pscustomobject]@{ Strings = @('ns 1.1.1.1') } }
+function curl.exe {
+  $hasProxy = $args -contains '-x'
+  $isV6 = $args -contains '-6'
+  if ($isV6) { $global:LASTEXITCODE = 7; return '' }
+  if (-not $hasProxy) { $global:LASTEXITCODE = 28; return '' }
+  $proxyVal = $args[[Array]::IndexOf($args, '-x') + 1]
+  if ($proxyVal -eq 'http://127.0.0.1:7890') {
+    if ($args[-1] -like 'https://ipwho.is/*') {
+      $global:LASTEXITCODE = 0
+      '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'
+      '__CEC_CODE__:200'
+      return
+    }
+    $global:LASTEXITCODE = 22; '__CEC_CODE__:503'; return
+  }
+  $global:LASTEXITCODE = 0
+  if ($args -contains '-I') { return '403' }
+  if ($args[-1] -like '*/cdn-cgi/trace*') { 'ip=73.15.20.10'; 'loc=US'; 'colo=SJC'; '__CEC_CODE__:200' }
+  elseif ($args[-1] -like '*1.1.1.1*') { '{"success":true,"ip":"1.1.1.1","country_code":"US","connection":{"asn":13335}}'; '__CEC_CODE__:200' }
+  else { '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; '__CEC_CODE__:200' }
+}
+$global:LASTEXITCODE = 0
+$p1FullOut = (& $target --full --json --strict) -join [Environment]::NewLine
+$p1FullCode = $LASTEXITCODE
+$p1Full = $p1FullOut | ConvertFrom-Json
+if ($p1FullCode -ne 1 -or $p1Full.coverage.complete -or ($p1Full.coverage.missing -notcontains 'direct') -or $p1Full.score -ne 85) {
+  throw "Windows P1-1 direct IPv4 timeout check failed: code=$p1FullCode score=$($p1Full.score) missing=$($p1Full.coverage.missing -join ',')"
+}
+function Get-ItemProperty { [pscustomobject]@{ ProxyEnable = 1; ProxyServer = '127.0.0.1:7890'; ProxyOverride = 'localhost;127.0.0.1' } }
+$global:LASTEXITCODE = 0
+$p1DualOut = (& $target --json --strict) -join [Environment]::NewLine
+$p1DualCode = $LASTEXITCODE
+$p1Dual = $p1DualOut | ConvertFrom-Json
+if ($p1DualCode -ne 1 -or $p1Dual.checks.proxy.code -ne 'unverified' -or $p1Dual.coverage.complete -or ($p1Dual.coverage.missing -notcontains 'system_proxy') -or $p1Dual.score -ne 85) {
+  throw "Windows P1-1 secondary reference proxy check failed: code=$p1DualCode proxy=$($p1Dual.checks.proxy.code) missing=$($p1Dual.coverage.missing -join ',')"
+}
+function Get-ItemProperty {}
+function Resolve-DnsName { $global:badArgs = $true }
+$env:HTTPS_PROXY = ''
+$global:LASTEXITCODE = 0
 
 # Explicit --tun opt-in on active full-default TUN probes IPv4-pinned (-4) exit & reachability
 $global:tunMissingV4 = $false

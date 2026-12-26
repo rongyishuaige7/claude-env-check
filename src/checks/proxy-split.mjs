@@ -767,6 +767,15 @@ export function evaluateProxySplit({ proxyConfig, egress }) {
         ...extra,
       };
     }
+    if (envProbe?.evidence !== 'verified' || sysProbe?.evidence !== 'verified') {
+      return {
+        status: 'info',
+        code: 'unverified',
+        sysOn,
+        envOn,
+        ...extra,
+      };
+    }
     return {
       status: 'pass',
       code: 'aligned_both_enabled',

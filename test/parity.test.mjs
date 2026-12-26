@@ -290,13 +290,17 @@ test(
       const n = JSON.parse(nodeOut);
       const b = JSON.parse(bashOut);
 
-      for (const k of ['version', 'timestamp', 'platform', 'offline', 'masked', 'score', 'grade', 'scoreCap', 'deductions', 'checks', 'findings']) {
+      for (const k of ['version', 'timestamp', 'platform', 'offline', 'masked', 'scored', 'score', 'grade', 'scoreCap', 'deductions', 'checks', 'findings']) {
         assert.ok(k in n, `Node JSON missing top-level key: ${k}`);
         assert.ok(k in b, `Bash JSON missing top-level key: ${k}`);
       }
       assert.equal(b.version, n.version);
       assert.equal(b.offline, n.offline);
       assert.equal(b.masked, n.masked);
+      assert.equal(b.scored, false);
+      assert.equal(n.scored, false);
+      assert.equal(b.score, null);
+      assert.equal(n.score, null);
       assert.ok(Array.isArray(b.deductions));
       assert.ok(Array.isArray(b.checks.proxy.envConflicts));
       assert.ok(Array.isArray(b.checks.env.cloudProviderOverrides));

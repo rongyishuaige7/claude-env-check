@@ -307,16 +307,31 @@ export function computeScoreAndFindings({
 
   // Unverified security coverage cap (applies only when network probes ran in non-offline mode)
   const networkProbed = Boolean(!offline && egress && egress.activeSource !== 'unverified');
+  const rawScore = Math.max(0, Math.min(100, score));
+
+  if (!networkProbed) {
+    let grade = 'unscored';
+    if (critical || rawScore < rules.thresholds.medium) grade = 'high_risk';
+    else if (rawScore < rules.thresholds.low) grade = 'medium_risk';
+    return {
+      scored: false,
+      score: null,
+      grade,
+      scoreCap: null,
+      deductions,
+      findings,
+    };
+  }
+
   const hasUnverifiedCoverage = Boolean(
     coverage &&
       ((Array.isArray(coverage.skipped) && coverage.skipped.length > 0) ||
         (Array.isArray(coverage.missing) && coverage.missing.length > 0))
   );
-  if (networkProbed && hasUnverifiedCoverage) {
+  if (hasUnverifiedCoverage) {
     candidateCaps.push({ value: rules.caps.unverified, reason: 'unverified' });
   }
 
-  const rawScore = Math.max(0, Math.min(100, score));
   const capPriority = { relay_vps: 0, vpn: 1, unverified: 2 };
   candidateCaps.sort((a, b) => a.value - b.value || (capPriority[a.reason] ?? 9) - (capPriority[b.reason] ?? 9));
 
@@ -333,6 +348,7 @@ export function computeScoreAndFindings({
   else if (score < rules.thresholds.low) grade = 'medium_risk';
 
   return {
+    scored: true,
     score,
     grade,
     scoreCap,

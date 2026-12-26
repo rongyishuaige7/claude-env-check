@@ -1257,13 +1257,15 @@ function sev_badge(st) {
     push_line(C_DIM prefix_plain C_RST trunc_w(rest_plain, max_r))
   } else if (kind == "SCORE") {
     sc_label = f[2]
-    sc_val = f[3] + 0
+    sc_raw = f[3]
+    sc_val = sc_raw + 0
     sc_grade = f[4]
     sc_verdict = f[5]
-    if (sc_grade == "unscored") {
+    if (sc_raw == "--" || sc_grade == "unscored") {
       bar_e = ""
       for (k = 0; k < 16; k++) bar_e = bar_e "░"
-      push_line(C_BOLD sc_label C_RST ": " C_DIM C_BOLD " -- / 100" C_RST "  " C_GRY bar_e C_RST "  " C_YLW C_BOLD sc_verdict C_RST)
+      gc = (sc_grade == "high_risk" ? C_RED : C_YLW)
+      push_line(C_BOLD sc_label C_RST ": " C_DIM C_BOLD " -- / 100" C_RST "  " C_GRY bar_e C_RST "  " gc C_BOLD sc_verdict C_RST)
     } else {
       gc = (sc_grade == "low_risk" ? C_GRN : (sc_grade == "high_risk" ? C_RED : C_YLW))
       filled = int((sc_val / 100) * 16 + 0.5)
@@ -2841,9 +2843,9 @@ probe_ipv6_direct_to_file() {
   } > "$out_file"
 }
 
-DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_WARP=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_ISP=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"; DIRECT_CLOCK_SKEW=""
-ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_WARP=""; ENV_ASN=""; ENV_ORG=""; ENV_ISP=""; ENV_REGION_STATUS="unknown"; ENV_ASN_TYPE="unknown"; ENV_CLOCK_SKEW=""
-SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_WARP=""; SYS_ASN=""; SYS_ORG=""; SYS_ISP=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"; SYS_CLOCK_SKEW=""
+DIRECT_EVIDENCE=unavailable; DIRECT_OK=0; DIRECT_IP=""; DIRECT_CC=""; DIRECT_COLO=""; DIRECT_WARP=""; DIRECT_ASN=""; DIRECT_ORG=""; DIRECT_ISP=""; DIRECT_REGION_STATUS="unknown"; DIRECT_ASN_TYPE="unknown"; DIRECT_CLOCK_SKEW=""
+ENV_EVIDENCE=unavailable; ENV_OK=0; ENV_IP=""; ENV_CC=""; ENV_COLO=""; ENV_WARP=""; ENV_ASN=""; ENV_ORG=""; ENV_ISP=""; ENV_REGION_STATUS="unknown"; ENV_ASN_TYPE="unknown"; ENV_CLOCK_SKEW=""
+SYS_EVIDENCE=unavailable; SYS_OK=0; SYS_IP=""; SYS_CC=""; SYS_COLO=""; SYS_WARP=""; SYS_ASN=""; SYS_ORG=""; SYS_ISP=""; SYS_REGION_STATUS="unknown"; SYS_ASN_TYPE="unknown"; SYS_CLOCK_SKEW=""
 
 ACTIVE_OK=0; ACTIVE_IP=""; ACTIVE_CC=""; ACTIVE_COLO=""; ACTIVE_WARP=""; ACTIVE_ASN=""; ACTIVE_ORG=""; ACTIVE_ISP=""; ACTIVE_REGION_STATUS="unknown"; ACTIVE_ASN_TYPE="unknown"; ACTIVE_IS_RELAY_VPS=0; ACTIVE_CLOCK_SKEW=""
 ACTIVE_META_CC=""
@@ -3059,6 +3061,9 @@ elif [ "$SYS_PROXY_ENABLED" -eq 1 ] && [ "$ENV_PROXY_ENABLED" -eq 1 ]; then
   if [ -n "$ENV_CC" ] && [ -n "$SYS_CC" ] && [ "$ENV_CC" != "$SYS_CC" ]; then
     PROXY_STATUS="warn"
     PROXY_CODE="system_env_region_mismatch"
+  elif [ "$ENV_EVIDENCE" != "verified" ] || [ "$SYS_EVIDENCE" != "verified" ]; then
+    PROXY_STATUS="info"
+    PROXY_CODE="unverified"
   else
     PROXY_STATUS="pass"
     PROXY_CODE="aligned_both_enabled"
@@ -4602,8 +4607,9 @@ MISSING=""; SKIPPED=""
 missing_check() { MISSING="${MISSING:+$MISSING, }$1"; }
 [ "$ACTIVE_EVIDENCE" = verified ] || missing_check web_trace
 [ -n "$API_TRACE_IP" ] || missing_check api_trace
-[ "$ENV_PROXY_FAILED" -eq 1 ] && missing_check env_proxy
-[ "$SYS_PROXY_FAILED" -eq 1 ] && missing_check system_proxy
+[ "$FULL_MODE" -eq 1 ] && [ "$DIRECT_OK" -ne 1 ] && missing_check direct
+if [ "$ENV_PROXY_FAILED" -eq 1 ] || { [ "$PROBE_ENABLED" -eq 1 ] && [ -n "$ENV_RAW_PRIMARY" ] && [ "$ENV_RAW_PRIMARY" != "$ACTIVE_PROXY_URL" ] && [ "$ENV_EVIDENCE" != "verified" ]; }; then missing_check env_proxy; fi
+if [ "$SYS_PROXY_FAILED" -eq 1 ] || { [ "$PROBE_ENABLED" -eq 1 ] && [ -n "$SYS_PROXY_URL" ] && [ "$SYS_PROXY_URL" != "$ACTIVE_PROXY_URL" ] && [ "$SYS_EVIDENCE" != "verified" ]; }; then missing_check system_proxy; fi
 [ "$SYS_PROXY_PAC" -eq 1 ] && missing_check pac
 if [ "$PROBE_ENABLED" -ne 1 ] || [ -n "$DNS_UNREACHABLE_HOSTS" ] || [ "$DNS_HAS_TLS_ERR" -eq 1 ] || [ "$DNS_HAS_HIJACK" -eq 1 ]; then missing_check connectivity; fi
 if [ "$FULL_MODE" -eq 1 ]; then
@@ -4617,7 +4623,11 @@ fi
 if [[ "$BASE_URL_KIND" = *_gateway ]] || [ -n "$CLOUD_OVERRIDE_KEYS" ]; then missing_check upstream; fi
 if [ "$SETTINGS_PROXY_CONFLICT" -eq 1 ] || { [ -n "$SETTINGS_PROXY" ] && [ "$ENV_PROXY_ENABLED" -eq 0 ]; }; then missing_check settings_proxy; fi
 
-if [ "$OFFLINE_MODE" -eq 0 ] && [ "$ACTIVE_SOURCE" != "unverified" ] && { [ -n "$SKIPPED" ] || [ -n "$MISSING" ]; }; then
+SCORED=0
+if [ "$OFFLINE_MODE" -eq 0 ] && [ "$ACTIVE_SOURCE" != "unverified" ]; then
+  SCORED=1
+fi
+if [ "$SCORED" -eq 1 ] && { [ -n "$SKIPPED" ] || [ -n "$MISSING" ]; }; then
   apply_cap_candidate "$CAP_UNVERIFIED" "unverified"
 fi
 
@@ -4626,7 +4636,7 @@ fi
 
 SCORE_CAP_VALUE=""
 SCORE_CAP_REASON=""
-if [ "$CANDIDATE_CAP_VAL" -le 100 ] && [ "$SCORE" -gt "$CANDIDATE_CAP_VAL" ]; then
+if [ "$SCORED" -eq 1 ] && [ "$CANDIDATE_CAP_VAL" -le 100 ] && [ "$SCORE" -gt "$CANDIDATE_CAP_VAL" ]; then
   SCORE="$CANDIDATE_CAP_VAL"
   SCORE_CAP_VALUE="$CANDIDATE_CAP_VAL"
   SCORE_CAP_REASON="$CANDIDATE_CAP_REASON"
@@ -4637,6 +4647,9 @@ if [ "$CRITICAL" -eq 1 ] || [ "$SCORE" -lt 60 ]; then
   GRADE="high_risk"
 elif [ "$SCORE" -lt 85 ]; then
   GRADE="medium_risk"
+fi
+if [ "$SCORED" -eq 0 ] && [ "$GRADE" = "low_risk" ]; then
+  GRADE="unscored"
 fi
 ACTIVE_IP_OUT="$(mask_ip_addr "$ACTIVE_IP")"
 DIRECT_IP_OUT="$(mask_ip_addr "$DIRECT_IP")"
@@ -4669,7 +4682,12 @@ if [ "$JSON_MODE" -eq 1 ]; then
   printf '  "mode": "%s", "coverage": {"complete": %s, "missing": %s, "skipped": %s},\n' "$MODE" "$([ -z "$MISSING" ] && echo true || echo false)" "$(print_json_string_array "$MISSING")" "$(print_json_string_array "$SKIPPED")"
   printf '  "offline": %s,\n' "$([ "$OFFLINE_MODE" -eq 1 ] && echo true || echo false)"
   printf '  "masked": %s,\n' "$([ "$MASK_IP_MODE" -eq 1 ] && echo true || echo false)"
-  printf '  "score": %d,\n' "$SCORE"
+  printf '  "scored": %s,\n' "$([ "$SCORED" -eq 1 ] && echo true || echo false)"
+  if [ "$SCORED" -eq 1 ]; then
+    printf '  "score": %d,\n' "$SCORE"
+  else
+    printf '  "score": null,\n'
+  fi
   printf '  "grade": "%s",\n' "$GRADE"
   if [ -n "$SCORE_CAP_VALUE" ]; then
     printf '  "scoreCap": {"value": %d, "reason": "%s"},\n' "$SCORE_CAP_VALUE" "$(json_escape "$SCORE_CAP_REASON")"
@@ -4788,6 +4806,7 @@ if [ "$LANG_MODE" = "en" ]; then
   issue_noun="issues"
   [ "$DEDUCTED_COUNT" -eq 1 ] && issue_noun="issue"
   case "$GRADE" in
+    unscored) T_GRADE="Unscored" ;;
     low_risk)
       if [ "$SCORE_CAP_REASON" = "unverified" ]; then T_GRADE="Low Risk (capped ${SCORE_CAP_VALUE})"; else T_GRADE="Low Risk"; fi ;;
     medium_risk)
@@ -4834,6 +4853,7 @@ else
   T_SUBTITLE="只读检测 · 评分仅反映已观察到的风险"
   T_SCORE_LABEL="健康评分"
   case "$GRADE" in
+    unscored) T_GRADE="未测网络" ;;
     low_risk)
       if [ "$SCORE_CAP_REASON" = "unverified" ]; then T_GRADE="低风险（未全检封顶 ${SCORE_CAP_VALUE}）"; else T_GRADE="低风险（已检测项）"; fi ;;
     medium_risk)
@@ -5021,6 +5041,7 @@ coverage_label() {
     missing) [ "$LANG_MODE" = en ] && printf %s 'Unverified' || printf %s '未核验项' ;;
     web_trace) [ "$LANG_MODE" = en ] && printf %s 'Web exit' || printf %s '网页出口' ;;
     api_trace) [ "$LANG_MODE" = en ] && printf %s 'API exit' || printf %s 'API出口' ;;
+    direct) [ "$LANG_MODE" = en ] && printf %s 'direct IPv4' || printf %s '直连对比' ;;
     env_proxy) [ "$LANG_MODE" = en ] && printf %s 'terminal proxy' || printf %s '终端代理' ;;
     system_proxy) [ "$LANG_MODE" = en ] && printf %s 'system proxy' || printf %s '系统代理' ;;
     pac) [ "$LANG_MODE" = en ] && printf %s 'PAC rules' || printf %s 'PAC规则' ;;
@@ -5058,12 +5079,18 @@ MISSING_LABELS=""
 LOCAL_MISSING_LABELS=""
 DISPLAY_GRADE="$GRADE"
 NO_NET_PROBE=0
-if [ "$OFFLINE_MODE" -eq 1 ] || [ "$ACTIVE_SOURCE" = "unverified" ]; then
+if [ "$SCORED" -eq 0 ]; then
   NO_NET_PROBE=1
 fi
 UNSCORED=0
-if [ "$NO_NET_PROBE" -eq 1 ] && [ "$GRADE" = "low_risk" ]; then
+if [ "$GRADE" = "unscored" ]; then
   UNSCORED=1
+  DISPLAY_GRADE=unscored
+  if [ "$OFFLINE_MODE" -eq 1 ]; then
+    T_GRADE="$(coverage_label offline_unscored)"
+  else
+    T_GRADE="$(coverage_label unscored)"
+  fi
 fi
 if [ -n "$VISIBLE_MISSING" ]; then
   [ "$LANG_MODE" = en ] && joiner=", " || joiner="、"
@@ -5073,14 +5100,7 @@ if [ -n "$VISIBLE_MISSING" ]; then
     fi
     MISSING_LABELS="${MISSING_LABELS:+$MISSING_LABELS$joiner}$(coverage_label "$key")"
   done
-  if [ "$UNSCORED" -eq 1 ]; then
-    DISPLAY_GRADE=unscored
-    if [ "$OFFLINE_MODE" -eq 1 ]; then
-      T_GRADE="$(coverage_label offline_unscored)"
-    else
-      T_GRADE="$(coverage_label unscored)"
-    fi
-  elif [ "$GRADE" = low_risk ]; then
+  if [ "$UNSCORED" -ne 1 ] && [ "$GRADE" = low_risk ]; then
     COVERAGE_NOTE="$(coverage_label incomplete)"
     [ "$MODE" = offline ] && COVERAGE_NOTE="$(coverage_label offline)"
     DISPLAY_GRADE=incomplete
@@ -5193,14 +5213,16 @@ clear_progress
   printf 'HEADER%s%s%sv%s\n' "$US_SEP" "$T_TITLE" "$US_SEP" "$VERSION"
   printf 'DIM%s%s\n' "$US_SEP" "$T_SUBTITLE"
   printf 'SEP\n'
-  printf 'SCORE%s%s%s%d%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE" "$US_SEP" "$DISPLAY_GRADE" "$US_SEP" "$T_GRADE"
+  SCORE_DISP="$SCORE"
+  [ "$SCORED" -eq 0 ] && SCORE_DISP="--"
+  printf 'SCORE%s%s%s%s%s%s%s%s\n' "$US_SEP" "$T_SCORE_LABEL" "$US_SEP" "$SCORE_DISP" "$US_SEP" "$DISPLAY_GRADE" "$US_SEP" "$T_GRADE"
   [ -n "$VERDICT_TXT" ] && printf 'VERDICT%s%s%s%s\n' "$US_SEP" "$VERDICT_ST" "$US_SEP" "$VERDICT_TXT"
   printf 'META%s%s: %s\n' "$US_SEP" "$L_ACTIVE" "$V_ACTIVE"
   printf 'DIM%s%s\n' "$US_SEP" "$V_PROXY_LINE"
   [ -n "$HINT_KEY" ] && printf 'WRAP_CYAN%s%s\n' "$US_SEP" "$(coverage_label "$HINT_KEY")"
   if [ -n "$VISIBLE_MISSING" ]; then
     if [ "$NO_NET_PROBE" -eq 1 ]; then
-      if [ "$GRADE" != "low_risk" ]; then
+      if [ "$UNSCORED" -ne 1 ]; then
         no_net_base="$(coverage_label unscored)"
         [ "$OFFLINE_MODE" -eq 1 ] && no_net_base="$(coverage_label offline)"
         if [ -n "$LOCAL_MISSING_LABELS" ]; then
