@@ -136,6 +136,33 @@ if ($global:tunNetCalls -ne 0 -or -not $defaultTunRep.checks.proxy.tunActive -or
   throw "Windows default mode with TUN leaked requests or mis-scored: calls=$global:tunNetCalls"
 }
 
+# Non-TTY --full without override exits 2, and --agent blocks --full/--show-ip with exit 2
+$env:CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY = ''
+$env:CLAUDE_ENV_CHECK_AGENT = ''
+$global:LASTEXITCODE = 0
+$null = & $target --full --json 2>$null
+if ($LASTEXITCODE -ne 2) { throw "Windows non-TTY --full must exit 2 without override, got $LASTEXITCODE" }
+
+$env:CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY = '1'
+$global:LASTEXITCODE = 0
+$null = & $target --agent --full --json 2>$null
+if ($LASTEXITCODE -ne 2) { throw "Windows --agent --full must exit 2 even with non-TTY override, got $LASTEXITCODE" }
+$global:LASTEXITCODE = 0
+$null = & $target --agent --show-ip --offline 2>$null
+if ($LASTEXITCODE -ne 2) { throw "Windows --agent --show-ip must exit 2, got $LASTEXITCODE" }
+$agentHelp = (& $target --agent --en --help 6>&1) -join [Environment]::NewLine
+if ($agentHelp.Contains('--full') -or $agentHelp.Contains('--show-ip') -or -not $agentHelp.Contains('--agent')) {
+  throw "Windows --agent --help leaked restricted flags:`n$agentHelp"
+}
+$agentJson = (& $target --agent --json) -join [Environment]::NewLine | ConvertFrom-Json
+if ($agentJson.agentMode -ne $true -or -not $agentJson.agentGuidance -or ($agentJson.agentGuidance -notmatch '--agent --tun --json')) {
+  throw "Windows --agent --json missing agentMode/agentGuidance"
+}
+$agentCard = (& $target --agent --en --no-color 6>&1) -join [Environment]::NewLine
+if ($agentCard.Contains('--full') -or -not $agentCard.Contains('--agent')) {
+  throw "Windows --agent card leaked --full:`n$agentCard"
+}
+
 # P1-1: --full with direct IPv4 timeout leaves direct missing, caps at 85, and fails --strict
 $env:HTTPS_PROXY = 'http://127.0.0.1:8000'
 $env:NO_PROXY = 'localhost,127.0.0.1'
@@ -164,6 +191,7 @@ function curl.exe {
 $global:LASTEXITCODE = 0
 $p1FullOut = (& $target --full --json --strict) -join [Environment]::NewLine
 $p1FullCode = $LASTEXITCODE
+$env:CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY = ''
 $p1Full = $p1FullOut | ConvertFrom-Json
 if ($p1FullCode -ne 1 -or $p1Full.coverage.complete -or ($p1Full.coverage.missing -notcontains 'direct') -or $p1Full.score -ne 85) {
   throw "Windows P1-1 direct IPv4 timeout check failed: code=$p1FullCode score=$($p1Full.score) missing=$($p1Full.coverage.missing -join ',')"

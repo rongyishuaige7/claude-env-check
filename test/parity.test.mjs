@@ -214,6 +214,17 @@ test('security audit: zero plaintext http:// external probe URLs and valid Power
   for (const m of ps1Text.matchAll(/_U\s+(['"])((?:(?!\1).)*)\1/g)) {
     assert.ok(!/\\u(?![0-9a-fA-F]{4})/.test(m[2]), `Malformed \\u escape in _U: ${m[2]}`);
   }
+
+  // Validate --agent guardrail parity in check.ps1 and read-only SKILL.md packaging
+  for (const token of ['CLAUDE_ENV_CHECK_AGENT', 'CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY', 'agentGuidance', 'hint_agent_tun', 'exit 2']) {
+    assert.ok(ps1Text.includes(token), `check.ps1 missing agent guardrail token: ${token}`);
+  }
+  const skillText = await fs.readFile(path.join(ROOT, 'SKILL.md'), 'utf8');
+  for (const required of ['--agent --json', '--agent --offline --json', '--agent --cleanup-check --json', '--agent --tun --json', 'SCNC-1.0', '--full', 'curl']) {
+    assert.ok(skillText.includes(required), `SKILL.md missing required guardrail clause: ${required}`);
+  }
+  const pkgJson = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.ok(pkgJson.files.includes('SKILL.md'), 'package.json files must include SKILL.md');
 });
 
 test(

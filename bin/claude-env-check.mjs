@@ -7,8 +7,23 @@ import { renderTerminalReport } from '../src/render/terminal.mjs';
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json');
 
-function printHelp(lang = 'zh') {
+class PolicyError extends Error {
+  constructor(message) {
+    super(message);
+    this.exitCode = 2;
+  }
+}
+
+function isTruthyEnv(val) {
+  return typeof val === 'string' && /^(1|true|yes)$/i.test(val.trim());
+}
+
+function printHelp(lang = 'zh', agentMode = false) {
   if (lang === 'en') {
+    const extraLines = agentMode
+      ? ''
+      : `  --show-ip        Show full unmasked IP addresses (IPs are masked by default)\n` +
+        `  --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only; interactive TTY required)\n`;
     console.log(`claude-env-check v${pkg.version}
 Read-only environment & network health check for Claude Web, Desktop & Claude Code.
 
@@ -21,10 +36,9 @@ Options:
   --lang <zh|en>   Set output language
   --json           Output machine-readable JSON report
   --no-color       Disable ANSI colors
-  --show-ip        Show full unmasked IP addresses (IPs are masked by default)
-  --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
+${extraLines}  --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
+  --agent          Safe AI-agent mode (blocks direct probes & unmasked IPs, exit 2 on violation)
   --tun            Allow IPv4 probes via active full-default TUN (skips IPv6/local DNS)
-  --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
   --strict         Exit 1 on high risk, failed or incomplete checks
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
@@ -37,6 +51,10 @@ Options:
     return;
   }
 
+  const extraLinesZh = agentMode
+    ? ''
+    : `  --show-ip        显示完整公网 IP 明文（默认已自动遮罩）\n` +
+      `  --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理；需交互终端）\n`;
   console.log(`claude-env-check v${pkg.version}
 Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工具（全程只读）
 
@@ -49,10 +67,9 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检工�
   --lang <zh|en>   指定输出语言
   --json           输出 JSON 格式体检数据
   --no-color       关闭终端 ANSI 彩色输出
-  --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
-  --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
+${extraLinesZh}  --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
+  --agent          安全代理/自动化只读模式（硬拦截直连探测与明文 IP，违规返回 2）
   --tun            授权经活动默认 TUN 路由发起 IPv4 探测（仍跳过 IPv6/本地 DNS）
-  --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         高风险、检测失败或关键证据不足时返回1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
@@ -70,6 +87,8 @@ function parseArgs(argv) {
     json: false,
     noColor: Boolean(process.env.NO_COLOR),
     maskIp: true,
+    showIpExplicit: false,
+    agent: isTruthyEnv(process.env.CLAUDE_ENV_CHECK_AGENT),
     offline: false,
     tun: false,
     full: false,
@@ -97,7 +116,10 @@ function parseArgs(argv) {
     } else if (arg === '--json') opts.json = true;
     else if (arg === '--no-color') opts.noColor = true;
     else if (arg === '--mask-ip') opts.maskIp = true;
-    else if (arg === '--show-ip' || arg === '--full-ip') opts.maskIp = false;
+    else if (arg === '--show-ip' || arg === '--full-ip') {
+      opts.maskIp = false;
+      opts.showIpExplicit = true;
+    } else if (arg === '--agent') opts.agent = true;
     else if (arg === '--tun') opts.tun = true;
     else if (arg === '--full') opts.full = true;
     else if (arg === '--offline') opts.offline = true;
@@ -133,6 +155,28 @@ function parseArgs(argv) {
     }
   }
 
+  if (opts.version || opts.help) {
+    return opts;
+  }
+
+  if (opts.agent) {
+    if (opts.full) {
+      throw new PolicyError(
+        opts.lang === 'en'
+          ? '--full is blocked in --agent mode to prevent direct IP/DNS leaks. Ask the user to run in an interactive terminal if a full leak audit is needed.'
+          : '--agent 模式下禁止使用 --full，以防直连泄露真实 IP/DNS。如需完整泄露排查，请由用户在交互终端手动执行。'
+      );
+    }
+    if (opts.showIpExplicit) {
+      throw new PolicyError(
+        opts.lang === 'en'
+          ? '--show-ip is blocked in --agent mode; IP masking is enforced.'
+          : '--agent 模式下禁止使用 --show-ip，已强制开启 IP 脱敏遮罩。'
+      );
+    }
+    opts.maskIp = true;
+  }
+
   if (opts.offline && (opts.watch || opts.full || opts.tun)) {
     throw new Error('--offline conflicts with --watch, --full, and --tun');
   }
@@ -141,6 +185,18 @@ function parseArgs(argv) {
   }
   if (opts.watch && opts.cleanupCheck) {
     throw new Error('--watch and --cleanup-check cannot be combined');
+  }
+
+  if (opts.full) {
+    const isInteractiveTty = Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
+    const allowDirectNonTty = process.env.CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY === '1';
+    if (!isInteractiveTty && !allowDirectNonTty) {
+      throw new PolicyError(
+        opts.lang === 'en'
+          ? '--full requires an interactive terminal (TTY) to prevent automated tools from triggering direct IP/DNS leaks. Run interactively, or use default proxy / --offline / --tun mode.'
+          : '--full 需要在交互终端（TTY）中运行，以防自动化脚本或代理工具误触发直连泄露。请在交互终端手动执行，或改用默认显式代理 / --offline / --tun 模式。'
+      );
+    }
   }
 
   return opts;
@@ -157,6 +213,10 @@ async function main() {
   try {
     opts = parseArgs(process.argv.slice(2));
   } catch (err) {
+    if (err instanceof PolicyError) {
+      console.error(`Policy error: ${err.message}`);
+      process.exit(err.exitCode);
+    }
     console.error(`Argument error: ${err.message}`);
     process.exit(1);
   }
@@ -167,14 +227,14 @@ async function main() {
   }
 
   if (opts.help) {
-    printHelp(opts.lang);
+    printHelp(opts.lang, opts.agent);
     return;
   }
 
   if (opts.cleanupCheck) {
     const audit = await runCleanupAudit();
     if (opts.json) {
-      console.log(JSON.stringify(audit, null, 2));
+      console.log(JSON.stringify(opts.agent ? { ...audit, agentMode: true } : audit, null, 2));
     } else {
       console.log(
         renderCleanupReport(audit, {
@@ -203,6 +263,7 @@ async function main() {
     const res = await runWatchMode({
       full: opts.full,
       tun: opts.tun,
+      agentMode: opts.agent,
       intervalSec: opts.intervalSec,
       count: opts.count,
       timeoutMs: opts.timeoutExplicit ? opts.timeoutMs : Math.min(opts.timeoutMs, 4000),
@@ -229,6 +290,7 @@ async function main() {
     report = await runEnvCheck({
       full: opts.full,
       tun: opts.tun,
+      agentMode: opts.agent,
       offline: opts.offline,
       maskIp: opts.maskIp,
       timeoutMs: opts.timeoutMs,
@@ -246,6 +308,7 @@ async function main() {
       renderTerminalReport(report, {
         lang: opts.lang,
         noColor: opts.noColor,
+        agentMode: opts.agent,
       })
     );
   }

@@ -98,6 +98,7 @@ test('Bash policy · same response matrix and strict exit codes', { skip: proces
       path.resolve(import.meta.dirname, '../check.sh'), '--json', '--full',
     ], {
       cwd: dir, env: { ...env, HOME: dir, PATH: dir + ':/usr/bin:/bin', TZ: 'UTC',
+        CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1',
         STATUS: 403, WEB: 'US', API: 'US', MIXED: mixed },
     });
     const report = JSON.parse(result.stdout);

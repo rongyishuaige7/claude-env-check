@@ -59,6 +59,7 @@ function formatRow({ status, label, value, s, t }) {
 export function renderTerminalReport(report, options = {}) {
   const lang = options.lang === 'en' ? 'en' : 'zh';
   const noColor = Boolean(options.noColor || process.env.NO_COLOR);
+  const agentMode = Boolean(options.agentMode || report.agentMode);
   const s = createStyler(!noColor);
   const t = getMessages(lang);
 
@@ -200,7 +201,11 @@ export function renderTerminalReport(report, options = {}) {
 
   // Actionable guidance when no proxy/TUN allowed probing, OR when unverified coverage cap actively lowered score
   if ((report.mode === 'proxy' || report.mode === 'tun') && !active?.ok) {
-    const hintKey = report.mode === 'tun' && !tunOn ? 'hint_tun_missing' : tunOn ? 'hint_tun' : 'hint_no_proxy';
+    const hintKey = report.mode === 'tun' && !tunOn
+      ? 'hint_tun_missing'
+      : tunOn
+        ? (agentMode ? 'hint_agent_tun' : 'hint_tun')
+        : (agentMode ? 'hint_agent_no_proxy' : 'hint_no_proxy');
     const hintText = t.coverage[hintKey] || t.coverage.proxy;
     const hintLines = wrapText(hintText, INNER_WIDTH - 2);
     for (let i = 0; i < hintLines.length; i++) {
@@ -209,10 +214,10 @@ export function renderTerminalReport(report, options = {}) {
   } else if (cap?.reason === 'unverified' && !noNetworkProbe && !visibleIncomplete) {
     const capHintKey = onlyHealthyLocalGwUpstream
       ? (report.mode === 'proxy' || report.mode === 'tun'
-          ? 'cap_unverified_proxy_upstream'
+          ? (agentMode ? 'cap_unverified_agent_proxy_upstream' : 'cap_unverified_proxy_upstream')
           : 'cap_unverified_upstream')
       : (report.mode === 'proxy' || report.mode === 'tun'
-          ? 'cap_unverified_proxy'
+          ? (agentMode ? 'cap_unverified_agent_proxy' : 'cap_unverified_proxy')
           : 'cap_unverified_generic');
     const capHintLines = wrapText(t.coverage[capHintKey] || t.coverage.cap_unverified_generic, INNER_WIDTH - 2);
     for (let i = 0; i < capHintLines.length; i++) {
@@ -284,7 +289,7 @@ export function renderTerminalReport(report, options = {}) {
   if (!report.offline) {
     if (ipv6.skipped) {
       ipv6Status = 'skip';
-      ipv6Val = t.labels.ipv6ProxySkipped;
+      ipv6Val = agentMode ? t.labels.ipv6AgentSkipped : t.labels.ipv6ProxySkipped;
     } else if (ipv6.reachable) {
       ipv6Val = `${ipv6.ip} (${ipv6.countryCode || '?'})`;
     } else if (ipv6.code === 'ipv6_local_enabled') {
@@ -499,7 +504,7 @@ export function renderTerminalReport(report, options = {}) {
 
   // Footer
   lines.push(midBorder);
-  pushLine(s.dim(truncateToWidth(t.footer, INNER_WIDTH)));
+  pushLine(s.dim(truncateToWidth(agentMode ? t.agentFooter : t.footer, INNER_WIDTH)));
   lines.push(botBorder);
 
   return lines.join('\n');

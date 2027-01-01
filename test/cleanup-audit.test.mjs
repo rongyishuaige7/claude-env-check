@@ -25,6 +25,8 @@ test('runCleanupAudit detects temp-home residue, personal backup targets, proces
         ANTHROPIC_API_KEY: secretKeyVal,
         CLAUDE_CODE_USE_BEDROCK: '1',
         CLAUDE_ENV_CHECK_ARGS: '--cleanup-check',
+        CLAUDE_ENV_CHECK_AGENT: '1',
+        CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1',
         PATH: '/usr/bin',
       },
       execFile: async () => ({
@@ -271,6 +273,8 @@ test('v0.6.0 detects Chromium 96+ Electron Network/*, backup/history files, pers
         `export ANTHROPIC_API_KEY="${rcSecret}"`,
         'export NODE_TLS_REJECT_UNAUTHORIZED=0',
         'export CLAUDE_ENV_CHECK_ARGS="--en"',
+        'export CLAUDE_ENV_CHECK_AGENT="1"',
+        'export CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY="1"',
       ].join('\n'),
       'utf8'
     );
@@ -308,7 +312,7 @@ test('v0.6.0 detects Chromium 96+ Electron Network/*, backup/history files, pers
     assert.ok(rcNames.includes('~/.zshrc:ANTHROPIC_API_KEY'));
     assert.ok(rcNames.includes('~/.zshrc:NODE_TLS_REJECT_UNAUTHORIZED'));
     assert.ok(rcNames.includes('~/.config/fish/config.fish:CLAUDE_CODE_USE_BEDROCK'));
-    assert.ok(!rcNames.some((x) => x.includes('ANTHROPIC_COMMENTED') || x.includes('ANTHROPIC_UNSET') || x.includes('CLAUDE_ENV_CHECK_ARGS')));
+    assert.ok(!rcNames.some((x) => x.includes('ANTHROPIC_COMMENTED') || x.includes('ANTHROPIC_UNSET') || x.includes('CLAUDE_ENV_CHECK_')));
 
     assert.deepEqual(audit.browserAdvisory.singleProfileBrowsers, ['Chrome']);
     assert.deepEqual(audit.browserAdvisory.antiDetectApps, ['AdsPower']);

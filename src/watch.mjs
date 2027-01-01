@@ -122,17 +122,20 @@ export async function runWatchMode(options = {}, deps = {}) {
   const {
     full = false,
     tun = false,
+    agentMode = false,
     intervalSec = 3,
     count = 0,
     timeoutMs = 4000,
-    maskIp = true,
+    maskIp: requestedMaskIp = true,
     lang = 'zh',
     noColor = Boolean(process.env.NO_COLOR),
     json = false,
   } = options;
 
+  if (agentMode && full) throw new Error('--full is blocked in --agent mode');
   if (options.offline) throw new Error('--watch conflicts with --offline');
   if (tun && full) throw new Error('--tun conflicts with --full');
+  const maskIp = agentMode ? true : requestedMaskIp;
   const log = deps.log || ((line) => console.log(line));
   const styler = createStyler(!noColor);
   const t = getMessages(lang).watch;

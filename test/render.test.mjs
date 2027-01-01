@@ -615,3 +615,83 @@ test('v0.7.0 renders unverified 85 cap, relay VPS 60 cap, and 55 high_risk heavy
     for (const [idx, line] of out.split('\n').entries()) assert.equal(displayWidth(line), 74, `host55 ${lang} line ${idx + 1}`);
   }
 });
+
+test('agentMode terminal rendering strips all --full lures and maintains exact 74-col box width in zh and en', () => {
+  const skippedTun = {
+    ...sampleRiskReport,
+    mode: 'proxy',
+    agentMode: true,
+    scored: false,
+    score: null,
+    grade: 'unscored',
+    coverage: { complete: false, missing: ['web_trace', 'api_trace', 'connectivity'], skipped: ['direct', 'ipv6', 'local_dns', 'web', 'api'] },
+    checks: {
+      ...sampleRiskReport.checks,
+      egress: { offline: false, status: 'info', activeSource: 'unverified', active: null, direct: null },
+      ipv6: { reachable: false, status: 'info', code: 'unverified', skipped: true },
+      proxy: {
+        status: 'info',
+        code: 'unverified',
+        tunActive: true,
+        config: { system: { enabled: false, url: null }, env: { enabled: false, primary: null } },
+      },
+      dns: { status: 'info', endpoints: [], hasFakeIp: false, hasHijack: false, maxRttMs: 0 },
+      env: { localTimezone: 'Asia/Shanghai', localLocale: 'zh-CN', timezoneMismatch: false, status: 'pass' },
+      residue: { status: 'pass', hasResidue: false, highRiskCount: 0, summaryTags: [] },
+    },
+    findings: [],
+  };
+
+  const skippedNoProxy = {
+    ...skippedTun,
+    checks: { ...skippedTun.checks, proxy: { ...skippedTun.checks.proxy, tunActive: false } },
+  };
+
+  const cap85Agent = {
+    ...skippedTun,
+    scored: true,
+    score: 85,
+    grade: 'low_risk',
+    scoreCap: { value: 85, reason: 'unverified' },
+    coverage: { complete: true, missing: [], skipped: ['direct', 'ipv6', 'local_dns'] },
+    checks: {
+      ...skippedTun.checks,
+      egress: {
+        offline: false,
+        status: 'pass',
+        activeSource: 'env_proxy',
+        active: { ok: true, evidence: 'verified', ip: '73.15.*.*', countryCode: 'US', colo: 'SJC', asn: 'AS7922', org: 'Comcast', regionStatus: 'supported', asnProfile: { type: 'residential' } },
+      },
+      proxy: { status: 'pass', code: 'aligned', tunActive: false, config: { system: { enabled: false, url: null }, env: { enabled: true, primary: 'http://127.0.0.1:7890' } } },
+      dns: { status: 'pass', hasFakeIp: false, hasHijack: false, endpoints: [{ host: 'claude.ai', reachable: true, timingMs: 110 }, { host: 'api.anthropic.com', reachable: true, timingMs: 125 }] },
+    },
+  };
+
+  const cap85AgentGw = {
+    ...cap85Agent,
+    coverage: { complete: false, missing: ['upstream'], skipped: ['direct', 'ipv6', 'local_dns'] },
+    checks: {
+      ...cap85Agent.checks,
+      env: {
+        ...cap85Agent.checks.env,
+        claudeCode: { baseUrlKind: 'local_gateway', activeBaseUrl: 'http://127.0.0.1:15721', localGatewayReachable: true },
+      },
+    },
+  };
+
+  for (const [label, rep] of [
+    ['skippedTun', skippedTun],
+    ['skippedNoProxy', skippedNoProxy],
+    ['cap85Agent', cap85Agent],
+    ['cap85AgentGw', cap85AgentGw],
+  ]) {
+    for (const lang of ['zh', 'en']) {
+      const out = renderTerminalReport(rep, { lang, noColor: true });
+      assert.ok(!out.includes('--full'), `agentMode ${label} (${lang}) must NOT contain --full:\n${out}`);
+      assert.ok(out.includes('--agent'), `agentMode ${label} (${lang}) must show --agent footer:\n${out}`);
+      for (const [idx, line] of out.split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `agentMode ${label} (${lang}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+  }
+});

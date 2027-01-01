@@ -18,7 +18,8 @@ English | [简体中文](./README.md)
 | Default `proxy` | Probes external sites strictly through explicit shell/system proxies. When no explicit proxy is configured, external probes are skipped to prevent direct leaks (even if a TUN route is present; JSON emits `scored: false, score: null` and terminal renders `-- / 100`). Proxy failures or PAC alone never fall back to direct requests. |
 | `--tun` | Explicitly opts in to probing via a full-default TUN route (default or paired `0/1 + 128/1` split-default; Fake-IP-only `198.18.0.0/15` routes are rejected). Pins all non-IPv6 probes to IPv4 and skips direct/IPv6/local DNS; also supported with `--watch --tun`. |
 | `--offline` | Reads local settings, routes and interface state. Sends no probe requests, including to local gateways. Incompatible with `--watch`, `--tun`, and `--full`. |
-| `--full` | Also allows IPv4 and IPv6 requests outside explicit proxies, local target lookups and a DNS resolver check. **This may expose your public IP and DNS resolver.** |
+| `--full` | Also allows IPv4 and IPv6 requests outside explicit proxies, local target lookups and a DNS resolver check. **This may expose your public IP and DNS resolver.** Requires an interactive TTY by default and exits `2` in non-interactive shells to prevent automated tools from leaking real IPs (CI harnesses can opt in with `CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY=1`). |
+| `--agent` | Safe read-only AI-agent mode (or `CLAUDE_ENV_CHECK_AGENT=1`). Hard-blocks `--full` and `--show-ip` with exit code `2` (overrides all env vars), enforces IP masking, removes all `--full` prompts from help and reports, and adds `agentMode` / `agentGuidance` to JSON output. See [SKILL.md](./SKILL.md). |
 
 Default mode skips direct probes, external IPv6 checks and local lookups of target domains. Connecting to a proxy by hostname may require local DNS. System routes, proxy rules and upstream services still determine where traffic goes.
 
@@ -120,7 +121,8 @@ In this [simulated case](./test/scenarios.json), the checker has only a third-pa
 
 | Flag | Effect |
 | --- | --- |
-| `--offline`, `--tun`, `--full` | Select local-only checks, explicitly opt in to full-default TUN probing, or permit direct probes. Mutually exclusive. |
+| `--offline`, `--tun`, `--full` | Select local-only checks, explicitly opt in to full-default TUN probing, or permit direct probes. Mutually exclusive. `--full` requires an interactive TTY (exits `2` otherwise unless `CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY=1` is set). |
+| `--agent` | Safe AI-agent read-only mode (or `CLAUDE_ENV_CHECK_AGENT=1`): hard-blocks `--full` / `--show-ip` (exit `2`), enforces IP masking, and strips `--full` hints. See [SKILL.md](./SKILL.md). |
 | `--watch`, `--interval <sec>`, `--count <n>` | Poll every 1–60 seconds, default 3. Count ranges from 0 to 10000. The default of 0 runs until stopped. |
 | `--cleanup-check`, `--residue` | Run the local audit only. Incompatible with `--watch`. |
 | `--strict` | A normal check exits 1 on high risk, a failed finding or missing key evidence. Offline checks lack network evidence. Watch exits 1 on a leak or probe error. Drift alone does not trigger it. An audit exits 1 for residue or incomplete checks. |

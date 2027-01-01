@@ -56,6 +56,7 @@ function sanitizeProxyConfig(proxyConfig) {
  *   offline?: boolean,
  *   tun?: boolean,
  *   full?: boolean,
+ *   agentMode?: boolean,
  *   maskIp?: boolean,
  *   timeoutMs?: number,
  * }} [options]
@@ -66,12 +67,15 @@ export async function runEnvCheck(options = {}, deps = {}) {
     offline = false,
     tun = false,
     full = false,
-    maskIp: shouldMaskIp = true,
+    agentMode = false,
+    maskIp: requestedMaskIp = true,
     timeoutMs = 5000,
   } = options;
 
+  if (agentMode && full) throw new Error('--full is blocked in --agent mode');
   if (offline && (full || tun)) throw new Error('--offline conflicts with --full and --tun');
   if (tun && full) throw new Error('--tun conflicts with --full');
+  const shouldMaskIp = agentMode ? true : requestedMaskIp;
   const mode = offline ? 'offline' : full ? 'full' : tun ? 'tun' : 'proxy';
   const proxyConfig = await detectProxyConfig(deps);
   const hasExplicitProxy = Boolean(proxyConfig.env.rawPrimary || proxyConfig.system.rawUrl);
@@ -231,6 +235,25 @@ export async function runEnvCheck(options = {}, deps = {}) {
     return f;
   });
 
+  let agentGuidance = null;
+  if (agentMode) {
+    if (!offline && !egress.active?.ok) {
+      if (mode === 'tun' && !tunActive) {
+        agentGuidance =
+          'No full-default TUN route detected (Fake-IP-only route is unsafe). Ask the user to enable full TUN or configure an explicit proxy. Never run direct probes or external curl/fetch checks.';
+      } else if (tunActive) {
+        agentGuidance =
+          'Default TUN route detected; network probes skipped to prevent direct leaks. Ask the user to confirm full TUN before re-running with --agent --tun --json. Never run direct probes or external curl/fetch checks.';
+      } else {
+        agentGuidance =
+          'No explicit proxy detected; network probes skipped to prevent direct leaks. Ask the user to configure an explicit proxy (or confirm full TUN before --agent --tun --json). Never run direct probes or external curl/fetch checks.';
+      }
+    } else {
+      agentGuidance =
+        'Safe read-only agent mode: direct IP/DNS probes and unmasked IPs are disabled. Do not run external curl/fetch probes or destructive cleanup commands automatically.';
+    }
+  }
+
   return {
     version: pkg.version,
     timestamp: new Date().toISOString(),
@@ -238,6 +261,7 @@ export async function runEnvCheck(options = {}, deps = {}) {
     nodeVersion: process.version,
     offline,
     mode,
+    ...(agentMode ? { agentMode: true, agentGuidance } : {}),
     coverage,
     masked: shouldMaskIp,
     scored,

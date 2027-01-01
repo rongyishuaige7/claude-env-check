@@ -23,6 +23,10 @@ export const en = {
     cap_unverified_proxy_upstream: 'Default mode skips IPv6/DNS and local gateway upstream is opaque; capped at 85 (--full cannot verify gateway upstream).',
     cap_unverified_upstream: 'Local gateway upstream is opaque; score capped at 85.',
     cap_unverified_generic: 'Some critical checks remain unverified; score capped at 85.',
+    hint_agent_tun: 'Default TUN route detected; network probes skipped to prevent leaks. Ask the user to confirm full TUN before adding --tun; never run direct or custom external probes.',
+    hint_agent_no_proxy: 'No explicit proxy detected; network probes skipped to prevent leaks. Ask the user to configure a proxy (or confirm full TUN before --tun); never run direct or custom external probes.',
+    cap_unverified_agent_proxy: 'Safe proxy mode skips direct/IPv6/local DNS (capped at 85; direct probes are disabled in --agent mode).',
+    cap_unverified_agent_proxy_upstream: 'Safe proxy mode skips IPv6/DNS and local gateway upstream is opaque (capped at 85; direct probes are disabled in --agent mode).',
   },
   grades: {
     unscored: 'Unscored',
@@ -63,6 +67,7 @@ export const en = {
     residueActive: (n) => `${n} traces (active ok; audit to switch)`,
     residueHeavy: (n) => `${n} multi-surface traces (-10)`,
     ipv6ProxySkipped: 'Skipped in proxy mode (--full)',
+    ipv6AgentSkipped: 'Skipped in agent mode (no direct)',
     clockOk: 'UTC OK',
     auxOkTag: 'aux OK',
     residueTags: {
@@ -101,6 +106,8 @@ export const en = {
     'OS timezone/locale differences are harmless — no clock changes or account warm-up needed. Prefer a clean standard browser Profile (avoid anti-detect browsers) and never share Cookies or Org IDs.',
   footer:
     '--full IPv6/DNS · --cleanup-check residue · --watch monitor · --zh',
+  agentFooter:
+    '--agent safe read-only · --cleanup-check residue · --offline · --zh',
   findings: {
     egress_probe_failed: {
       title: 'Could not determine public egress IP',

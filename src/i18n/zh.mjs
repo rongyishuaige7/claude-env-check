@@ -23,6 +23,10 @@ export const zh = {
     cap_unverified_proxy_upstream: '默认跳过 IPv6/DNS 且本地网关上游不可见，总分封顶 85（--full 仅补查泄露，无法核验网关上游）',
     cap_unverified_upstream: '本地网关上游链路不可见，总分封顶 85（实际出口取决于网关配置）',
     cap_unverified_generic: '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认',
+    hint_agent_tun: '检测到默认 TUN 路由；安全模式已跳过联网防裸连。如需检测全局 TUN，请先询问用户确认后再加 --tun，禁止直连或自行发起外部探测',
+    hint_agent_no_proxy: '未检测到显式代理，已跳过联网防裸连；请引导用户配置显式代理（或确认全局 TUN 后再加 --tun），禁止直连或自行发起外部探测',
+    cap_unverified_agent_proxy: '安全代理模式跳过直连/IPv6/本地 DNS，总分封顶 85（--agent 模式下禁止直连探测）',
+    cap_unverified_agent_proxy_upstream: '安全代理模式跳过 IPv6/DNS 且本地网关上游不可见，总分封顶 85（--agent 模式下禁止直连探测）',
   },
   grades: {
     unscored: '未测网络',
@@ -63,6 +67,7 @@ export const zh = {
     residueActive: (n) => `${n} 项（在用无需处理，换号需清场）`,
     residueHeavy: (n) => `${n} 项多维宿主机残留 (-10)`,
     ipv6ProxySkipped: '安全模式跳过（加 --full 排查）',
+    ipv6AgentSkipped: '安全模式跳过（禁止直连探测）',
     clockOk: 'UTC 时钟正常',
     auxOkTag: '附属域OK',
     residueTags: {
@@ -101,6 +106,8 @@ export const zh = {
     '时区/语言差异不影响使用，无需改系统时间或“养号”；请用原版浏览器 + 独立 Profile（勿用反指纹浏览器），勿向第三方提交 Cookie 或 Org ID。',
   footer:
     '--full 查IPv6/DNS泄露 · --cleanup-check 换号清场 · --watch 监控 · --en',
+  agentFooter:
+    '--agent 安全只读 · --cleanup-check 换号清场 · --offline 离线 · --en',
   findings: {
     egress_probe_failed: {
       title: '无法探测当前出口 IP',

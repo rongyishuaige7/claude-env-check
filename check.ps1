@@ -25,6 +25,8 @@ function Invoke-ClaudeEnvCheck {
   $JsonMode = $false
   $NoColor = [bool]$env:NO_COLOR
   $MaskIp = $true
+  $ShowIpExplicit = $false
+  $AgentMode = [bool]($env:CLAUDE_ENV_CHECK_AGENT -and ($env:CLAUDE_ENV_CHECK_AGENT.Trim() -match '^(?i)(1|true|yes)$'))
   $Offline = $false
   $TunMode = $false
   $Full = $false
@@ -35,6 +37,8 @@ function Invoke-ClaudeEnvCheck {
   $WatchIntervalSec = 3
   $WatchCount = 0
   $CleanupMode = $false
+  $HelpMode = $false
+  $VersionMode = $false
 
   $argList = @()
   if ($RawArgs) { $argList += $RawArgs }
@@ -60,7 +64,8 @@ function Invoke-ClaudeEnvCheck {
       '^(--json|-Json)$'       { $JsonMode = $true; continue }
       '^(--no-color|-NoColor)$'{ $NoColor = $true; continue }
       '^(--mask-ip|-MaskIp)$'  { $MaskIp = $true; continue }
-      '^(--show-ip|--full-ip|-ShowIp)$' { $MaskIp = $false; continue }
+      '^(--show-ip|--full-ip|-ShowIp)$' { $MaskIp = $false; $ShowIpExplicit = $true; continue }
+      '^(--agent|-Agent)$' { $AgentMode = $true; continue }
       '^(--tun|-Tun)$' { $TunMode = $true; continue }
       '^(--full|-Full)$' { $Full = $true; continue }
       '^(--offline|-Offline)$' { $Offline = $true; continue }
@@ -91,21 +96,74 @@ function Invoke-ClaudeEnvCheck {
         }
         $TimeoutMs = $ms; $TimeoutExplicit = $true; continue
       }
-      '^(-h|--help|-Help)$' {
-        if ($Lang -eq 'en') {
-          Write-Host "claude-env-check v$Version`nUsage: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`nFlags: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --tun, --full, --offline, --strict, --timeout <ms>, --watch, --interval <s>, --count <n>, --cleanup-check"
-        } else {
-          Write-Host (_U "claude-env-check v$Version`n\u7528\u6cd5: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`n\u53c2\u6570: --en, --zh, --json, --no-color, --mask-ip, --show-ip, --tun, --full, --offline, --strict, --timeout <ms>, --watch, --interval <\u79d2>, --count <\u6b21>, --cleanup-check")
-        }
-        return
-      }
-      '^(-v|--version|-Version)$' { Write-Host $Version; return }
+      '^(-h|--help|-Help)$' { $HelpMode = $true; continue }
+      '^(-v|--version|-Version)$' { $VersionMode = $true; continue }
       default { throw "Unknown option: $a" }
     }
   }
 
+  if ($VersionMode) { Write-Host $Version; return }
+  if ($HelpMode) {
+    $flagsEn = if ($AgentMode) {
+      '--en, --zh, --json, --no-color, --mask-ip, --agent, --tun, --offline, --strict, --timeout <ms>, --watch, --interval <s>, --count <n>, --cleanup-check'
+    } else {
+      '--en, --zh, --json, --no-color, --mask-ip, --show-ip, --agent, --tun, --full, --offline, --strict, --timeout <ms>, --watch, --interval <s>, --count <n>, --cleanup-check'
+    }
+    $flagsZh = if ($AgentMode) {
+      '--en, --zh, --json, --no-color, --mask-ip, --agent, --tun, --offline, --strict, --timeout <ms>, --watch, --interval <\u79d2>, --count <\u6b21>, --cleanup-check'
+    } else {
+      '--en, --zh, --json, --no-color, --mask-ip, --show-ip, --agent, --tun, --full, --offline, --strict, --timeout <ms>, --watch, --interval <\u79d2>, --count <\u6b21>, --cleanup-check'
+    }
+    if ($Lang -eq 'en') {
+      Write-Host "claude-env-check v$Version`nUsage: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`nFlags: $flagsEn"
+    } else {
+      Write-Host (_U "claude-env-check v$Version`n\u7528\u6cd5: irm https://raw.githubusercontent.com/rongyishuaige7/claude-env-check/main/check.ps1 | iex`n\u53c2\u6570: $flagsZh")
+    }
+    return
+  }
+
+  if ($AgentMode) {
+    if ($Full) {
+      $msg = if ($Lang -eq 'en') {
+        'Policy error: --full is blocked in --agent mode to prevent direct IP/DNS leaks. Ask the user to run in an interactive terminal if a full leak audit is needed.'
+      } else {
+        (_U 'Policy error: --agent \u6a21\u5f0f\u4e0b\u7981\u6b62\u4f7f\u7528 --full\uff0c\u4ee5\u9632\u76f4\u8fde\u6cc4\u9732\u771f\u5b9e IP/DNS\u3002\u5982\u9700\u5b8c\u6574\u6cc4\u9732\u6392\u67e5\uff0c\u8bf7\u7531\u7528\u6237\u5728\u4ea4\u4e92\u7ec8\u7aef\u624b\u52a8\u6267\u884c\u3002')
+      }
+      [Console]::Error.WriteLine($msg)
+      exit 2
+    }
+    if ($ShowIpExplicit) {
+      $msg = if ($Lang -eq 'en') {
+        'Policy error: --show-ip is blocked in --agent mode; IP masking is enforced.'
+      } else {
+        (_U 'Policy error: --agent \u6a21\u5f0f\u4e0b\u7981\u6b62\u4f7f\u7528 --show-ip\uff0c\u5df2\u5f3a\u5236\u5f00\u542f IP \u8131\u654f\u906e\u7f69\u3002')
+      }
+      [Console]::Error.WriteLine($msg)
+      exit 2
+    }
+    $MaskIp = $true
+  }
+
   if ($Offline -and ($Full -or $WatchMode -or $TunMode)) { throw '--offline conflicts with --watch, --full, and --tun' }
   if ($TunMode -and $Full) { throw '--tun conflicts with --full' }
+  if ($WatchMode -and $CleanupMode) {
+    throw "Error: --watch and --cleanup-check cannot be combined"
+  }
+  if ($Full) {
+    $isInteractiveTty = $false
+    try {
+      $isInteractiveTty = (-not [Console]::IsInputRedirected) -or (-not [Console]::IsOutputRedirected) -or (-not [Console]::IsErrorRedirected)
+    } catch { $isInteractiveTty = $false }
+    if (-not $isInteractiveTty -and $env:CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY -ne '1') {
+      $msg = if ($Lang -eq 'en') {
+        'Policy error: --full requires an interactive terminal (TTY) to prevent automated tools from triggering direct IP/DNS leaks. Run interactively, or use default proxy / --offline / --tun mode.'
+      } else {
+        (_U 'Policy error: --full \u9700\u8981\u5728\u4ea4\u4e92\u7ec8\u7aef\uff08TTY\uff09\u4e2d\u8fd0\u884c\uff0c\u4ee5\u9632\u81ea\u52a8\u5316\u811a\u672c\u6216\u4ee3\u7406\u5de5\u5177\u8bef\u89e6\u53d1\u76f4\u8fde\u6cc4\u9732\u3002\u8bf7\u5728\u4ea4\u4e92\u7ec8\u7aef\u624b\u52a8\u6267\u884c\uff0c\u6216\u6539\u7528\u9ed8\u8ba4\u663e\u5f0f\u4ee3\u7406 / --offline / --tun \u6a21\u5f0f\u3002')
+      }
+      [Console]::Error.WriteLine($msg)
+      exit 2
+    }
+  }
   $modeName = if ($Offline) { 'offline' } elseif ($Full) { 'full' } elseif ($TunMode) { 'tun' } else { 'proxy' }
   if ($Full -and -not $JsonMode) {
     if ($Lang -eq 'en') { Write-Warning 'Direct probes may expose your real IP.' }
@@ -113,9 +171,6 @@ function Invoke-ClaudeEnvCheck {
   } elseif ($TunMode -and -not $JsonMode) {
     if ($Lang -eq 'en') { Write-Warning 'TUN mode sends IPv4 probes without an explicit proxy; ensure TUN remains active.' }
     else { Write-Warning (_U 'TUN \u6a21\u5f0f\u5c06\u7ecf\u7cfb\u7edf\u9ed8\u8ba4 TUN \u8def\u7531\u53d1\u8d77 IPv4 \u63a2\u6d4b\uff08\u65e0\u663e\u5f0f\u4ee3\u7406\uff09\uff0c\u8bf7\u786e\u8ba4 TUN \u4fdd\u6301\u5f00\u542f\u3002') }
-  }
-  if ($WatchMode -and $CleanupMode) {
-    throw "Error: --watch and --cleanup-check cannot be combined"
   }
 
   $FastTimeoutMs = [math]::Min($TimeoutMs, 3000)
@@ -836,7 +891,7 @@ function Invoke-ClaudeEnvCheck {
     # Key-name-only scan: never read .Value
     $envKeys = @()
     try {
-      $envKeys = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ANTHROPIC_|CLAUDE_)' -and $_.Name -ne 'CLAUDE_ENV_CHECK_ARGS' } | Select-Object -ExpandProperty Name | Sort-Object -Unique)
+      $envKeys = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^(ANTHROPIC_|CLAUDE_)' -and $_.Name -notmatch '^CLAUDE_ENV_CHECK_' } | Select-Object -ExpandProperty Name | Sort-Object -Unique)
     } catch { $auditMissing += 'env' }
 
     # Persistent shell profile & Windows User/Machine Registry env var NAMES ONLY (never capture values)
@@ -859,7 +914,7 @@ function Invoke-ClaudeEnvCheck {
         if ($tr -match '(?i)^(?:\$env:((?:ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)\s*=|.*SetEnvironmentVariable\s*\(\s*[''"]((?:ANTHROPIC|CLAUDE)_[A-Za-z0-9_]+|NODE_TLS_REJECT_UNAUTHORIZED)[''"])') {
           $vName = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
         }
-        if ($vName -and $vName -ne 'CLAUDE_ENV_CHECK_ARGS') {
+        if ($vName -and $vName -notmatch '^CLAUDE_ENV_CHECK_') {
           $dk = "$($pf.disp):$vName"
           if (-not $seenShellVar.ContainsKey($dk)) {
             $seenShellVar[$dk] = $true
@@ -873,7 +928,7 @@ function Invoke-ClaudeEnvCheck {
         $regKeys = @([Environment]::GetEnvironmentVariables($regScope.scope).Keys)
         foreach ($rk in $regKeys) {
           $ks = [string]$rk
-          if ($ks -match '^(ANTHROPIC_|CLAUDE_|NODE_TLS_REJECT_UNAUTHORIZED$)' -and $ks -ne 'CLAUDE_ENV_CHECK_ARGS') {
+          if ($ks -match '^(ANTHROPIC_|CLAUDE_|NODE_TLS_REJECT_UNAUTHORIZED$)' -and $ks -notmatch '^CLAUDE_ENV_CHECK_') {
             $dk = "$($regScope.label):$ks"
             if (-not $seenShellVar.ContainsKey($dk)) {
               $seenShellVar[$dk] = $true
@@ -931,7 +986,7 @@ function Invoke-ClaudeEnvCheck {
     $displayCount = if ($foundCount -gt 0) { $foundCount } else { $deep.highRiskCount }
     $isClean = ($foundCount -eq 0 -and $deep.highRiskCount -eq 0 -and $auditMissing.Count -eq 0)
     if ($JsonMode) {
-      @{
+      $cleanupPayload = @{
         version = $Version
         timestamp = (Get-Date).ToUniversalTime().ToString('o')
         platform = 'win32'
@@ -954,7 +1009,9 @@ function Invoke-ClaudeEnvCheck {
         backupRecommended = @($backups)
         backupReminders = @($backups)
         envVarNames = @($envKeys)
-      } | ConvertTo-Json -Depth 6
+      }
+      if ($AgentMode) { $cleanupPayload['agentMode'] = $true }
+      $cleanupPayload | ConvertTo-Json -Depth 6
       if ($Strict -and -not $isClean) { exit 1 }
       return
     }
@@ -2471,6 +2528,20 @@ function Invoke-ClaudeEnvCheck {
       }
       findings = @($script:findings)
     }
+    if ($AgentMode) {
+      $payload['agentMode'] = $true
+      $agMsg = 'Safe read-only agent mode: direct IP/DNS probes and unmasked IPs are disabled. Do not run external curl/fetch probes or destructive cleanup commands automatically.'
+      if (-not $Offline -and -not $activeEgress.ok) {
+        if ($modeName -eq 'tun' -and -not $tunActive) {
+          $agMsg = 'No full-default TUN route detected (Fake-IP-only route is unsafe). Ask the user to enable full TUN or configure an explicit proxy. Never run direct probes or external curl/fetch checks.'
+        } elseif ($tunActive) {
+          $agMsg = 'Default TUN route detected; network probes skipped to prevent direct leaks. Ask the user to confirm full TUN before re-running with --agent --tun --json. Never run direct probes or external curl/fetch checks.'
+        } else {
+          $agMsg = 'No explicit proxy detected; network probes skipped to prevent direct leaks. Ask the user to configure an explicit proxy (or confirm full TUN before --agent --tun --json). Never run direct probes or external curl/fetch checks.'
+        }
+      }
+      $payload['agentGuidance'] = $agMsg
+    }
     $payload | ConvertTo-Json -Depth 6
     if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail -or -not $coverage.complete)) { exit 1 }
     return
@@ -2548,6 +2619,10 @@ function Invoke-ClaudeEnvCheck {
     cap_unverified_proxy_upstream = @('Default mode skips IPv6/DNS and local gateway upstream is opaque; capped at 85 (--full cannot verify gateway upstream).', '\u9ed8\u8ba4\u8df3\u8fc7 IPv6/DNS \u4e14\u672c\u5730\u7f51\u5173\u4e0a\u6e38\u4e0d\u53ef\u89c1\uff0c\u603b\u5206\u5c01\u9876 85\uff08--full \u4ec5\u8865\u67e5\u6cc4\u9732\uff0c\u65e0\u6cd5\u6838\u9a8c\u7f51\u5173\u4e0a\u6e38\uff09')
     cap_unverified_upstream = @('Local gateway upstream is opaque; score capped at 85.', '\u672c\u5730\u7f51\u5173\u4e0a\u6e38\u94fe\u8def\u4e0d\u53ef\u89c1\uff0c\u603b\u5206\u5c01\u9876 85\uff08\u5b9e\u9645\u51fa\u53e3\u53d6\u51b3\u4e8e\u7f51\u5173\u914d\u7f6e\uff09')
     cap_unverified_generic = @('Some critical checks remain unverified; score capped at 85.', '\u90e8\u5206\u5173\u952e\u9879\u672a\u80fd\u6838\u9a8c\uff0c\u603b\u5206\u4e0a\u9650\u5c01\u9876 85\uff1b\u8bf7\u8865\u5168\u6838\u9a8c\u540e\u518d\u786e\u8ba4')
+    hint_agent_tun = @('Default TUN route detected; network probes skipped to prevent leaks. Ask the user to confirm full TUN before adding --tun; never run direct or custom external probes.', '\u68c0\u6d4b\u5230\u9ed8\u8ba4 TUN \u8def\u7531\uff1b\u5b89\u5168\u6a21\u5f0f\u5df2\u8df3\u8fc7\u8054\u7f51\u9632\u88f8\u8fde\u3002\u5982\u9700\u68c0\u6d4b\u5168\u5c40 TUN\uff0c\u8bf7\u5148\u8be2\u95ee\u7528\u6237\u786e\u8ba4\u540e\u518d\u52a0 --tun\uff0c\u7981\u6b62\u76f4\u8fde\u6216\u81ea\u884c\u53d1\u8d77\u5916\u90e8\u63a2\u6d4b')
+    hint_agent_no_proxy = @('No explicit proxy detected; network probes skipped to prevent leaks. Ask the user to configure a proxy (or confirm full TUN before --tun); never run direct or custom external probes.', '\u672a\u68c0\u6d4b\u5230\u663e\u5f0f\u4ee3\u7406\uff0c\u5df2\u8df3\u8fc7\u8054\u7f51\u9632\u88f8\u8fde\uff1b\u8bf7\u5f15\u5bfc\u7528\u6237\u914d\u7f6e\u663e\u5f0f\u4ee3\u7406\uff08\u6216\u786e\u8ba4\u5168\u5c40 TUN \u540e\u518d\u52a0 --tun\uff09\uff0c\u7981\u6b62\u76f4\u8fde\u6216\u81ea\u884c\u53d1\u8d77\u5916\u90e8\u63a2\u6d4b')
+    cap_unverified_agent_proxy = @('Safe proxy mode skips direct/IPv6/local DNS (capped at 85; direct probes are disabled in --agent mode).', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\u8df3\u8fc7\u76f4\u8fde/IPv6/\u672c\u5730 DNS\uff0c\u603b\u5206\u5c01\u9876 85\uff08--agent \u6a21\u5f0f\u4e0b\u7981\u6b62\u76f4\u8fde\u63a2\u6d4b\uff09')
+    cap_unverified_agent_proxy_upstream = @('Safe proxy mode skips IPv6/DNS and local gateway upstream is opaque (capped at 85; direct probes are disabled in --agent mode).', '\u5b89\u5168\u4ee3\u7406\u6a21\u5f0f\u8df3\u8fc7 IPv6/DNS \u4e14\u672c\u5730\u7f51\u5173\u4e0a\u6e38\u4e0d\u53ef\u89c1\uff0c\u603b\u5206\u5c01\u9876 85\uff08--agent \u6a21\u5f0f\u4e0b\u7981\u6b62\u76f4\u8fde\u63a2\u6d4b\uff09')
   }
   # END GENERATED coverage
   function Coverage-Label([string]$key) {
@@ -2624,13 +2699,13 @@ function Invoke-ClaudeEnvCheck {
   }
   Box-Line (C-Wrap '2' ("$(if($isEn){'Proxy State'}else{(_U '\u4ee3\u7406\u72b6\u6001')}): OS=$osDisp | ENV=$envDisp$tunPart$gwPart"))
   if ($modeName -in @('proxy', 'tun') -and -not $activeEgress.ok) {
-    $hintKey = if ($modeName -eq 'tun' -and -not $tunOn) { 'hint_tun_missing' } elseif ($tunOn) { 'hint_tun' } else { 'hint_no_proxy' }
+    $hintKey = if ($modeName -eq 'tun' -and -not $tunOn) { 'hint_tun_missing' } elseif ($tunOn) { if ($AgentMode) { 'hint_agent_tun' } else { 'hint_tun' } } else { if ($AgentMode) { 'hint_agent_no_proxy' } else { 'hint_no_proxy' } }
     Wrap-Emit (Coverage-Label $hintKey) ($INNER - 2) ((_U '\u25b8 ')) '  ' '36'
   } elseif ($scoreCap -and $scoreCap.reason -eq 'unverified' -and -not $noNetProbe -and -not $visIncomplete) {
     $capHintKey = if ($onlyLocalGwUpstream) {
-      if ($modeName -in @('proxy', 'tun')) { 'cap_unverified_proxy_upstream' } else { 'cap_unverified_upstream' }
+      if ($modeName -in @('proxy', 'tun')) { if ($AgentMode) { 'cap_unverified_agent_proxy_upstream' } else { 'cap_unverified_proxy_upstream' } } else { 'cap_unverified_upstream' }
     } elseif ($modeName -in @('proxy', 'tun')) {
-      'cap_unverified_proxy'
+      if ($AgentMode) { 'cap_unverified_agent_proxy' } else { 'cap_unverified_proxy' }
     } else {
       'cap_unverified_generic'
     }
@@ -2673,7 +2748,10 @@ function Invoke-ClaudeEnvCheck {
   $egressDedTag = if ($script:egressDeduction -gt 0) { " (-$($script:egressDeduction))" } else { '' }
   Box-Line (Row-Fmt $egressStatus $(if($isEn){'Egress IP & ASN'}else{(_U '\u51fa\u53e3\u5730\u533a\u4e0e\u5f52\u5c5e')}) $(if($Offline){$offlineLbl}elseif(-not $probeEnabled){Coverage-Label skipped}elseif($activeEgress.ok){(_U "$($activeEgress.cc) \u00b7 ${asnSp}$(Fmt-AsnType $activeEgress.asnType)$egressDedTag")}else{if($isEn){'Lookup failed'}else{(_U '\u63a2\u6d4b\u5931\u8d25')}}))
   $v6DispStatus = if ($modeName -in @('proxy', 'tun')) { 'skip' } else { $ipv6Status }
-  $v6Text = if ($modeName -in @('proxy', 'tun')) { if($isEn){'Skipped in proxy mode (--full)'}else{(_U '\u5b89\u5168\u6a21\u5f0f\u8df3\u8fc7\uff08\u52a0 --full \u6392\u67e5\uff09')} } elseif($Offline){
+  $v6Text = if ($modeName -in @('proxy', 'tun')) {
+    if ($AgentMode) { if($isEn){'Skipped in agent mode (no direct)'}else{(_U '\u5b89\u5168\u6a21\u5f0f\u8df3\u8fc7\uff08\u7981\u6b62\u76f4\u8fde\u63a2\u6d4b\uff09')} }
+    else { if($isEn){'Skipped in proxy mode (--full)'}else{(_U '\u5b89\u5168\u6a21\u5f0f\u8df3\u8fc7\uff08\u52a0 --full \u6392\u67e5\uff09')} }
+  } elseif($Offline){
     if($ipv6Code -eq 'ipv6_local_enabled'){if($isEn){'Local global IPv6 enabled (offline)'}else{(_U '\u672c\u5730\u7f51\u5361\u4ecd\u542f\u7528\u5168\u5c40 IPv6\uff08\u79bb\u7ebf\u68c0\u67e5\uff09')}}else{$offlineLbl}
   }elseif($ipv6Reachable){
     $v6CcDisp = if($ipv6Cc){$ipv6Cc}else{'?'}
@@ -2784,7 +2862,12 @@ function Invoke-ClaudeEnvCheck {
     Wrap-Emit $(if($isEn){'OS timezone/locale differences are harmless -- no clock changes or account warm-up needed. Prefer a clean standard browser Profile (avoid anti-detect browsers) and never share Cookies or Org IDs.'}else{(_U '\u65f6\u533a/\u8bed\u8a00\u5dee\u5f02\u4e0d\u5f71\u54cd\u4f7f\u7528\uff0c\u65e0\u9700\u6539\u7cfb\u7edf\u65f6\u95f4\u6216\u201c\u517b\u53f7\u201d\uff1b\u8bf7\u7528\u539f\u7248\u6d4f\u89c8\u5668 + \u72ec\u7acb Profile\uff08\u52ff\u7528\u53cd\u6307\u7eb9\u6d4f\u89c8\u5668\uff09\uff0c\u52ff\u5411\u7b2c\u4e09\u65b9\u63d0\u4ea4 Cookie \u6216 Org ID\u3002')}) $INNER '' '' '2'
   }
   Write-Host $mid
-  Box-Line (C-Wrap '2' $(if($isEn){(_U '--full IPv6/DNS \u00b7 --cleanup-check residue \u00b7 --watch monitor \u00b7 --zh')}else{(_U '--full \u67e5IPv6/DNS\u6cc4\u9732 \u00b7 --cleanup-check \u6362\u53f7\u6e05\u573a \u00b7 --watch \u76d1\u63a7 \u00b7 --en')}))
+  $footerLine = if ($AgentMode) {
+    if($isEn){(_U '--agent safe read-only \u00b7 --cleanup-check residue \u00b7 --offline \u00b7 --zh')}else{(_U '--agent \u5b89\u5168\u53ea\u8bfb \u00b7 --cleanup-check \u6362\u53f7\u6e05\u573a \u00b7 --offline \u79bb\u7ebf \u00b7 --en')}
+  } else {
+    if($isEn){(_U '--full IPv6/DNS \u00b7 --cleanup-check residue \u00b7 --watch monitor \u00b7 --zh')}else{(_U '--full \u67e5IPv6/DNS\u6cc4\u9732 \u00b7 --cleanup-check \u6362\u53f7\u6e05\u573a \u00b7 --watch \u76d1\u63a7 \u00b7 --en')}
+  }
+  Box-Line (C-Wrap '2' $footerLine)
   Write-Host $bot
 
   if ($Strict -and ($grade -eq 'high_risk' -or $script:hasFail -or -not $coverage.complete)) { exit 1 }

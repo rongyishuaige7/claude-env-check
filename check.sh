@@ -10,6 +10,8 @@ LANG_MODE="zh"
 JSON_MODE=0
 NO_COLOR_MODE=0
 MASK_IP_MODE=1
+SHOW_IP_EXPLICIT=0
+AGENT_MODE=0
 OFFLINE_MODE=0
 TUN_MODE=0
 FULL_MODE=0
@@ -20,9 +22,16 @@ WATCH_MODE=0
 WATCH_INTERVAL=3
 WATCH_COUNT=0
 CLEANUP_MODE=0
+HELP_MODE=0
+VERSION_MODE=0
 
 if [ -n "${NO_COLOR:-}" ]; then
   NO_COLOR_MODE=1
+fi
+if [ -n "${CLAUDE_ENV_CHECK_AGENT:-}" ]; then
+  case "$(printf '%s' "$CLAUDE_ENV_CHECK_AGENT" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+    1|true|yes) AGENT_MODE=1 ;;
+  esac
 fi
 
 usage() {
@@ -41,10 +50,17 @@ Options:
   --lang <zh|en>   Set output language
   --json           Output machine-readable JSON report
   --no-color       Disable ANSI colors
+EOF
+    if [ "$AGENT_MODE" -ne 1 ]; then
+      cat <<EOF
   --show-ip        Show full unmasked IP addresses (IPs are masked by default)
+  --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only; interactive TTY required)
+EOF
+    fi
+    cat <<EOF
   --mask-ip        Mask IP addresses (default behavior, kept for compatibility)
+  --agent          Safe AI-agent mode (blocks direct probes & unmasked IPs, exit 2 on violation)
   --tun            Allow IPv4 probes via active full-default TUN (skips IPv6/local DNS)
-  --full           Allow direct IPv4/IPv6 and DNS (default: explicit proxy only)
   --offline        Run local-only checks without external network requests
   --strict         Exit 1 on high risk, failed or incomplete checks
   --timeout <ms>   Probe timeout in milliseconds (default: 5000)
@@ -70,10 +86,17 @@ Claude 网页版 / 桌面端 / Claude Code 本地网络与环境防封体检脚�
   --lang <zh|en>   指定输出语言
   --json           输出 JSON 格式体检数据
   --no-color       关闭终端 ANSI 彩色输出
+EOF
+    if [ "$AGENT_MODE" -ne 1 ]; then
+      cat <<EOF
   --show-ip        显示完整公网 IP 明文（默认已自动遮罩）
+  --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理；需交互终端）
+EOF
+    fi
+    cat <<EOF
   --mask-ip        对输出中的 IP 进行部分遮罩（默认已开启）
+  --agent          安全代理/自动化只读模式（硬拦截直连探测与明文 IP，违规返回 2）
   --tun            授权经活动默认 TUN 路由发起 IPv4 探测（仍跳过 IPv6/本地 DNS）
-  --full           允许直连和本地DNS，可能暴露真实IP（默认仅显式代理）
   --offline        离线模式（仅检查本地代理配置与环境变量，不联网）
   --strict         高风险、检测失败或关键证据不足时返回1
   --timeout <ms>   单次探测超时毫秒数（默认: 5000）
@@ -102,7 +125,8 @@ while [ "$#" -gt 0 ]; do
     --json) JSON_MODE=1 ;;
     --no-color) NO_COLOR_MODE=1 ;;
     --mask-ip) MASK_IP_MODE=1 ;;
-    --show-ip|--full-ip) MASK_IP_MODE=0 ;;
+    --show-ip|--full-ip) MASK_IP_MODE=0; SHOW_IP_EXPLICIT=1 ;;
+    --agent) AGENT_MODE=1 ;;
     --tun) TUN_MODE=1 ;;
     --full) FULL_MODE=1 ;;
     --offline) OFFLINE_MODE=1 ;;
@@ -165,12 +189,10 @@ while [ "$#" -gt 0 ]; do
       TIMEOUT_EXPLICIT=1
       ;;
     -h|--help)
-      usage
-      exit 0
+      HELP_MODE=1
       ;;
     -v|--version)
-      echo "$VERSION"
-      exit 0
+      VERSION_MODE=1
       ;;
     *)
       echo "Unknown option: $1" >&2
@@ -179,6 +201,35 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+
+if [ "$VERSION_MODE" -eq 1 ]; then
+  echo "$VERSION"
+  exit 0
+fi
+if [ "$HELP_MODE" -eq 1 ]; then
+  usage
+  exit 0
+fi
+
+if [ "$AGENT_MODE" -eq 1 ]; then
+  if [ "$FULL_MODE" -eq 1 ]; then
+    if [ "$LANG_MODE" = en ]; then
+      echo 'Policy error: --full is blocked in --agent mode to prevent direct IP/DNS leaks. Ask the user to run in an interactive terminal if a full leak audit is needed.' >&2
+    else
+      echo 'Policy error: --agent 模式下禁止使用 --full，以防直连泄露真实 IP/DNS。如需完整泄露排查，请由用户在交互终端手动执行。' >&2
+    fi
+    exit 2
+  fi
+  if [ "$SHOW_IP_EXPLICIT" -eq 1 ]; then
+    if [ "$LANG_MODE" = en ]; then
+      echo 'Policy error: --show-ip is blocked in --agent mode; IP masking is enforced.' >&2
+    else
+      echo 'Policy error: --agent 模式下禁止使用 --show-ip，已强制开启 IP 脱敏遮罩。' >&2
+    fi
+    exit 2
+  fi
+  MASK_IP_MODE=1
+fi
 
 if [ "$WATCH_MODE" -eq 1 ] && [ "$CLEANUP_MODE" -eq 1 ]; then
   echo "Error: --watch and --cleanup-check cannot be combined" >&2
@@ -196,6 +247,14 @@ elif [ "$TUN_MODE" -eq 1 ] && [ "$FULL_MODE" -eq 1 ]; then
   echo 'Error: --tun conflicts with --full' >&2
   exit 1
 elif [ "$FULL_MODE" -eq 1 ]; then
+  if [ ! -t 0 ] && [ ! -t 1 ] && [ ! -t 2 ] && [ "${CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY:-}" != "1" ]; then
+    if [ "$LANG_MODE" = en ]; then
+      echo 'Policy error: --full requires an interactive terminal (TTY) to prevent automated tools from triggering direct IP/DNS leaks. Run interactively, or use default proxy / --offline / --tun mode.' >&2
+    else
+      echo 'Policy error: --full 需要在交互终端（TTY）中运行，以防自动化脚本或代理工具误触发直连泄露。请在交互终端手动执行，或改用默认显式代理 / --offline / --tun 模式。' >&2
+    fi
+    exit 2
+  fi
   MODE=full
   if [ "$JSON_MODE" -eq 0 ]; then
     [ "$LANG_MODE" = en ] && echo 'Direct probes may expose your real IP.' >&2 || echo '完整模式可能暴露真实IP。' >&2
@@ -1906,7 +1965,7 @@ EOF_CAND_PATHS
       k = substr($0, 1, eq - 1)
       v = substr($0, eq + 1)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      if (k ~ /^(ANTHROPIC_|CLAUDE_|anthropic_|claude_)/ && k != "CLAUDE_ENV_CHECK_ARGS" && v != "") {
+      if (k ~ /^(ANTHROPIC_|CLAUDE_|anthropic_|claude_)/ && k !~ /^(CLAUDE_ENV_CHECK_|claude_env_check_)/ && v != "") {
         if (!seen[k]++) print k
       }
     }
@@ -1954,7 +2013,7 @@ EOF_CAND_PATHS
             name = seg
           }
         }
-        if (name != "" && name != "CLAUDE_ENV_CHECK_ARGS" && !seen[name]++) {
+        if (name != "" && name !~ /^(CLAUDE_ENV_CHECK_|claude_env_check_)/ && !seen[name]++) {
           printf "%s%s%d%s%s\n", disp, sep, NR, sep, name
         }
       }
@@ -2036,6 +2095,9 @@ EOF_CAND_PATHS
     printf '  "timestamp": "%s",\n' "$(json_escape "$ts")"
     printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
     printf '  "runtime": "bash",\n'
+    if [ "$AGENT_MODE" -eq 1 ]; then
+      printf '  "agentMode": true,\n'
+    fi
 
     printf '  "coverage": {"complete": %s, "missing": %s, "skipped": []},\n' "$([ "$incomplete" -eq 0 ] && echo true || echo false)" "$(print_json_string_array "$audit_missing")"
     printf '  "clean": %s,\n' "$([ "$is_clean" -eq 1 ] && echo true || echo false)"
@@ -4918,6 +4980,20 @@ if [ "$JSON_MODE" -eq 1 ]; then
   printf '  "timestamp": "%s",\n' "$(json_escape "$TIMESTAMP")"
   printf '  "platform": "%s",\n' "$(json_escape "$PLATFORM")"
   printf '  "runtime": "bash",\n'
+  if [ "$AGENT_MODE" -eq 1 ]; then
+    AGENT_GUIDANCE="Safe read-only agent mode: direct IP/DNS probes and unmasked IPs are disabled. Do not run external curl/fetch probes or destructive cleanup commands automatically."
+    if [ "$OFFLINE_MODE" -eq 0 ] && [ "$ACTIVE_OK" -eq 0 ]; then
+      if [ "$MODE" = tun ] && [ "$TUN_ACTIVE" -eq 0 ]; then
+        AGENT_GUIDANCE="No full-default TUN route detected (Fake-IP-only route is unsafe). Ask the user to enable full TUN or configure an explicit proxy. Never run direct probes or external curl/fetch checks."
+      elif [ "$TUN_ACTIVE" -eq 1 ]; then
+        AGENT_GUIDANCE="Default TUN route detected; network probes skipped to prevent direct leaks. Ask the user to confirm full TUN before re-running with --agent --tun --json. Never run direct probes or external curl/fetch checks."
+      else
+        AGENT_GUIDANCE="No explicit proxy detected; network probes skipped to prevent direct leaks. Ask the user to configure an explicit proxy (or confirm full TUN before --agent --tun --json). Never run direct probes or external curl/fetch checks."
+      fi
+    fi
+    printf '  "agentMode": true,\n'
+    printf '  "agentGuidance": "%s",\n' "$(json_escape "$AGENT_GUIDANCE")"
+  fi
   printf '  "mode": "%s", "coverage": {"complete": %s, "missing": %s, "skipped": %s},\n' "$MODE" "$([ -z "$MISSING" ] && echo true || echo false)" "$(print_json_string_array "$MISSING")" "$(print_json_string_array "$SKIPPED")"
   printf '  "offline": %s,\n' "$([ "$OFFLINE_MODE" -eq 1 ] && echo true || echo false)"
   printf '  "masked": %s,\n' "$([ "$MASK_IP_MODE" -eq 1 ] && echo true || echo false)"
@@ -5075,7 +5151,11 @@ if [ "$LANG_MODE" = "en" ]; then
   T_SEC_ADVISORY="Notes (0 deduction)"
   T_SEC_MYTH="Reality Check"
   T_ANTI_MYTH="OS timezone/locale differences are harmless — no clock changes or account warm-up needed. Prefer a clean standard browser Profile (avoid anti-detect browsers) and never share Cookies or Org IDs."
-  T_FOOTER="--full IPv6/DNS · --cleanup-check residue · --watch monitor · --zh"
+  if [ "$AGENT_MODE" -eq 1 ]; then
+    T_FOOTER="--agent safe read-only · --cleanup-check residue · --offline · --zh"
+  else
+    T_FOOTER="--full IPv6/DNS · --cleanup-check residue · --watch monitor · --zh"
+  fi
   L_EGRESS="Egress IP & ASN"
   L_IPV6="IPv6 Leak Guard"
   L_PROXY="Proxy Split Check"
@@ -5122,7 +5202,11 @@ else
   T_SEC_ADVISORY="补充提示（不扣分）"
   T_SEC_MYTH="客观说明"
   T_ANTI_MYTH="时区/语言差异不影响使用，无需改系统时间或“养号”；请用原版浏览器 + 独立 Profile（勿用反指纹浏览器），勿向第三方提交 Cookie 或 Org ID。"
-  T_FOOTER="--full 查IPv6/DNS泄露 · --cleanup-check 换号清场 · --watch 监控 · --en"
+  if [ "$AGENT_MODE" -eq 1 ]; then
+    T_FOOTER="--agent 安全只读 · --cleanup-check 换号清场 · --offline 离线 · --en"
+  else
+    T_FOOTER="--full 查IPv6/DNS泄露 · --cleanup-check 换号清场 · --watch 监控 · --en"
+  fi
   L_EGRESS="出口地区与归属"
   L_IPV6="IPv6 裸连泄露"
   L_PROXY="代理分流一致性"
@@ -5305,6 +5389,10 @@ coverage_label() {
     cap_unverified_proxy_upstream) [ "$LANG_MODE" = en ] && printf %s 'Default mode skips IPv6/DNS and local gateway upstream is opaque; capped at 85 (--full cannot verify gateway upstream).' || printf %s '默认跳过 IPv6/DNS 且本地网关上游不可见，总分封顶 85（--full 仅补查泄露，无法核验网关上游）' ;;
     cap_unverified_upstream) [ "$LANG_MODE" = en ] && printf %s 'Local gateway upstream is opaque; score capped at 85.' || printf %s '本地网关上游链路不可见，总分封顶 85（实际出口取决于网关配置）' ;;
     cap_unverified_generic) [ "$LANG_MODE" = en ] && printf %s 'Some critical checks remain unverified; score capped at 85.' || printf %s '部分关键项未能核验，总分上限封顶 85；请补全核验后再确认' ;;
+    hint_agent_tun) [ "$LANG_MODE" = en ] && printf %s 'Default TUN route detected; network probes skipped to prevent leaks. Ask the user to confirm full TUN before adding --tun; never run direct or custom external probes.' || printf %s '检测到默认 TUN 路由；安全模式已跳过联网防裸连。如需检测全局 TUN，请先询问用户确认后再加 --tun，禁止直连或自行发起外部探测' ;;
+    hint_agent_no_proxy) [ "$LANG_MODE" = en ] && printf %s 'No explicit proxy detected; network probes skipped to prevent leaks. Ask the user to configure a proxy (or confirm full TUN before --tun); never run direct or custom external probes.' || printf %s '未检测到显式代理，已跳过联网防裸连；请引导用户配置显式代理（或确认全局 TUN 后再加 --tun），禁止直连或自行发起外部探测' ;;
+    cap_unverified_agent_proxy) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy mode skips direct/IPv6/local DNS (capped at 85; direct probes are disabled in --agent mode).' || printf %s '安全代理模式跳过直连/IPv6/本地 DNS，总分封顶 85（--agent 模式下禁止直连探测）' ;;
+    cap_unverified_agent_proxy_upstream) [ "$LANG_MODE" = en ] && printf %s 'Safe proxy mode skips IPv6/DNS and local gateway upstream is opaque (capped at 85; direct probes are disabled in --agent mode).' || printf %s '安全代理模式跳过 IPv6/DNS 且本地网关上游不可见，总分封顶 85（--agent 模式下禁止直连探测）' ;;
     *) printf %s "$1" ;;
   esac
   # END GENERATED coverage
@@ -5353,7 +5441,13 @@ fi
 IPV6_DISPLAY_STATUS="$IPV6_STATUS"
 if [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
   IPV6_DISPLAY_STATUS="skip"
-  if [ "$LANG_MODE" = "en" ]; then
+  if [ "$AGENT_MODE" -eq 1 ]; then
+    if [ "$LANG_MODE" = "en" ]; then
+      V_IPV6="Skipped in agent mode (no direct)"
+    else
+      V_IPV6="安全模式跳过（禁止直连探测）"
+    fi
+  elif [ "$LANG_MODE" = "en" ]; then
     V_IPV6="Skipped in proxy mode (--full)"
   else
     V_IPV6="安全模式跳过（加 --full 排查）"
@@ -5427,19 +5521,19 @@ if { [ "$MODE" = proxy ] || [ "$MODE" = tun ]; } && [ "$ACTIVE_OK" -eq 0 ]; then
   if [ "$MODE" = tun ] && [ "$TUN_ON" -eq 0 ]; then
     HINT_KEY="hint_tun_missing"
   elif [ "$TUN_ON" -eq 1 ]; then
-    HINT_KEY="hint_tun"
+    [ "$AGENT_MODE" -eq 1 ] && HINT_KEY="hint_agent_tun" || HINT_KEY="hint_tun"
   else
-    HINT_KEY="hint_no_proxy"
+    [ "$AGENT_MODE" -eq 1 ] && HINT_KEY="hint_agent_no_proxy" || HINT_KEY="hint_no_proxy"
   fi
 elif [ "$SCORE_CAP_REASON" = "unverified" ] && [ "$NO_NET_PROBE" -eq 0 ] && [ -z "$VISIBLE_MISSING" ]; then
   if [ "$ONLY_LOCAL_GW_UPSTREAM" -eq 1 ]; then
     if [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
-      HINT_KEY="cap_unverified_proxy_upstream"
+      [ "$AGENT_MODE" -eq 1 ] && HINT_KEY="cap_unverified_agent_proxy_upstream" || HINT_KEY="cap_unverified_proxy_upstream"
     else
       HINT_KEY="cap_unverified_upstream"
     fi
   elif [ "$MODE" = proxy ] || [ "$MODE" = tun ]; then
-    HINT_KEY="cap_unverified_proxy"
+    [ "$AGENT_MODE" -eq 1 ] && HINT_KEY="cap_unverified_agent_proxy" || HINT_KEY="cap_unverified_proxy"
   else
     HINT_KEY="cap_unverified_generic"
   fi

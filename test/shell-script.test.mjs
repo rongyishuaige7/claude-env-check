@@ -469,7 +469,7 @@ fi
     // First verify socks5:// alone gets rewritten to socks5h://
     const { stdout: jsonSocks } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
       cwd: projDir,
-      env: { ...envA, HTTPS_PROXY: 'socks5://127.0.0.1:7891', ALL_PROXY: '' },
+      env: { ...envA, CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1', HTTPS_PROXY: 'socks5://127.0.0.1:7891', ALL_PROXY: '' },
     });
     const parsedSocks = JSON.parse(jsonSocks);
     const curlArgsText = await fs.readFile(curlLog, 'utf8');
@@ -488,7 +488,7 @@ fi
     // Adjacent loopback dual-port (7890 http + 7891 socks5) must NOT trigger env var conflict
     const { stdout: jsonDual } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
       cwd: projDir,
-      env: envA,
+      env: { ...envA, CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1' },
     });
     const parsedDual = JSON.parse(jsonDual);
     assert.deepEqual(parsedDual.checks.proxy.envConflicts, []);
@@ -590,7 +590,7 @@ exit 22
 
     const { stdout: jsonB } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
       cwd: projDir,
-      env: { ...envA, HTTPS_PROXY: 'http://127.0.0.1:9999', ALL_PROXY: '' },
+      env: { ...envA, CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1', HTTPS_PROXY: 'http://127.0.0.1:9999', ALL_PROXY: '' },
     });
     const parsedB = JSON.parse(jsonB);
     assert.match(await fs.readFile(curlLog, 'utf8'), /fallback-used/);
@@ -661,7 +661,7 @@ exit 0
     const { stdout: watchOut } = await execFile(
       '/bin/bash',
       [SCRIPT_PATH, '--full', '--watch', '--interval', '1', '--count', '2', '--json'],
-      { cwd: projDir, env: { ...envA, HTTPS_PROXY: '', ALL_PROXY: '' } }
+      { cwd: projDir, env: { ...envA, CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1', HTTPS_PROXY: '', ALL_PROXY: '' } }
     );
     const watchEvents = watchOut.trim().split('\n').map((l) => JSON.parse(l));
     assert.equal(watchEvents.length, 2);
@@ -935,7 +935,10 @@ esac
 `,
       { mode: 0o755 }
     );
-    const { stdout: cleanDnsJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], { cwd: tmpDir, env: baseEnv });
+    const { stdout: cleanDnsJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], {
+      cwd: tmpDir,
+      env: { ...baseEnv, CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1' },
+    });
     const cleanDns = JSON.parse(cleanDnsJson);
     assert.equal(cleanDns.checks.dns.leakStatus, 'clean');
     assert.equal(cleanDns.checks.dns.status, 'pass');
@@ -1340,7 +1343,7 @@ exit 22
     // 2) --full with direct IPv4 timeout -> direct missing, score capped 85, --strict exits 1
     const fullErr = await execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json', '--strict'], {
       cwd: tmpDir,
-      env: { ...baseEnv, HTTPS_PROXY: 'http://127.0.0.1:8000', NO_PROXY: 'localhost,127.0.0.1' },
+      env: { ...baseEnv, CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1', HTTPS_PROXY: 'http://127.0.0.1:8000', NO_PROXY: 'localhost,127.0.0.1' },
     }).catch((e) => e);
     assert.equal(fullErr.code, 1);
     const fullRep = JSON.parse(fullErr.stdout);
@@ -1504,6 +1507,126 @@ esac
     } finally {
       await new Promise((resolve) => gwServer.close(resolve));
     }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('check.sh enforces three-layer --agent guardrails, non-TTY --full exit 2, zero --full lures, and CLAUDE_ENV_CHECK_* exclusion', { skip: process.platform === 'win32' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cec-shell-agent-'));
+  const fakeBin = path.join(tmpDir, 'bin');
+  const curlLog = path.join(tmpDir, 'curl.log');
+  try {
+    await fs.mkdir(fakeBin, { recursive: true });
+    await fs.writeFile(
+      path.join(tmpDir, '.zshrc'),
+      'export CLAUDE_ENV_CHECK_AGENT="1"\nexport CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY="1"\nexport CLAUDE_ENV_CHECK_ARGS="--agent"\n',
+      'utf8'
+    );
+    await fs.writeFile(path.join(fakeBin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'scutil'), '#!/bin/sh\nif [ "$1" = "--proxy" ]; then printf "<dictionary> {\\n  HTTPEnable : 0\\n  HTTPSEnable : 0\\n}\\n"; fi\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'gsettings'), '#!/bin/sh\necho "\'none\'"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'netstat'), '#!/bin/sh\necho "default 198.18.0.1 UGSc utun9"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'ifconfig'), '#!/bin/sh\necho "en0: flags=8863"\n', { mode: 0o755 });
+    await fs.writeFile(path.join(fakeBin, 'security'), '#!/bin/sh\nexit 44\n', { mode: 0o755 });
+    await fs.writeFile(
+      path.join(fakeBin, 'curl'),
+      `#!/bin/sh
+echo "$*" >> "${curlLog}"
+case "$*" in
+  *" -I "*) printf '403 0.080'; exit 0 ;;
+  *cdn-cgi/trace*) printf 'ip=73.15.20.10\\nloc=US\\ncolo=SJC\\n'; exit 0 ;;
+  *ipwho.is/73.15.20.10*) printf '{"success":true,"ip":"73.15.20.10","country_code":"US","connection":{"asn":7922,"org":"Comcast"}}'; exit 0 ;;
+  *) exit 22 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+
+    const baseEnv = {
+      ...process.env,
+      PATH: `${fakeBin}:/usr/bin:/bin`,
+      HOME: tmpDir,
+      HTTPS_PROXY: '',
+      https_proxy: '',
+      HTTP_PROXY: '',
+      http_proxy: '',
+      ALL_PROXY: '',
+      all_proxy: '',
+      NO_PROXY: '',
+      no_proxy: '',
+      CLAUDE_ENV_CHECK_AGENT: '',
+      CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '',
+      TZ: 'UTC',
+    };
+
+    // 1. Non-TTY --full without override exits 2, makes zero curl calls, and does not advertise bypass env var
+    await assert.rejects(
+      execFile('/bin/bash', [SCRIPT_PATH, '--full', '--json'], { cwd: tmpDir, env: baseEnv }),
+      (err) => err.code === 2 && /Policy error/i.test(err.stderr) && !err.stderr.includes('CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY')
+    );
+
+    // 2. --agent and CLAUDE_ENV_CHECK_AGENT=1 block --full and --show-ip with exit 2 even when non-TTY override is set
+    for (const [args, envExtra] of [
+      [['--agent', '--full', '--json'], { CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1' }],
+      [['--agent', '--show-ip', '--offline'], {}],
+      [['--full', '--json'], { CLAUDE_ENV_CHECK_AGENT: '1', CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1' }],
+      [['--full-ip', '--offline'], { CLAUDE_ENV_CHECK_AGENT: 'yes' }],
+    ]) {
+      await assert.rejects(
+        execFile('/bin/bash', [SCRIPT_PATH, ...args], { cwd: tmpDir, env: { ...baseEnv, ...envExtra } }),
+        (err) => err.code === 2 && /Policy error/i.test(err.stderr)
+      );
+    }
+
+    // 3. --agent --help (and --help --agent) hides --full and --show-ip
+    for (const args of [['--agent', '--help'], ['--help', '--agent', '--en']]) {
+      const { stdout: helpOut } = await execFile('/bin/bash', [SCRIPT_PATH, ...args], { cwd: tmpDir, env: baseEnv });
+      assert.ok(helpOut.includes('--agent'));
+      assert.ok(!helpOut.includes('--full'), `check.sh agent help must omit --full:\n${helpOut}`);
+      assert.ok(!helpOut.includes('--show-ip'), `check.sh agent help must omit --show-ip:\n${helpOut}`);
+    }
+
+    // 4. --agent with active TUN skipped state: zero curl calls, agentMode + agentGuidance in JSON, zero --full in card
+    const { stdout: agentTunJson } = await execFile('/bin/bash', [SCRIPT_PATH, '--agent', '--json'], { cwd: tmpDir, env: baseEnv });
+    const parsedTun = JSON.parse(agentTunJson);
+    assert.equal(parsedTun.agentMode, true);
+    assert.equal(parsedTun.scored, false);
+    assert.ok(parsedTun.agentGuidance.includes('--agent --tun --json'));
+    assert.ok(!agentTunJson.includes('--full'));
+    await assert.rejects(fs.access(curlLog), 'Agent mode with TUN must make zero curl calls without --tun');
+
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout: card } = await execFile('/bin/bash', [SCRIPT_PATH, '--agent', '--no-color', langFlag], { cwd: tmpDir, env: baseEnv });
+      assert.ok(!card.includes('--full'), `check.sh agent card (${langFlag}) must omit --full:\n${card}`);
+      assert.ok(card.includes('--agent'));
+      for (const [idx, line] of card.trimEnd().split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `check.sh agent skipped card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+
+    // 5. --agent with explicit proxy (85 cap): zero --full in card, exact 74-col box
+    for (const langFlag of ['--zh', '--en']) {
+      const { stdout: capCard } = await execFile('/bin/bash', [SCRIPT_PATH, '--agent', '--no-color', langFlag], {
+        cwd: tmpDir,
+        env: { ...baseEnv, HTTPS_PROXY: 'http://127.0.0.1:7890', NO_PROXY: 'localhost,127.0.0.1' },
+      });
+      assert.ok(capCard.includes(' 85 / 100'));
+      assert.ok(!capCard.includes('--full'), `check.sh agent cap85 card (${langFlag}) must omit --full:\n${capCard}`);
+      for (const [idx, line] of capCard.trimEnd().split('\n').entries()) {
+        assert.equal(displayWidth(line), 74, `check.sh agent cap85 card (${langFlag}) line ${idx + 1} width mismatch: ${line}`);
+      }
+    }
+
+    // 6. --agent --cleanup-check --json excludes CLAUDE_ENV_CHECK_* from both envVarNames and shellProfileVars
+    const { stdout: cleanOut } = await execFile('/bin/bash', [SCRIPT_PATH, '--agent', '--cleanup-check', '--json'], {
+      cwd: tmpDir,
+      env: { ...baseEnv, CLAUDE_ENV_CHECK_AGENT: '1', CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY: '1', CLAUDE_ENV_CHECK_ARGS: '--agent' },
+    });
+    const cleanParsed = JSON.parse(cleanOut);
+    assert.equal(cleanParsed.agentMode, true);
+    assert.ok(!cleanParsed.envVarNames.some((n) => n.startsWith('CLAUDE_ENV_CHECK_')));
+    assert.ok(!cleanParsed.shellProfileVars.some((v) => v.name.startsWith('CLAUDE_ENV_CHECK_')));
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

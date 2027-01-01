@@ -419,7 +419,7 @@ export async function scanShellProfileVars({ platform, homeDir, readFileFn, exec
   const seen = new Set();
 
   const record = (file, line, name) => {
-    if (!name || name === 'CLAUDE_ENV_CHECK_ARGS') return;
+    if (!name || /^CLAUDE_ENV_CHECK_/i.test(name)) return;
     const key = `${file}:${name}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -474,7 +474,7 @@ export async function scanShellProfileVars({ platform, homeDir, readFileFn, exec
         [
           '-NoProfile',
           '-Command',
-          "foreach ($s in 'User','Machine') { ([Environment]::GetEnvironmentVariables($s)).Keys | Where-Object { $_ -match '^(ANTHROPIC_|CLAUDE_|NODE_TLS_REJECT_UNAUTHORIZED$)' -and $_ -ne 'CLAUDE_ENV_CHECK_ARGS' } | ForEach-Object { \"$s`:$_\" } }",
+          "foreach ($s in 'User','Machine') { ([Environment]::GetEnvironmentVariables($s)).Keys | Where-Object { $_ -match '^(ANTHROPIC_|CLAUDE_|NODE_TLS_REJECT_UNAUTHORIZED$)' -and $_ -notmatch '^CLAUDE_ENV_CHECK_' } | ForEach-Object { \"$s`:$_\" } }",
         ],
         { timeout: 2500 }
       );
@@ -855,7 +855,7 @@ export async function runCleanupAudit(deps = {}) {
     .filter(
       (k) =>
         /^(ANTHROPIC_|CLAUDE_)/i.test(k) &&
-        k !== 'CLAUDE_ENV_CHECK_ARGS' &&
+        !/^CLAUDE_ENV_CHECK_/i.test(k) &&
         typeof env[k] === 'string' &&
         env[k].trim() !== ''
     )
