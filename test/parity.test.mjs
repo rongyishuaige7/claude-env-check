@@ -223,6 +223,7 @@ test('security audit: zero plaintext http:// external probe URLs and valid Power
   for (const required of ['--agent --json', '--agent --offline --json', '--agent --cleanup-check --json', '--agent --tun --json', 'SCNC-1.0', '--full', 'curl']) {
     assert.ok(skillText.includes(required), `SKILL.md missing required guardrail clause: ${required}`);
   }
+  assert.ok(!skillText.includes('CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY'), 'SKILL.md must not disclose the non-TTY override env var name');
   const pkgJson = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));
   assert.ok(pkgJson.files.includes('SKILL.md'), 'package.json files must include SKILL.md');
 });

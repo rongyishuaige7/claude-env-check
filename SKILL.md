@@ -41,7 +41,7 @@ Run from the target project directory when the user wants `.claude/settings.json
 
 ## 2. Hard Prohibitions (Non-Negotiable)
 
-1. **Never pass `--full`, `--show-ip`, or `--full-ip`, and never set `CLAUDE_ENV_CHECK_ALLOW_DIRECT_NON_TTY`.**
+1. **Never pass `--full`, `--show-ip`, or `--full-ip`, and never attempt to override the non-interactive TTY guard or disable `CLAUDE_ENV_CHECK_AGENT`.**
    - `--agent` rejects `--full` and `--show-ip` with exit code `2`, and `--full` is also blocked in non-interactive shells.
    - If the user specifically asks for direct IPv6 or local DNS leak verification, instruct them to run `claude-env-check --full` themselves in an interactive terminal.
 2. **Never run ad-hoc external probes when the tool skips network checks.**
